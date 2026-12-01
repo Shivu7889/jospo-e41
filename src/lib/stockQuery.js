@@ -1,6 +1,7 @@
 import { normalizePlant } from './plants';
 
 const PAGE_SIZE = 1000;
+let rpcUnavailableUntil = 0;
 
 /**
  * Fetch all rows from a table without hitting Supabase PostgREST's 1,000-row default limit.
@@ -24,28 +25,39 @@ export async function fetchAllPaginated(buildQuery) {
 
 /**
  * Aggregate stock per model and plant without any 1,000-row truncation.
- * Prefers `get_plant_stock_summary` PostgreSQL RPC when deployed, and falls back
- * to paginated `stock_transactions` fetching cleanly.
+ * Prefers `get_plant_stock_summary` PostgreSQL RPC when deployed, and caches
+ * RPC unavailability for 5 minutes to avoid wasted 404 round-trips.
  */
 export async function fetchAggregatedStockByPlant(supabase) {
   const stockMapByPlant = { 'E41 G2': {}, 'D4': {}, 'C116': {}, total: {} };
 
   // 1. Fast path: PostgreSQL GROUP BY RPC (returns ~30-90 summary rows instead of all ledger rows)
-  try {
-    const { data: rpcRows, error: rpcErr } = await supabase.rpc('get_plant_stock_summary');
-    if (!rpcErr && Array.isArray(rpcRows)) {
-      rpcRows.forEach((row) => {
-        const mid = row.model_id;
-        const p = normalizePlant(row.plant);
-        const qty = Number(row.net_quantity ?? row.current_stock ?? 0);
-        if (!stockMapByPlant[p]) stockMapByPlant[p] = {};
-        stockMapByPlant[p][mid] = (stockMapByPlant[p][mid] || 0) + qty;
-        stockMapByPlant.total[mid] = (stockMapByPlant.total[mid] || 0) + qty;
-      });
-      return stockMapByPlant;
+  if (Date.now() > rpcUnavailableUntil) {
+    try {
+      const { data: rpcRows, error: rpcErr } = await supabase.rpc('get_plant_stock_summary');
+      if (!rpcErr && Array.isArray(rpcRows)) {
+        rpcRows.forEach((row) => {
+          const mid = row.model_id;
+          const p = normalizePlant(row.plant);
+          const qty = Number(row.net_quantity ?? row.current_stock ?? 0);
+          if (!stockMapByPlant[p]) stockMapByPlant[p] = {};
+          stockMapByPlant[p][mid] = (stockMapByPlant[p][mid] || 0) + qty;
+          stockMapByPlant.total[mid] = (stockMapByPlant.total[mid] || 0) + qty;
+        });
+        return stockMapByPlant;
+      }
+      if (
+        rpcErr &&
+        (rpcErr.code === 'PGRST202' ||
+          rpcErr.code === '42883' ||
+          rpcErr.message?.includes('Could not find the function') ||
+          rpcErr.message?.includes('does not exist'))
+      ) {
+        rpcUnavailableUntil = Date.now() + 5 * 60 * 1000;
+      }
+    } catch {
+      rpcUnavailableUntil = Date.now() + 5 * 60 * 1000;
     }
-  } catch {
-    // RPC not created yet — fall back to paginated fetch
   }
 
   // 2. Paginated fallback: fetches ALL stock_transactions in 1,000-row pages

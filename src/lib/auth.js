@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { createServerSupabase, createAdminSupabase } from './supabase-server';
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
@@ -5,6 +6,56 @@ import { cookies } from 'next/headers';
 // Server-side in-memory auth cache (TTL: 5 minutes; invalidated on admin user mutations)
 const authCache = new Map();
 const AUTH_CACHE_TTL = 5 * 60 * 1000;
+
+// Seeded Supabase Auth ES256 Public JWK (eliminates ~250-350ms auth.getUser() HTTP call on cold lambdas)
+const BUILTIN_SUPABASE_URL = 'https://egumwbmnvxemxousaujj.supabase.co';
+const jwkKeyCache = new Map();
+
+function getInitialSeedKey() {
+  const kid = 'e4e95dc7-9876-4271-a673-be35836a87c6';
+  if (!jwkKeyCache.has(kid)) {
+    try {
+      const pubKey = crypto.createPublicKey({
+        key: {
+          alg: 'ES256',
+          crv: 'P-256',
+          ext: true,
+          key_ops: ['verify'],
+          kid,
+          kty: 'EC',
+          use: 'sig',
+          x: 'e-_Nfgcv_PQhr0MBF3KyndzpkHWzk18YnlIiAs0Ojbc',
+          y: '6tIcL2b1iQrHropAnX84W6sko-B3SiLeSAFaB--AObA',
+        },
+        format: 'jwk',
+      });
+      jwkKeyCache.set(kid, pubKey);
+    } catch {}
+  }
+  return jwkKeyCache.get(kid) || null;
+}
+
+async function getJwkPublicKey(kid) {
+  if (!kid) return null;
+  if (jwkKeyCache.has(kid)) return jwkKeyCache.get(kid);
+  getInitialSeedKey();
+  if (jwkKeyCache.has(kid)) return jwkKeyCache.get(kid);
+
+  // Refresh public JWKS from Supabase if key was rotated
+  try {
+    const baseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || BUILTIN_SUPABASE_URL;
+    const res = await fetch(`${baseUrl}/auth/v1/.well-known/jwks.json`, { cache: 'no-store' });
+    if (res.ok) {
+      const jwks = await res.json();
+      for (const jwk of jwks?.keys || []) {
+        if (jwk.kid && jwk.kty === 'EC') {
+          jwkKeyCache.set(jwk.kid, crypto.createPublicKey({ key: jwk, format: 'jwk' }));
+        }
+      }
+    }
+  } catch {}
+  return jwkKeyCache.get(kid) || null;
+}
 
 export function clearAuthCache(userId = null) {
   if (!userId) {
@@ -28,14 +79,11 @@ function cleanExpiredCache() {
 }
 
 /**
- * Decode JWT payload `sub` (user ID) from Supabase SSR auth cookies locally in 0ms
- * so we can parallelize auth.getUser() with the employees DB lookup on cache miss.
- * Never trusted on its own — auth.getUser() always validates the token.
+ * Parse Supabase SSR auth cookies locally to extract access_token and decode JWT payload.
  */
-function extractUserIdFromAuthCookies(authCookies) {
+function parseSessionFromAuthCookies(authCookies) {
   try {
     if (!authCookies || authCookies.length === 0) return null;
-    // Sort chunked cookies (.0, .1, ...) in order and concatenate values
     const sorted = [...authCookies].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
     let rawValue = sorted.map((c) => c.value).join('');
     if (!rawValue) return null;
@@ -48,15 +96,56 @@ function extractUserIdFromAuthCookies(authCookies) {
 
     const parsed = JSON.parse(rawValue);
     const token = parsed?.access_token || (Array.isArray(parsed) ? parsed[0] : null);
-    if (typeof token !== 'string') return parsed?.user?.id || null;
+    if (typeof token !== 'string') return null;
 
     const parts = token.split('.');
-    if (parts.length !== 3) return parsed?.user?.id || null;
+    if (parts.length !== 3) return null;
+    const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf-8'));
     const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf-8'));
-    return payload?.sub || parsed?.user?.id || null;
+
+    return {
+      token,
+      signingInput: `${parts[0]}.${parts[1]}`,
+      signature: parts[2],
+      header,
+      payload,
+      cookieUser: parsed?.user || null,
+    };
   } catch {
     return null;
   }
+}
+
+/**
+ * Cryptographically verify Supabase ES256 JWT locally in ~0.1ms using public JWK.
+ * Returns verified user object if valid and unexpired, or null to fall back to getUser().
+ */
+async function verifyJwtLocally(parsedSession) {
+  if (!parsedSession) return null;
+  const { header, payload, signingInput, signature, cookieUser } = parsedSession;
+  if (header?.alg !== 'ES256' || !header?.kid) return null;
+  if (!payload?.sub || payload?.aud !== 'authenticated') return null;
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!payload.exp || payload.exp <= nowSec + 5) return null; // Expired or within 5s of expiry
+
+  const pubKey = await getJwkPublicKey(header.kid);
+  if (!pubKey) return null;
+
+  const isValid = crypto.verify(
+    'sha256',
+    Buffer.from(signingInput),
+    { key: pubKey, dsaEncoding: 'ieee-p1363' },
+    Buffer.from(signature, 'base64url')
+  );
+
+  if (!isValid) return null;
+
+  return {
+    id: payload.sub,
+    email: payload.email || cookieUser?.email || null,
+    role: payload.role || 'authenticated',
+  };
 }
 
 function authorizeEmployee(employee, { allowedRoles, requireActive }) {
@@ -80,7 +169,8 @@ function authorizeEmployee(employee, { allowedRoles, requireActive }) {
 
 /**
  * Authenticate the current request and return the employee record.
- * Uses high-speed in-memory caching and parallelized lookups on cache miss.
+ * Uses local ES256 JWT verification + 5-minute in-memory caching to eliminate
+ * redundant ~300ms remote auth.getUser() HTTP round-trips across cold lambdas.
  * @param {Object} options
  * @param {string[]} [options.allowedRoles] - If provided, restricts to these roles
  * @param {boolean} [options.requireActive] - If true (default), requires is_active = true
@@ -103,7 +193,7 @@ export async function authenticateRequest({ allowedRoles = null, requireActive =
 
   const adminSupabase = createAdminSupabase();
 
-  // Fast-path: Check server in-memory auth cache BEFORE allocating SSR client (0ms)
+  // Fast-path 1: Server in-memory auth cache hit (0ms)
   if (cacheKey && authCache.has(cacheKey)) {
     const cached = authCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
@@ -118,11 +208,39 @@ export async function authenticateRequest({ allowedRoles = null, requireActive =
     authCache.delete(cacheKey);
   }
 
+  const parsedSession = parseSessionFromAuthCookies(authCookies);
+  const hintedUserId = parsedSession?.payload?.sub || null;
+
+  // Fast-path 2: Local ES256 JWT signature verification + parallel/single adminDb employee lookup
+  const locallyVerifiedUser = await verifyJwtLocally(parsedSession);
+  if (locallyVerifiedUser && adminSupabase) {
+    const { data: employee, error: empError } = await adminSupabase
+      .from('employees')
+      .select('id, name, email, role, plant, is_active')
+      .eq('id', locallyVerifiedUser.id)
+      .single();
+
+    if (!empError && employee) {
+      if (cacheKey) {
+        if (authCache.size > 200) cleanExpiredCache();
+        authCache.set(cacheKey, {
+          user: locallyVerifiedUser,
+          employee,
+          expiresAt: Date.now() + AUTH_CACHE_TTL,
+        });
+      }
+      const roleError = authorizeEmployee(employee, { allowedRoles, requireActive });
+      if (roleError) {
+        return { error: roleError, employee: null, supabase: adminSupabase, userSupabase: null };
+      }
+      return { employee, supabase: adminSupabase, userSupabase: null, error: null };
+    }
+  }
+
+  // Fallback: Full remote auth.getUser() verification (if token expired/rotated/non-ES256)
   const supabase = await createServerSupabase();
   const db = adminSupabase || supabase;
-  const hintedUserId = extractUserIdFromAuthCookies(authCookies);
 
-  // Cache miss: verify user session & prefetch employee profile in parallel when JWT sub is known
   const [authRes, hintedEmpRes] = await Promise.all([
     supabase.auth.getUser(),
     hintedUserId
@@ -173,7 +291,6 @@ export async function authenticateRequest({ allowedRoles = null, requireActive =
     };
   }
 
-  // Cache verified employee profile for 5 minutes
   if (cacheKey && employee) {
     if (authCache.size > 200) cleanExpiredCache();
     authCache.set(cacheKey, {
