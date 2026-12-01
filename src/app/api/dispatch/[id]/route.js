@@ -409,7 +409,15 @@ export async function PUT(request, { params }) {
               ...rest,
               notes: `[Dispatch Updated] [Plant: ${plant}] (Vehicle: ${vNum})`,
             }));
-            await adminDb.from('stock_transactions').insert(fallbackTxs);
+            const fbStockRes = await adminDb.from('stock_transactions').insert(fallbackTxs);
+            stockInsertError = fbStockRes.error;
+          }
+
+          if (stockInsertError) {
+            return NextResponse.json(
+              { error: `Failed to update stock ledger for dispatch: ${stockInsertError.message}` },
+              { status: 500 }
+            );
           }
         }
       }

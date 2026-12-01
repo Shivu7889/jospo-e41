@@ -26,6 +26,14 @@ export default function QRGenerator({
     ? (value.includes(effectiveSerial) ? value : `${value}-${effectiveSerial}`)
     : `JSP|${nameToDisplay}|${effectiveSerial}`;
 
+  const escapeHtml = (str) =>
+    String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
   const handlePrint = () => {
     setPrinting(true);
     try {
@@ -38,12 +46,15 @@ export default function QRGenerator({
 
       const svgElement = labelRef.current?.querySelector('svg');
       const svgHtml = svgElement ? svgElement.outerHTML : '';
+      const safeName = escapeHtml(nameToDisplay);
+      const safeSerial = escapeHtml(effectiveSerial);
+      const safePayload = escapeHtml(uniquePayload);
 
       printWindow.document.write(`
         <!DOCTYPE html>
         <html>
           <head>
-            <title>QR Label - ${nameToDisplay} (#${effectiveSerial})</title>
+            <title>QR Label - ${safeName} (#${safeSerial})</title>
             <meta charset="utf-8" />
             <style>
               @page {
@@ -146,12 +157,12 @@ export default function QRGenerator({
           <body>
             <div class="label-card">
               <div class="brand-header">JOSPO AIR COOLERS</div>
-              <div class="model-name">${nameToDisplay}</div>
+              <div class="model-name">${safeName}</div>
               <div class="qr-wrapper">
                 ${svgHtml}
               </div>
-              <div class="serial-number">SN: ${effectiveSerial}</div>
-              <div class="qr-raw">${uniquePayload}</div>
+              <div class="serial-number">SN: ${safeSerial}</div>
+              <div class="qr-raw">${safePayload}</div>
               <div class="factory-footer">GENUINE FACTORY PACKED • UNIT E-41</div>
             </div>
             <script>

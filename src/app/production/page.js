@@ -408,6 +408,14 @@ export default function ProductionPage() {
       showToast(data.message || 'Production entry updated successfully', 'success');
       setEditingEntry(null);
       setSavingEdit(false);
+      if (typeof window !== 'undefined') {
+        try {
+          sessionStorage.removeItem('jospo_dashboard_cache');
+          sessionStorage.removeItem('jospo_cached_stock_list');
+          sessionStorage.removeItem('jospo_cached_stock_stats');
+          sessionStorage.removeItem('jospo_cached_stock_ledger');
+        } catch (e) {}
+      }
       fetchTodayLog(productionDate);
     } catch (err) {
       console.error('Error saving production edit:', err);
@@ -435,6 +443,14 @@ export default function ProductionPage() {
       showToast(data.message || 'Production entry deleted successfully', 'success');
       setDeletingEntry(null);
       setDeleting(false);
+      if (typeof window !== 'undefined') {
+        try {
+          sessionStorage.removeItem('jospo_dashboard_cache');
+          sessionStorage.removeItem('jospo_cached_stock_list');
+          sessionStorage.removeItem('jospo_cached_stock_stats');
+          sessionStorage.removeItem('jospo_cached_stock_ledger');
+        } catch (e) {}
+      }
       fetchTodayLog(productionDate);
     } catch (err) {
       console.error('Error deleting production entry:', err);
@@ -553,6 +569,14 @@ export default function ProductionPage() {
       showToast(data.message || `Production sheet for ${thekedarSheetEdit.thekedar} updated successfully!`, 'success');
       setThekedarSheetEdit(null);
       setSavingSheetEdit(false);
+      if (typeof window !== 'undefined') {
+        try {
+          sessionStorage.removeItem('jospo_dashboard_cache');
+          sessionStorage.removeItem('jospo_cached_stock_list');
+          sessionStorage.removeItem('jospo_cached_stock_stats');
+          sessionStorage.removeItem('jospo_cached_stock_ledger');
+        } catch (e) {}
+      }
       fetchTodayLog(productionDate);
     } catch (err) {
       console.error('Error saving Thekedar production sheet:', err);
@@ -768,6 +792,16 @@ export default function ProductionPage() {
       setRemarks('');
       setManpower('');
       setSubmitting(false);
+
+      // Purge stale cross-page SWR caches so Dashboard & Stock show updated totals
+      if (typeof window !== 'undefined') {
+        try {
+          sessionStorage.removeItem('jospo_dashboard_cache');
+          sessionStorage.removeItem('jospo_cached_stock_list');
+          sessionStorage.removeItem('jospo_cached_stock_stats');
+          sessionStorage.removeItem('jospo_cached_stock_ledger');
+        } catch (e) {}
+      }
 
       // Refresh production log in background without blocking the UI
       fetchTodayLog(productionDate);

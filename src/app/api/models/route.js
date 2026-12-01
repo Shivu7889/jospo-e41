@@ -12,6 +12,7 @@ import {
 import { createAdminSupabase } from '@/lib/supabase-server';
 import { clearStockCache } from '@/app/api/stock/route';
 import { getCached, setCached, invalidateCache } from '@/lib/serverCache';
+import { fetchAggregatedStockByPlant } from '@/lib/stockQuery';
 
 export const dynamic = 'force-dynamic';
 
@@ -62,7 +63,15 @@ export async function GET(request) {
       queryWithPlant = queryWithPlant.eq('is_active', true);
     }
 
-    const { data: dataWithPlant, error: errorWithPlant } = await queryWithPlant;
+    const needStock = view !== 'production' && view !== 'catalog';
+    const normalizedForPlant = forPlant && forPlant !== ALL_PLANTS_ID ? normalizePlant(forPlant) : null;
+
+    const [modelsQueryRes, aggregatedStock] = await Promise.all([
+      queryWithPlant,
+      needStock ? fetchAggregatedStockByPlant(supabase) : Promise.resolve(null),
+    ]);
+
+    const { data: dataWithPlant, error: errorWithPlant } = modelsQueryRes;
 
     if (errorWithPlant && (errorWithPlant.code === 'PGRST204' || errorWithPlant.message?.includes('manufacturing_plant'))) {
       let fallbackQuery = supabase
@@ -82,52 +91,12 @@ export async function GET(request) {
       models = dataWithPlant || [];
     }
 
-    // 2. Fetch stock levels (skip entirely for production view to make dropdown load in ~50ms)
+    // 2. Select plant-specific or consolidated stock map
     let stockMap = {};
-    const normalizedForPlant = forPlant && forPlant !== ALL_PLANTS_ID ? normalizePlant(forPlant) : null;
-
-    if (view === 'production' || view === 'catalog') {
-      // Production & catalog dropdowns do not need stock balances; skip heavy queries!
-    } else if (normalizedForPlant) {
-      // Query only transactions for target plant to leverage idx_stock_transactions_plant index
-      let txQuery = supabase
-        .from('stock_transactions')
-        .select('model_id, quantity')
-        .eq('plant', normalizedForPlant);
-
-      let { data: transactions, error: txErr } = await txQuery;
-      if (txErr && (txErr.message?.includes('plant') || txErr.code === 'PGRST204')) {
-        const fbTx = await supabase.from('stock_transactions').select('model_id, quantity');
-        transactions = fbTx.data || [];
-      }
-
-      (transactions || []).forEach((tx) => {
-        const mid = tx.model_id;
-        stockMap[mid] = (stockMap[mid] || 0) + (Number(tx.quantity) || 0);
-      });
-    } else {
-      const { data: stockData, error: stockError } = await supabase
-        .from('current_stock')
-        .select('model_id, current_stock');
-
-      if (!stockError && stockData) {
-        stockData.forEach((row) => {
-          stockMap[row.model_id] = Number(row.current_stock ?? 0);
-        });
-      } else {
-        try {
-          const { data: txData } = await supabase
-            .from('stock_transactions')
-            .select('model_id, quantity');
-          if (txData) {
-            txData.forEach((tx) => {
-              stockMap[tx.model_id] = (stockMap[tx.model_id] || 0) + (tx.quantity || 0);
-            });
-          }
-        } catch (fbErr) {
-          console.warn('Fallback stock calculation error:', fbErr);
-        }
-      }
+    if (needStock && aggregatedStock) {
+      stockMap = normalizedForPlant
+        ? (aggregatedStock[normalizedForPlant] || {})
+        : (aggregatedStock.total || {});
     }
 
     // 3. Attach normalized manufacturing_plant and plant-specific stock

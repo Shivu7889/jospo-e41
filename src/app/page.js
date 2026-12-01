@@ -83,6 +83,19 @@ export default function DashboardPage() {
     return [];
   });
 
+  const [negativeStockModels, setNegativeStockModels] = useState(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = sessionStorage.getItem('jospo_dashboard_cache');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed?.negativeStockModels)) return parsed.negativeStockModels;
+        }
+      } catch (e) {}
+    }
+    return [];
+  });
+
   // If cached data is present, render immediately (0ms) without showing loading spinner
   const [loading, setLoading] = useState(() => {
     if (typeof window !== 'undefined') {
@@ -123,11 +136,13 @@ export default function DashboardPage() {
       const fetchedBreakdown = data.plantBreakdown || null;
       const fetchedProd = Array.isArray(data.todayProduction) ? data.todayProduction : [];
       const fetchedRecent = Array.isArray(data.recentDispatches) ? data.recentDispatches : [];
+      const fetchedNeg = Array.isArray(data.negativeStockModels) ? data.negativeStockModels : [];
 
       setStats(fetchedStats);
       setPlantBreakdown(fetchedBreakdown);
       setTodayProduction(fetchedProd);
       setRecentDispatches(fetchedRecent);
+      setNegativeStockModels(fetchedNeg);
 
       // Cache snapshot to sessionStorage for instant 0ms subsequent renders
       if (typeof window !== 'undefined') {
@@ -139,6 +154,7 @@ export default function DashboardPage() {
               plantBreakdown: fetchedBreakdown,
               todayProduction: fetchedProd,
               recentDispatches: fetchedRecent,
+              negativeStockModels: fetchedNeg,
             })
           );
         } catch (e) {}
@@ -343,6 +359,38 @@ export default function DashboardPage() {
             >
               📥 Verify & Accept Stock →
             </Link>
+          </div>
+        )}
+
+        {/* Negative Stock / Advance Dispatch Pending Reconciliation Banner */}
+        {negativeStockModels.length > 0 && (
+          <div className="bg-gradient-to-r from-rose-50 to-amber-50 border border-rose-200 text-rose-950 p-4 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
+            <div className="flex items-start sm:items-center space-x-3">
+              <span className="text-2xl">⚡</span>
+              <div>
+                <p className="font-extrabold text-sm text-rose-900 flex flex-wrap items-center gap-2">
+                  <span>Advance Dispatch Reconciliation Pending:</span>
+                  <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-200 text-xs">
+                    {negativeStockModels.length} Model{negativeStockModels.length > 1 ? 's' : ''} in Negative Stock
+                  </span>
+                </p>
+                <p className="text-xs text-rose-800 mt-1">
+                  {negativeStockModels
+                    .slice(0, 5)
+                    .map((m) => `${m.model_code}: ${m.current_stock}`)
+                    .join(' • ')}
+                  {negativeStockModels.length > 5 ? ` (+${negativeStockModels.length - 5} more)` : ''}
+                </p>
+              </div>
+            </div>
+            {['admin', 'production', 'owner'].includes(role) && (
+              <Link
+                href="/production"
+                className="btn-primary bg-rose-600 hover:bg-rose-700 border-rose-700 text-white text-xs font-bold whitespace-nowrap self-start sm:self-center"
+              >
+                🏭 Log Production →
+              </Link>
+            )}
           </div>
         )}
 

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
 import { getTodayIST } from '@/lib/date';
 import { getCached, setCached, invalidateCache } from '@/lib/serverCache';
+import { fetchAggregatedStockByPlant } from '@/lib/stockQuery';
 import {
   normalizePlant,
   isOwnerUser,
@@ -69,11 +70,6 @@ export async function GET(request) {
       cmQuery = cmQuery.eq('id', modelIdFilter);
     }
 
-    // 2. Prepare independent queries (lean select to minimize bandwidth)
-    let txQuery = supabase
-      .from('stock_transactions')
-      .select('model_id, quantity, plant, notes');
-
     let prodQuery = supabase
       .from('production_entries')
       .select('quantity, plant, remarks')
@@ -85,10 +81,10 @@ export async function GET(request) {
       .eq('dispatch_date', todayStr)
       .eq('status', 'confirmed');
 
-    // Execute all queries in parallel (cuts route latency by ~60%)
-    const [modelsResult, txResult, prodResult, dispResult] = await Promise.all([
+    // Execute all queries in parallel (uses RPC/paginated stock aggregation to avoid 1000-row cap)
+    const [modelsResult, stockMapByPlant, prodResult, dispResult] = await Promise.all([
       cmQuery,
-      txQuery,
+      fetchAggregatedStockByPlant(supabase),
       prodQuery,
       dispQuery,
     ]);
@@ -108,40 +104,8 @@ export async function GET(request) {
       throw modelsResult.error;
     }
 
-    let transactions = txResult.data;
-    if (txResult.error && (txResult.error.message?.includes('plant') || txResult.error.code === 'PGRST204')) {
-      const fbTx = await supabase.from('stock_transactions').select('model_id, quantity, notes');
-      transactions = fbTx.data || [];
-    }
-
     const todayProdData = prodResult.data || [];
     const todayDispatchData = dispResult.data || [];
-
-    // Map transactions into plant breakdown & total per model
-    const stockMapByPlant = {
-      'E41 G2': {},
-      'D4': {},
-      'C116': {},
-      total: {},
-    };
-
-    (transactions || []).forEach((tx) => {
-      const mid = tx.model_id;
-      const qty = Number(tx.quantity) || 0;
-      let p = normalizePlant(tx.plant);
-
-      // Check notes for fallback plant tag if plant column was missing
-      if (!tx.plant && tx.notes) {
-        const match = tx.notes.match(/\[Plant:\s*([^\]]+)\]/i);
-        if (match && match[1]) {
-          p = normalizePlant(match[1]);
-        }
-      }
-
-      if (!stockMapByPlant[p]) stockMapByPlant[p] = {};
-      stockMapByPlant[p][mid] = (stockMapByPlant[p][mid] || 0) + qty;
-      stockMapByPlant.total[mid] = (stockMapByPlant.total[mid] || 0) + qty;
-    });
 
     // Filter models visible in stock for this plant
     // Shows models manufactured at targetPlant or models with physical stock (>0)

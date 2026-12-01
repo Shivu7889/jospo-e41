@@ -617,13 +617,36 @@ export async function PUT(request) {
       combinedRemarks = `[Plant: ${targetPlant}] ${combinedRemarks}`.trim();
     }
 
-    // Fetch models for stock transaction notes
+    // Fetch models for validation & stock transaction notes
     const allModelIds = [...new Set(entries.map((e) => e.model_id))];
-    const { data: modelsData } = await db
+    const { data: modelsData, error: mFetchErr } = await db
       .from('cooler_models')
-      .select('id, name, code')
+      .select('id, name, code, description, manufacturing_plant')
       .in('id', allModelIds);
+    if (mFetchErr) {
+      throw new Error('Failed to verify cooler models.');
+    }
     const modelsMap = Object.fromEntries((modelsData || []).map((m) => [m.id, m]));
+
+    for (const item of entries) {
+      const m = modelsMap[item.model_id];
+      if (!m) {
+        return NextResponse.json(
+          { success: false, error: `Cooler model ${item.model_id} not found.` },
+          { status: 400 }
+        );
+      }
+      const mfgPlant = resolveModelManufacturingPlant(m);
+      if (targetPlant !== ALL_PLANTS_ID && mfgPlant !== targetPlant) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `Model "${m.code}" is manufactured exclusively at "${mfgPlant}". Plant "${targetPlant}" cannot record production for it.`,
+          },
+          { status: 400 }
+        );
+      }
+    }
 
     // 1. Handle deleted rows
     if (Array.isArray(deleted_ids) && deleted_ids.length > 0) {
@@ -822,6 +845,9 @@ export async function PATCH(request) {
         if (fbErr) throw fbErr;
         updated = fallback;
       }
+
+      clearProductionCache();
+      clearStockCache();
 
       return NextResponse.json({
         success: true,

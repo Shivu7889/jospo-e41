@@ -2,12 +2,13 @@ import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
 import { clearStockCache } from '@/app/api/stock/route';
 import { normalizePlant, isOwnerUser, DEFAULT_PLANT_ID } from '@/lib/plants';
+import { fetchAllPaginated } from '@/lib/stockQuery';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(request) {
   try {
-    const auth = await authenticateRequest();
+    const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin'] });
     if (auth.error) return auth.error;
     const { supabase, employee } = auth;
 
@@ -61,12 +62,14 @@ export async function POST(request) {
       return NextResponse.json({ error: 'Cooler model not found' }, { status: 404 });
     }
 
-    // Check plant holding if deducting
+    // Check plant holding if deducting (paginated to prevent 1000-row limit)
     if (adjustment_type === 'deduct') {
-      const { data: txs } = await supabase
-        .from('stock_transactions')
-        .select('quantity, plant, notes')
-        .eq('model_id', model_id);
+      const { data: txs } = await fetchAllPaginated(() =>
+        supabase
+          .from('stock_transactions')
+          .select('quantity, plant, notes')
+          .eq('model_id', model_id)
+      );
 
       let currentHolding = 0;
       (txs || []).forEach((t) => {

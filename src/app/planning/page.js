@@ -10,7 +10,7 @@ import SearchableSelect from '@/components/SearchableSelect';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/components/Toast';
 import { usePlant } from '@/contexts/PlantContext';
-import { getTodayIST } from '@/lib/date';
+import { getTodayIST, toISTDateString } from '@/lib/date';
 import { normalizePlant, ALL_PLANTS_ID } from '@/lib/plants';
 
 export default function PlanningPage() {
@@ -27,7 +27,7 @@ export default function PlanningPage() {
   const tomorrowStr = useMemo(() => {
     const d = new Date();
     d.setDate(d.getDate() + 1);
-    return d.toISOString().split('T')[0];
+    return toISTDateString(d);
   }, []);
 
   const [selectedDate, setSelectedDate] = useState(todayStr);

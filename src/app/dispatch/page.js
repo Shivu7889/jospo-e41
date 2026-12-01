@@ -77,6 +77,19 @@ export default function DispatchListPage() {
   });
 
   const [refreshing, setRefreshing] = useState(false);
+  const [hasMoreDispatches, setHasMoreDispatches] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+
+  const clearDispatchClientCaches = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      sessionStorage.removeItem('jospo_cached_dispatches');
+      sessionStorage.removeItem('jospo_dashboard_cache');
+      sessionStorage.removeItem('jospo_cached_stock_list');
+      sessionStorage.removeItem('jospo_cached_stock_stats');
+      sessionStorage.removeItem('jospo_cached_stock_ledger');
+    } catch (e) {}
+  }, []);
 
   // Tabs: 'outward' (dispatches from this plant) vs 'inbound' (incoming inter-plant shipments)
   const [activeTab, setActiveTab] = useState('outward');
@@ -204,19 +217,20 @@ export default function DispatchListPage() {
     return () => clearTimeout(timer);
   }, [supabase, availableModels.length]);
 
-  // Fetch dispatches via cached server endpoint (limited to recent 150 records)
+  // Fetch dispatches via cached server endpoint (limited to recent 150 records + Load More support)
   const fetchDispatches = useCallback(async (isRefresh = false) => {
     try {
       const hasCached = dispatches.length > 0;
       if (isRefresh || hasCached) setRefreshing(true);
       else setLoading(true);
 
-      const res = await fetch(`/api/dispatch?limit=150${isRefresh ? '&refresh=true' : ''}`);
+      const res = await fetch(`/api/dispatch?limit=150&offset=0${isRefresh ? '&refresh=true' : ''}`);
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Failed to load dispatches');
 
       const data = json.data || [];
       setDispatches(data);
+      setHasMoreDispatches(Boolean(json.hasMore));
       if (typeof window !== 'undefined') {
         try {
           sessionStorage.setItem('jospo_cached_dispatches', JSON.stringify(data));
@@ -230,6 +244,30 @@ export default function DispatchListPage() {
       setRefreshing(false);
     }
   }, [showToast, dispatches.length]);
+
+  const loadMoreDispatches = async () => {
+    if (loadingMore || !hasMoreDispatches) return;
+    try {
+      setLoadingMore(true);
+      const res = await fetch(`/api/dispatch?limit=150&offset=${dispatches.length}`);
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Failed to load older dispatches');
+      const nextRows = json.data || [];
+      setDispatches((prev) => {
+        const seen = new Set(prev.map((d) => d.id));
+        const merged = [...prev];
+        nextRows.forEach((r) => {
+          if (!seen.has(r.id)) merged.push(r);
+        });
+        return merged;
+      });
+      setHasMoreDispatches(Boolean(json.hasMore));
+    } catch (err) {
+      showToast(err.message || 'Could not load older dispatches', 'error');
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   useEffect(() => {
     fetchDispatches(false);
@@ -442,6 +480,7 @@ export default function DispatchListPage() {
 
       showToast(`Dispatch ${confirmModalData.vehicle_number} successfully confirmed and stock deducted!`, 'success');
       setConfirmModalData(null);
+      clearDispatchClientCaches();
       await fetchDispatches(true);
     } catch (err) {
       console.error('Error confirming dispatch:', err);
@@ -451,7 +490,7 @@ export default function DispatchListPage() {
     }
   };
 
-  // Handle Cancel Dispatch via RPC (Admin Only)
+  // Handle Cancel Dispatch via authenticated server API (Admin/Owner Only)
   const handleCancelDispatch = async () => {
     if (!cancelModalData || !employee?.id) return;
     if (!cancelReason.trim()) {
@@ -460,21 +499,21 @@ export default function DispatchListPage() {
     }
     try {
       setCancelling(true);
-      const { data, error } = await supabase.rpc('cancel_dispatch', {
-        p_dispatch_id: cancelModalData.id,
-        p_employee_id: employee.id,
-        p_reason: cancelReason.trim(),
+      const res = await fetch(`/api/dispatch/${cancelModalData.id}/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: cancelReason.trim() }),
       });
+      const data = await res.json();
 
-      if (error) throw error;
-
-      if (data && data.success === false) {
+      if (!res.ok || data.success === false) {
         throw new Error(data.error || 'Failed to cancel dispatch');
       }
 
-      showToast(`Dispatch ${cancelModalData.vehicle_number} cancelled and stock reversed.`, 'success');
+      showToast(data.message || `Dispatch ${cancelModalData.vehicle_number} cancelled and stock reversed.`, 'success');
       setCancelModalData(null);
       setCancelReason('');
+      clearDispatchClientCaches();
       await fetchDispatches(true);
     } catch (err) {
       console.error('Error cancelling dispatch:', err);
@@ -499,6 +538,7 @@ export default function DispatchListPage() {
 
       showToast(data.message || `Dispatch for ${deleteModalData.vehicle_number} deleted.`, 'success');
       setDeleteModalData(null);
+      clearDispatchClientCaches();
       await fetchDispatches(true);
     } catch (err) {
       console.error('Error deleting dispatch:', err);
@@ -1626,6 +1666,19 @@ export default function DispatchListPage() {
                   })}
                 </tbody>
               </table>
+            </div>
+          )}
+
+          {hasMoreDispatches && !loading && (
+            <div className="pt-4 border-t border-gray-100 flex justify-center">
+              <button
+                type="button"
+                onClick={loadMoreDispatches}
+                disabled={loadingMore}
+                className="btn-secondary text-xs py-2 px-5 inline-flex items-center space-x-2"
+              >
+                <span>{loadingMore ? 'Loading older dispatches...' : 'Load Older Dispatches'}</span>
+              </button>
             </div>
           )}
         </div>

@@ -22,10 +22,12 @@ export async function GET(request) {
     const status = searchParams.get('status');
     const dateFrom = searchParams.get('date_from');
     const dateTo = searchParams.get('date_to');
+    const search = (searchParams.get('search') || '').trim();
+    const offsetParam = Math.max(parseInt(searchParams.get('offset') || '0', 10) || 0, 0);
     const limitParam = Math.min(parseInt(searchParams.get('limit') || '150', 10) || 150, 300);
     const forceRefresh = searchParams.get('refresh') === 'true';
 
-    const cacheKey = `dispatch_${status || 'all'}_${dateFrom || ''}_${dateTo || ''}_${limitParam}`;
+    const cacheKey = `dispatch_${status || 'all'}_${dateFrom || ''}_${dateTo || ''}_${search}_${offsetParam}_${limitParam}`;
     if (!forceRefresh) {
       const cached = getCached(cacheKey);
       if (cached) {
@@ -62,7 +64,7 @@ export async function GET(request) {
         )
       `)
       .order('created_at', { ascending: false })
-      .limit(limitParam);
+      .range(offsetParam, offsetParam + limitParam - 1);
 
     if (status && status !== 'all') {
       query = query.eq('status', status);
@@ -72,6 +74,12 @@ export async function GET(request) {
     }
     if (dateTo) {
       query = query.lte('dispatch_date', dateTo);
+    }
+    if (search) {
+      const cleanSearch = search.replace(/[%_,]/g, '');
+      if (cleanSearch) {
+        query = query.or(`vehicle_number.ilike.%${cleanSearch}%,destination.ilike.%${cleanSearch}%`);
+      }
     }
 
     let { data, error } = await query;
@@ -104,11 +112,17 @@ export async function GET(request) {
           )
         `)
         .order('created_at', { ascending: false })
-        .limit(limitParam);
+        .range(offsetParam, offsetParam + limitParam - 1);
 
       if (status && status !== 'all') fbQuery = fbQuery.eq('status', status);
       if (dateFrom) fbQuery = fbQuery.gte('dispatch_date', dateFrom);
       if (dateTo) fbQuery = fbQuery.lte('dispatch_date', dateTo);
+      if (search) {
+        const cleanSearch = search.replace(/[%_,]/g, '');
+        if (cleanSearch) {
+          fbQuery = fbQuery.or(`vehicle_number.ilike.%${cleanSearch}%,destination.ilike.%${cleanSearch}%`);
+        }
+      }
 
       const fbRes = await fbQuery;
       data = fbRes.data;
@@ -119,7 +133,8 @@ export async function GET(request) {
       return NextResponse.json({ error: error.message }, { status: 400 });
     }
 
-    const payload = { data: data || [] };
+    const list = data || [];
+    const payload = { data: list, hasMore: list.length === limitParam };
     setCached(cacheKey, payload, DISPATCH_CACHE_TTL);
 
     return NextResponse.json(payload, { status: 200 });
@@ -132,7 +147,7 @@ export async function GET(request) {
 // POST: Create a new dispatch (draft or auto-confirmed)
 export async function POST(request) {
   try {
-    const auth = await authenticateRequest();
+    const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'dispatch'] });
     if (auth.error) return auth.error;
     const { supabase, employee } = auth;
 

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
 import { getTodayIST } from '@/lib/date';
 import { getCached, setCached } from '@/lib/serverCache';
+import { fetchAggregatedStockByPlant } from '@/lib/stockQuery';
 import {
   normalizePlant,
   isOwnerUser,
@@ -47,10 +48,6 @@ export async function GET(request) {
       .select('id, name, code, description, is_active, manufacturing_plant')
       .eq('is_active', true);
 
-    const txPromise = supabase
-      .from('stock_transactions')
-      .select('model_id, quantity, plant, notes');
-
     const prodTodayPromise = supabase
       .from('production_entries')
       .select('quantity, plant, remarks, model_id, cooler_models(name, code)')
@@ -93,9 +90,9 @@ export async function GET(request) {
       recentQuery = recentQuery.eq('from_location', targetPlant);
     }
 
-    const [modelsRes, txRes, prodTodayRes, dispTodayRes, pendingRes, recentRes] = await Promise.all([
+    const [modelsRes, stockMapByPlant, prodTodayRes, dispTodayRes, pendingRes, recentRes] = await Promise.all([
       modelsPromise,
-      txPromise,
+      fetchAggregatedStockByPlant(supabase),
       prodTodayPromise,
       dispTodayPromise,
       pendingQuery,
@@ -110,12 +107,6 @@ export async function GET(request) {
         .select('id, name, code, description, is_active')
         .eq('is_active', true);
       rawModels = fb.data || [];
-    }
-
-    let transactions = txRes.data;
-    if (txRes.error && (txRes.error.message?.includes('plant') || txRes.error.code === 'PGRST204')) {
-      const fb = await supabase.from('stock_transactions').select('model_id, quantity, notes');
-      transactions = fb.data || [];
     }
 
     let prodEntries = prodTodayRes.data;
@@ -153,21 +144,6 @@ export async function GET(request) {
       recentData = fb.data || [];
     }
 
-    // 1. Calculate Stock & Plant Breakdown
-    const stockMapByPlant = { 'E41 G2': {}, 'D4': {}, 'C116': {}, total: {} };
-    (transactions || []).forEach((tx) => {
-      const mid = tx.model_id;
-      const qty = Number(tx.quantity) || 0;
-      let p = normalizePlant(tx.plant);
-      if (!tx.plant && tx.notes) {
-        const match = tx.notes.match(/\[Plant:\s*([^\]]+)\]/i);
-        if (match && match[1]) p = normalizePlant(match[1]);
-      }
-      if (!stockMapByPlant[p]) stockMapByPlant[p] = {};
-      stockMapByPlant[p][mid] = (stockMapByPlant[p][mid] || 0) + qty;
-      stockMapByPlant.total[mid] = (stockMapByPlant.total[mid] || 0) + qty;
-    });
-
     const visibleModels = (rawModels || []).filter((m) => {
       const plantQty = stockMapByPlant[targetPlant]?.[m.id] || 0;
       return isModelVisibleInPlantStock(m, targetPlant, plantQty);
@@ -175,6 +151,7 @@ export async function GET(request) {
 
     let totalStock = 0;
     const plantBreakdown = targetPlant === ALL_PLANTS_ID ? { 'E41 G2': 0, 'D4': 0, 'C116': 0 } : null;
+    const negativeStockModels = [];
 
     visibleModels.forEach((m) => {
       const e41Qty = stockMapByPlant['E41 G2'][m.id] || 0;
@@ -182,10 +159,20 @@ export async function GET(request) {
       const c116Qty = stockMapByPlant['C116'][m.id] || 0;
       const totalQty = stockMapByPlant.total[m.id] || 0;
 
-      if (targetPlant === 'E41 G2') totalStock += e41Qty;
-      else if (targetPlant === 'D4') totalStock += d4Qty;
-      else if (targetPlant === 'C116') totalStock += c116Qty;
-      else totalStock += totalQty;
+      let effectiveQty = totalQty;
+      if (targetPlant === 'E41 G2') effectiveQty = e41Qty;
+      else if (targetPlant === 'D4') effectiveQty = d4Qty;
+      else if (targetPlant === 'C116') effectiveQty = c116Qty;
+
+      totalStock += effectiveQty;
+      if (effectiveQty < 0) {
+        negativeStockModels.push({
+          model_id: m.id,
+          model_code: m.code,
+          model_name: m.name,
+          current_stock: effectiveQty,
+        });
+      }
 
       if (plantBreakdown) {
         plantBreakdown['E41 G2'] += e41Qty;
@@ -252,6 +239,7 @@ export async function GET(request) {
         total_models: visibleModels.length,
       },
       plantBreakdown,
+      negativeStockModels: negativeStockModels.sort((a, b) => a.current_stock - b.current_stock),
       todayProduction: Object.values(prodGrouped).sort((a, b) => (b.total_quantity || 0) - (a.total_quantity || 0)),
       recentDispatches,
       timestamp: new Date().toISOString(),

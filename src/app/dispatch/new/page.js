@@ -1302,87 +1302,43 @@ function NewDispatchContent() {
         }
         targetDispatchId = editId;
       } else {
-        // Insert new draft dispatch
-        const insertPayload = {
-          vehicle_number: vehicleNumber.trim().toUpperCase(),
-          from_location: originPlant,
-          destination: destination.trim(),
-          destination_plant: destPlant,
-          transfer_status: transferStatus,
-          dispatch_date: dispatchDate,
-          dispatch_type: dispatchType,
-          is_coloading: isCoLoad,
-          next_loading_plant: nextPlant,
-          coloading_status: isCoLoad ? 'part_loaded' : 'not_applicable',
-          remarks: getCompiledRemarks(),
-          status: 'draft',
-          employee_id: employee.id,
-        };
-
-        let { data: newDispatch, error: insertError } = await supabase
-          .from('dispatches')
-          .insert(insertPayload)
-          .select('id')
-          .single();
-
-        if (
-          insertError &&
-          (insertError.message?.includes('destination_plant') ||
-            insertError.message?.includes('transfer_status') ||
-            insertError.message?.includes('dispatch_type') ||
-            insertError.message?.includes('is_coloading') ||
-            insertError.message?.includes('next_loading_plant') ||
-            insertError.message?.includes('coloading_status') ||
-            insertError.code === 'PGRST204')
-        ) {
-          delete insertPayload.destination_plant;
-          delete insertPayload.transfer_status;
-          delete insertPayload.dispatch_type;
-          delete insertPayload.is_coloading;
-          delete insertPayload.next_loading_plant;
-          delete insertPayload.coloading_status;
-          const retryRes = await supabase
-            .from('dispatches')
-            .insert(insertPayload)
-            .select('id')
-            .single();
-          newDispatch = retryRes.data;
-          insertError = retryRes.error;
+        // Insert new draft dispatch via authenticated server API
+        const res = await fetch('/api/dispatch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            vehicle_number: vehicleNumber.trim().toUpperCase(),
+            from_location: originPlant,
+            destination: destination.trim(),
+            destination_plant: destPlant,
+            dispatch_date: dispatchDate,
+            remarks: getCompiledRemarks(),
+            dispatch_type: dispatchType,
+            is_coloading: isCoLoad,
+            next_loading_plant: nextPlant,
+            items: items.map((item) => ({
+              model_id: item.model_id,
+              quantity: parseInt(item.quantity, 10) || 1,
+            })),
+            auto_confirm: false,
+          }),
+        });
+        const resData = await res.json();
+        if (!res.ok) {
+          throw new Error(resData.error || 'Failed to save dispatch draft');
         }
-
-        if (insertError) throw insertError;
-        targetDispatchId = newDispatch.id;
-
-        // Insert line items
-        const itemsToInsert = items.map((item) => ({
-          dispatch_id: targetDispatchId,
-          model_id: item.model_id,
-          quantity: parseInt(item.quantity, 10) || 1,
-          loaded_plant: originPlant,
-          loaded_by: employee.id,
-        }));
-
-        let { error: itemsError } = await supabase
-          .from('dispatch_items')
-          .insert(itemsToInsert);
-
-        if (itemsError && itemsError.message?.includes('loaded_plant')) {
-          const fallbackItems = items.map((item) => ({
-            dispatch_id: targetDispatchId,
-            model_id: item.model_id,
-            quantity: parseInt(item.quantity, 10) || 1,
-          }));
-          const fbRes = await supabase.from('dispatch_items').insert(fallbackItems);
-          itemsError = fbRes.error;
-        }
-
-        if (itemsError) throw itemsError;
+        targetDispatchId = resData.data?.id;
       }
 
-      // Clear local auto-save draft upon successful server save
+      // Clear local auto-save draft & SWR caches upon successful server save
       try {
         if (typeof window !== 'undefined') {
           localStorage.removeItem(DISPATCH_DRAFT_KEY);
+          sessionStorage.removeItem('jospo_cached_dispatches');
+          sessionStorage.removeItem('jospo_dashboard_cache');
+          sessionStorage.removeItem('jospo_cached_stock_list');
+          sessionStorage.removeItem('jospo_cached_stock_stats');
+          sessionStorage.removeItem('jospo_cached_stock_ledger');
         }
       } catch (e) {}
 
@@ -1470,152 +1426,80 @@ function NewDispatchContent() {
       const nextPlant = isCoLoad ? normalizePlant(nextLoadingPlant) : null;
 
       if (editId) {
-        // Update existing header
-        const updatePayload = {
-          vehicle_number: vehicleNumber.trim().toUpperCase(),
-          from_location: originPlant,
-          destination: destination.trim(),
-          destination_plant: destPlant,
-          transfer_status: transferStatus,
-          dispatch_date: dispatchDate,
-          dispatch_type: dispatchType,
-          is_coloading: isCoLoad,
-          next_loading_plant: nextPlant,
-          coloading_status: isCoLoad ? 'part_loaded' : 'not_applicable',
-          remarks: getCompiledRemarks(),
-          updated_at: new Date().toISOString(),
-        };
-
-        let { error: updateError } = await supabase
-          .from('dispatches')
-          .update(updatePayload)
-          .eq('id', editId);
-
-        if (
-          updateError &&
-          (updateError.message?.includes('destination_plant') ||
-            updateError.message?.includes('transfer_status') ||
-            updateError.message?.includes('dispatch_type') ||
-            updateError.message?.includes('is_coloading') ||
-            updateError.message?.includes('next_loading_plant') ||
-            updateError.message?.includes('coloading_status') ||
-            updateError.code === 'PGRST204')
-        ) {
-          delete updatePayload.destination_plant;
-          delete updatePayload.transfer_status;
-          delete updatePayload.dispatch_type;
-          delete updatePayload.is_coloading;
-          delete updatePayload.next_loading_plant;
-          delete updatePayload.coloading_status;
-          const retryUpdate = await supabase
-            .from('dispatches')
-            .update(updatePayload)
-            .eq('id', editId);
-          updateError = retryUpdate.error;
+        // Update draft via authenticated PUT API, then confirm
+        const putRes = await fetch(`/api/dispatch/${editId}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            vehicle_number: vehicleNumber.trim().toUpperCase(),
+            from_location: originPlant,
+            destination: destination.trim(),
+            destination_plant: destPlant,
+            transfer_status: transferStatus,
+            dispatch_date: dispatchDate,
+            dispatch_type: dispatchType,
+            is_coloading: isCoLoad,
+            next_loading_plant: nextPlant,
+            coloading_status: isCoLoad ? 'part_loaded' : 'not_applicable',
+            remarks: getCompiledRemarks(),
+            items: items.map((item) => ({
+              model_id: item.model_id,
+              quantity: parseInt(item.quantity, 10) || 1,
+              loaded_plant: originPlant,
+            })),
+          }),
+        });
+        const putData = await putRes.json();
+        if (!putRes.ok) {
+          throw new Error(putData.error || 'Failed to update draft before confirmation');
         }
 
-        if (updateError) throw updateError;
-
-        // Replace items
-        await supabase.from('dispatch_items').delete().eq('dispatch_id', editId);
+        const confirmRes = await fetch(`/api/dispatch/${targetDispatchId}/confirm`, {
+          method: 'POST',
+        });
+        const confirmData = await confirmRes.json();
+        if (!confirmRes.ok || confirmData.success === false) {
+          throw new Error(confirmData.error || 'Stock deduction failed during confirmation');
+        }
       } else {
-        // Insert new draft dispatch record
-        const isCoLoad = dispatchType === 'party' && Boolean(isCoLoading);
-        const nextPlant = isCoLoad ? normalizePlant(nextLoadingPlant) : null;
-
-        const insertPayload = {
-          vehicle_number: vehicleNumber.trim().toUpperCase(),
-          from_location: originPlant,
-          destination: destination.trim(),
-          destination_plant: destPlant,
-          transfer_status: transferStatus,
-          dispatch_date: dispatchDate,
-          dispatch_type: dispatchType,
-          is_coloading: isCoLoad,
-          next_loading_plant: nextPlant,
-          coloading_status: isCoLoad ? 'part_loaded' : 'not_applicable',
-          remarks: getCompiledRemarks(),
-          status: 'draft',
-          employee_id: employee.id,
-          ...(linkedPlanId ? { plan_id: linkedPlanId } : {}),
-        };
-
-        let { data: newDispatch, error: insertError } = await supabase
-          .from('dispatches')
-          .insert(insertPayload)
-          .select('id')
-          .single();
-
-        if (
-          insertError &&
-          (insertError.message?.includes('destination_plant') ||
-            insertError.message?.includes('plan_id') ||
-            insertError.message?.includes('transfer_status') ||
-            insertError.message?.includes('dispatch_type') ||
-            insertError.message?.includes('is_coloading') ||
-            insertError.message?.includes('next_loading_plant') ||
-            insertError.message?.includes('coloading_status') ||
-            insertError.code === 'PGRST204')
-        ) {
-          delete insertPayload.plan_id;
-          delete insertPayload.destination_plant;
-          delete insertPayload.transfer_status;
-          delete insertPayload.dispatch_type;
-          delete insertPayload.is_coloading;
-          delete insertPayload.next_loading_plant;
-          delete insertPayload.coloading_status;
-          const retryRes = await supabase
-            .from('dispatches')
-            .insert(insertPayload)
-            .select('id')
-            .single();
-          newDispatch = retryRes.data;
-          insertError = retryRes.error;
+        // Create & auto-confirm in ONE authenticated server API call
+        const postRes = await fetch('/api/dispatch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            vehicle_number: vehicleNumber.trim().toUpperCase(),
+            from_location: originPlant,
+            destination: destination.trim(),
+            destination_plant: destPlant,
+            dispatch_date: dispatchDate,
+            remarks: getCompiledRemarks(),
+            dispatch_type: dispatchType,
+            is_coloading: isCoLoad,
+            next_loading_plant: nextPlant,
+            items: items.map((item) => ({
+              model_id: item.model_id,
+              quantity: parseInt(item.quantity, 10) || 1,
+            })),
+            auto_confirm: true,
+            plan_id: linkedPlanId || null,
+          }),
+        });
+        const postData = await postRes.json();
+        if (!postRes.ok || !postData.success) {
+          throw new Error(postData.error || 'Failed to create and confirm dispatch');
         }
-
-        if (insertError) throw insertError;
-        targetDispatchId = newDispatch.id;
+        targetDispatchId = postData.data?.id;
       }
 
-      // Insert line items
-      const itemsToInsert = items.map((item) => ({
-        dispatch_id: targetDispatchId,
-        model_id: item.model_id,
-        quantity: parseInt(item.quantity, 10) || 1,
-        loaded_plant: originPlant,
-        loaded_by: employee.id,
-      }));
-
-      let { error: itemsError } = await supabase
-        .from('dispatch_items')
-        .insert(itemsToInsert);
-
-      if (itemsError && itemsError.message?.includes('loaded_plant')) {
-        const fallbackItems = items.map((item) => ({
-          dispatch_id: targetDispatchId,
-          model_id: item.model_id,
-          quantity: parseInt(item.quantity, 10) || 1,
-        }));
-        const fbRes = await supabase.from('dispatch_items').insert(fallbackItems);
-        itemsError = fbRes.error;
-      }
-
-      if (itemsError) throw itemsError;
-
-      // Call confirm endpoint (handles RPC and negative stock deduction fallback)
-      const confirmRes = await fetch(`/api/dispatch/${targetDispatchId}/confirm`, {
-        method: 'POST',
-      });
-      const confirmData = await confirmRes.json();
-
-      if (!confirmRes.ok || confirmData.success === false) {
-        throw new Error(confirmData.error || 'Stock deduction failed during confirmation');
-      }
-
-      // Clear local auto-save draft upon successful confirmation
+      // Clear local auto-save draft & SWR caches upon successful confirmation
       try {
         if (typeof window !== 'undefined') {
           localStorage.removeItem(DISPATCH_DRAFT_KEY);
+          sessionStorage.removeItem('jospo_cached_dispatches');
+          sessionStorage.removeItem('jospo_dashboard_cache');
+          sessionStorage.removeItem('jospo_cached_stock_list');
+          sessionStorage.removeItem('jospo_cached_stock_stats');
+          sessionStorage.removeItem('jospo_cached_stock_ledger');
         }
       } catch (e) {}
 

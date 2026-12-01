@@ -2,9 +2,13 @@ import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
 import { getTodayIST } from '@/lib/date';
 import { getCached, setCached } from '@/lib/serverCache';
+import { fetchAllPaginated } from '@/lib/stockQuery';
 import {
   resolvePlantFromRecord,
   resolveDestinationPlant,
+  normalizePlant,
+  resolveModelManufacturingPlant,
+  isModelVisibleInPlantStock,
   ALL_PLANTS_ID,
   cleanPlantRemarks,
 } from '@/lib/plants';
@@ -240,32 +244,42 @@ export async function GET(request) {
       return NextResponse.json(dispatchPayload);
     }
 
-    // 3. Monthly Summary (Production vs Dispatch by Day)
+    // 3. Monthly Summary (Production vs Dispatch by Day, plant-scoped)
     if (type === 'monthly_summary') {
       const pad = (n) => String(n).padStart(2, '0');
       const startDate = `${year}-${pad(month)}-01`;
       const daysInMonth = new Date(year, month, 0).getDate();
       const endDate = `${year}-${pad(month)}-${pad(daysInMonth)}`;
+      const targetPlant = plant && plant !== ALL_PLANTS_ID ? normalizePlant(plant) : null;
 
-      // Fetch production & confirmed dispatches in parallel
+      // Fetch production & confirmed dispatches in parallel (paginated to prevent 1000-row limit)
       const [prodRes, dispRes] = await Promise.all([
-        supabase
-          .from('production_entries')
-          .select('production_date, quantity')
-          .gte('production_date', startDate)
-          .lte('production_date', endDate),
-        supabase
-          .from('dispatches')
-          .select(`
-            dispatch_date,
-            status,
-            dispatch_items (
-              quantity
-            )
-          `)
-          .eq('status', 'confirmed')
-          .gte('dispatch_date', startDate)
-          .lte('dispatch_date', endDate),
+        fetchAllPaginated(() =>
+          supabase
+            .from('production_entries')
+            .select('production_date, quantity, plant, remarks')
+            .gte('production_date', startDate)
+            .lte('production_date', endDate)
+        ),
+        fetchAllPaginated(() =>
+          supabase
+            .from('dispatches')
+            .select(`
+              dispatch_date,
+              status,
+              from_location,
+              destination,
+              destination_plant,
+              dispatch_type,
+              remarks,
+              dispatch_items (
+                quantity
+              )
+            `)
+            .eq('status', 'confirmed')
+            .gte('dispatch_date', startDate)
+            .lte('dispatch_date', endDate)
+        ),
       ]);
 
       if (prodRes.error) {
@@ -292,12 +306,19 @@ export async function GET(request) {
       }
 
       (prodData || []).forEach((p) => {
+        if (targetPlant && resolvePlantFromRecord(p) !== targetPlant) return;
         if (dailyMap[p.production_date]) {
           dailyMap[p.production_date].production += p.quantity;
         }
       });
 
       (dispData || []).forEach((d) => {
+        if (targetPlant) {
+          const originPlant = resolvePlantFromRecord(d);
+          const destPlant = resolveDestinationPlant(d);
+          if (destPlant && destPlant === targetPlant) return;
+          if (originPlant !== targetPlant) return;
+        }
         const totalDisp = (d.dispatch_items || []).reduce(
           (sum, item) => sum + (item.quantity || 0),
           0
@@ -324,6 +345,7 @@ export async function GET(request) {
         report_type: 'monthly_summary',
         month,
         year,
+        plant,
         start_date: startDate,
         end_date: endDate,
         totals: {
@@ -337,60 +359,85 @@ export async function GET(request) {
       return NextResponse.json(monthlyPayload);
     }
 
-    // 4. Model-wise Stock Report
+    // 4. Model-wise Stock Report (plant-scoped & paginated)
     if (type === 'model_stock') {
-      const [stockRes, txRes] = await Promise.all([
-        supabase.from('current_stock').select('*'),
-        supabase.from('stock_transactions').select('model_id, transaction_type, quantity'),
+      const targetPlant = plant && plant !== ALL_PLANTS_ID ? normalizePlant(plant) : ALL_PLANTS_ID;
+
+      const [modelsRes, txRes] = await Promise.all([
+        supabase
+          .from('cooler_models')
+          .select('id, name, code, description, manufacturing_plant, is_active')
+          .eq('is_active', true)
+          .order('code', { ascending: true }),
+        fetchAllPaginated(() =>
+          supabase
+            .from('stock_transactions')
+            .select('model_id, transaction_type, quantity, plant, notes')
+        ),
       ]);
 
-      if (stockRes.error) {
-        return NextResponse.json({ error: stockRes.error.message }, { status: 400 });
+      if (modelsRes.error) {
+        return NextResponse.json({ error: modelsRes.error.message }, { status: 400 });
       }
       if (txRes.error) {
         return NextResponse.json({ error: txRes.error.message }, { status: 400 });
       }
 
-      const currentStock = stockRes.data;
-      const txs = txRes.data;
-
       const txStats = {};
-      (txs || []).forEach((tx) => {
+      (txRes.data || []).forEach((tx) => {
+        let p = normalizePlant(tx.plant);
+        if (!tx.plant && tx.notes) {
+          const match = tx.notes.match(/\[Plant:\s*([^\]]+)\]/i);
+          if (match && match[1]) p = normalizePlant(match[1]);
+        }
+        if (targetPlant !== ALL_PLANTS_ID && p !== targetPlant) return;
+
         if (!txStats[tx.model_id]) {
           txStats[tx.model_id] = {
+            current_stock: 0,
             total_production: 0,
             total_dispatch: 0,
             total_adjustments: 0,
           };
         }
+        const qty = Number(tx.quantity) || 0;
+        txStats[tx.model_id].current_stock += qty;
         if (tx.transaction_type === 'production') {
-          txStats[tx.model_id].total_production += tx.quantity;
+          txStats[tx.model_id].total_production += qty;
         } else if (tx.transaction_type === 'dispatch') {
-          txStats[tx.model_id].total_dispatch += Math.abs(tx.quantity);
+          txStats[tx.model_id].total_dispatch += Math.abs(qty);
         } else if (tx.transaction_type === 'adjustment') {
-          txStats[tx.model_id].total_adjustments += tx.quantity;
+          txStats[tx.model_id].total_adjustments += qty;
         }
       });
 
-      const modelStockList = (currentStock || []).map((m) => {
-        const stats = txStats[m.model_id] || {
-          total_production: 0,
-          total_dispatch: 0,
-          total_adjustments: 0,
-        };
-        return {
-          model_id: m.model_id,
-          model_code: m.model_code,
-          model_name: m.model_name,
-          current_stock: m.current_stock,
-          total_production_all_time: stats.total_production,
-          total_dispatch_all_time: stats.total_dispatch,
-          net_adjustments_all_time: stats.total_adjustments,
-        };
-      });
+      const modelStockList = (modelsRes.data || [])
+        .filter((m) => {
+          const st = txStats[m.id]?.current_stock || 0;
+          return isModelVisibleInPlantStock(m, targetPlant, st);
+        })
+        .map((m) => {
+          const stats = txStats[m.id] || {
+            current_stock: 0,
+            total_production: 0,
+            total_dispatch: 0,
+            total_adjustments: 0,
+          };
+          return {
+            model_id: m.id,
+            model_code: m.code,
+            model_name: m.name,
+            manufacturing_plant: resolveModelManufacturingPlant(m),
+            current_stock: stats.current_stock,
+            total_production_all_time: stats.total_production,
+            total_dispatch_all_time: stats.total_dispatch,
+            net_adjustments_all_time: stats.total_adjustments,
+          };
+        });
 
       const modelStockPayload = {
         report_type: 'model_stock',
+        plant: targetPlant,
         generated_at: new Date().toISOString(),
         data: modelStockList,
       };

@@ -3,6 +3,7 @@ import { authenticateRequest } from '@/lib/auth';
 import { createAdminSupabase } from '@/lib/supabase-server';
 import { normalizePlant, resolveModelManufacturingPlant, ALL_PLANTS_ID } from '@/lib/plants';
 import { getCached, setCached, invalidateCache } from '@/lib/serverCache';
+import { getTodayIST } from '@/lib/date';
 
 export const dynamic = 'force-dynamic';
 const PLANNING_CACHE_TTL = 15 * 1000;
@@ -281,7 +282,7 @@ export async function POST(request) {
 
     // 1. Insert header (vehicle_number is optional)
     const headerPayload = {
-      plan_date: plan_date || new Date().toISOString().split('T')[0],
+      plan_date: plan_date || getTodayIST(),
       plant: planHeaderPlant,
       vehicle_number: cleanVehicle,
       destination: cleanDest,
