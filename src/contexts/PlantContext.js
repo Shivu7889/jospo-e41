@@ -29,28 +29,24 @@ export function PlantProvider({ children }) {
     return normalizePlant(employee.plant);
   }, [employee, isOwner]);
 
-  // Active plant state
-  const [activePlant, setActivePlantState] = useState(() => {
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) return saved;
-    }
-    return DEFAULT_PLANT_ID;
-  });
-
-  const [inboundTransfersCount, setInboundTransfersCount] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = sessionStorage.getItem('jospo_inbound_count');
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (typeof parsed?.count === 'number') return parsed.count;
-        }
-      } catch (e) {}
-    }
-    return 0;
-  });
+  // Active plant state (SSR-safe default, hydrated post-mount)
+  const [activePlant, setActivePlantState] = useState(DEFAULT_PLANT_ID);
+  const [inboundTransfersCount, setInboundTransfersCount] = useState(0);
   const [loadingTransfers, setLoadingTransfers] = useState(false);
+
+  // Hydrate saved plant & cached inbound count on client mount
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved) setActivePlantState(saved);
+      const cached = sessionStorage.getItem('jospo_inbound_count');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (typeof parsed?.count === 'number') setInboundTransfersCount(parsed.count);
+      }
+    } catch (e) {}
+  }, []);
 
   // Sync activePlant based on role / userPlant
   useEffect(() => {

@@ -24,91 +24,38 @@ export default function DashboardPage() {
   const { employee, user } = useAuth();
   const { activePlant, isOwner, userPlant, inboundTransfersCount } = usePlant();
 
-  // Instant SWR state initialization from sessionStorage
-  const [stats, setStats] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const raw = sessionStorage.getItem('jospo_dashboard_cache');
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (parsed?.stats) return parsed.stats;
-        }
-      } catch (e) {}
-    }
-    return {
-      total_production_today: 0,
-      total_dispatch_today: 0,
-      total_stock: 0,
-      pending_dispatches: 0,
-      total_models: 0,
-    };
+  // SSR-safe default state, hydrated immediately on client mount from sessionStorage
+  const [stats, setStats] = useState({
+    total_production_today: 0,
+    total_dispatch_today: 0,
+    total_stock: 0,
+    pending_dispatches: 0,
+    total_models: 0,
   });
-
-  const [plantBreakdown, setPlantBreakdown] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const raw = sessionStorage.getItem('jospo_dashboard_cache');
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (parsed?.plantBreakdown) return parsed.plantBreakdown;
-        }
-      } catch (e) {}
-    }
-    return null;
-  });
-
-  const [todayProduction, setTodayProduction] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const raw = sessionStorage.getItem('jospo_dashboard_cache');
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed?.todayProduction)) return parsed.todayProduction;
-        }
-      } catch (e) {}
-    }
-    return [];
-  });
-
-  const [recentDispatches, setRecentDispatches] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const raw = sessionStorage.getItem('jospo_dashboard_cache');
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed?.recentDispatches)) return parsed.recentDispatches;
-        }
-      } catch (e) {}
-    }
-    return [];
-  });
-
-  const [negativeStockModels, setNegativeStockModels] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const raw = sessionStorage.getItem('jospo_dashboard_cache');
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed?.negativeStockModels)) return parsed.negativeStockModels;
-        }
-      } catch (e) {}
-    }
-    return [];
-  });
-
-  // If cached data is present, render immediately (0ms) without showing loading spinner
-  const [loading, setLoading] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const raw = sessionStorage.getItem('jospo_dashboard_cache');
-        if (raw) return false;
-      } catch (e) {}
-    }
-    return true;
-  });
+  const [plantBreakdown, setPlantBreakdown] = useState(null);
+  const [todayProduction, setTodayProduction] = useState([]);
+  const [recentDispatches, setRecentDispatches] = useState([]);
+  const [negativeStockModels, setNegativeStockModels] = useState([]);
+  const [loading, setLoading] = useState(true);
 
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = sessionStorage.getItem('jospo_dashboard_cache');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.stats) setStats(parsed.stats);
+        if (parsed?.plantBreakdown) setPlantBreakdown(parsed.plantBreakdown);
+        if (Array.isArray(parsed?.todayProduction)) setTodayProduction(parsed.todayProduction);
+        if (Array.isArray(parsed?.recentDispatches)) setRecentDispatches(parsed.recentDispatches);
+        if (Array.isArray(parsed?.negativeStockModels)) setNegativeStockModels(parsed.negativeStockModels);
+        setLoading(false);
+      }
+    } catch (e) {}
+  }, []);
 
   const fetchDashboardData = useCallback(async (isRefresh = false) => {
     try {
@@ -144,7 +91,7 @@ export default function DashboardPage() {
       setRecentDispatches(fetchedRecent);
       setNegativeStockModels(fetchedNeg);
 
-      // Cache snapshot to sessionStorage for instant 0ms subsequent renders
+      // Cache snapshot to sessionStorage for instant subsequent renders
       if (typeof window !== 'undefined') {
         try {
           sessionStorage.setItem(
@@ -174,6 +121,7 @@ export default function DashboardPage() {
 
   const role = employee?.role || 'production';
   const todayFormatted = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
     weekday: 'long',
     day: 'numeric',
     month: 'short',

@@ -27,19 +27,8 @@ export default function AdminPage() {
   // Active section tab: 'users' | 'adjustments'
   const [activeSection, setActiveSection] = useState('users');
 
-  // Loading states
-  const [loadingUsers, setLoadingUsers] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = sessionStorage.getItem('jospo_cached_employees');
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed) && parsed.length > 0) return false;
-        }
-      } catch (e) {}
-    }
-    return true;
-  });
+  // Loading states (SSR-safe defaults)
+  const [loadingUsers, setLoadingUsers] = useState(true);
   const [loadingModels, setLoadingModels] = useState(true);
   const [loadingAdjustments, setLoadingAdjustments] = useState(true);
   const [submittingUser, setSubmittingUser] = useState(false);
@@ -58,22 +47,21 @@ export default function AdminPage() {
       if (sec === 'users' || sec === 'adjustments') {
         setActiveSection(sec);
       }
-    }
-  }, []);
-
-  // Data states
-  const [employees, setEmployees] = useState(() => {
-    if (typeof window !== 'undefined') {
       try {
         const cached = sessionStorage.getItem('jospo_cached_employees');
         if (cached) {
           const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setEmployees(parsed);
+            setLoadingUsers(false);
+          }
         }
       } catch (e) {}
     }
-    return [];
-  });
+  }, []);
+
+  // Data states
+  const [employees, setEmployees] = useState([]);
   const [models, setModels] = useState([]);
   const [stockMap, setStockMap] = useState({});
   const [recentAdjustments, setRecentAdjustments] = useState([]);

@@ -50,19 +50,8 @@ export default function ProductionPage() {
   ]);
   const [submitting, setSubmitting] = useState(false);
 
-  // Thekedar (Assembly Contractor) State (loaded dynamically per plant, with SWR caching)
-  const [thekedars, setThekedars] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = sessionStorage.getItem('jospo_cached_thekedars');
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        }
-      } catch (e) {}
-    }
-    return [];
-  });
+  // Thekedar (Assembly Contractor) State
+  const [thekedars, setThekedars] = useState([]);
   const [selectedThekedar, setSelectedThekedar] = useState('');
   const [showManageThekedarsModal, setShowManageThekedarsModal] = useState(false);
   const [newThekedarName, setNewThekedarName] = useState('');
@@ -126,61 +115,38 @@ export default function ProductionPage() {
     return false;
   }, []);
 
-  // Active Models Dropdown Data (with SWR caching)
-  const [models, setModels] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = sessionStorage.getItem('jospo_cached_models');
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        }
-      } catch (e) {}
-    }
-    return [];
-  });
-  const [loadingModels, setLoadingModels] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = sessionStorage.getItem('jospo_cached_models');
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed) && parsed.length > 0) return false;
-        }
-      } catch (e) {}
-    }
-    return true;
-  });
+  // Active Models & Today's Production Log State (SSR-safe defaults, hydrated post-mount)
+  const [models, setModels] = useState([]);
+  const [loadingModels, setLoadingModels] = useState(true);
+  const [logEntries, setLogEntries] = useState([]);
+  const [loadingLog, setLoadingLog] = useState(true);
 
-  // Today's Production Log State (with SWR instant cache)
-  const [logEntries, setLogEntries] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = sessionStorage.getItem('jospo_cached_prod_log');
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (parsed && parsed.date === getTodayIST() && Array.isArray(parsed.entries)) {
-            return parsed.entries;
-          }
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const cachedThekedars = sessionStorage.getItem('jospo_cached_thekedars');
+      if (cachedThekedars) {
+        const parsed = JSON.parse(cachedThekedars);
+        if (Array.isArray(parsed) && parsed.length > 0) setThekedars(parsed);
+      }
+      const cachedModels = sessionStorage.getItem('jospo_cached_models');
+      if (cachedModels) {
+        const parsed = JSON.parse(cachedModels);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setModels(parsed);
+          setLoadingModels(false);
         }
-      } catch (e) {}
-    }
-    return [];
-  });
-  const [loadingLog, setLoadingLog] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = sessionStorage.getItem('jospo_cached_prod_log');
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (parsed && parsed.date === getTodayIST() && Array.isArray(parsed.entries)) {
-            return false;
-          }
+      }
+      const cachedLog = sessionStorage.getItem('jospo_cached_prod_log');
+      if (cachedLog) {
+        const parsed = JSON.parse(cachedLog);
+        if (parsed && parsed.date === getTodayIST() && Array.isArray(parsed.entries)) {
+          setLogEntries(parsed.entries);
+          setLoadingLog(false);
         }
-      } catch (e) {}
-    }
-    return true;
-  });
+      }
+    } catch (e) {}
+  }, []);
 
   // Fetch active cooler models for the dropdown (including manufacturing plant)
   const fetchModels = useCallback(async () => {

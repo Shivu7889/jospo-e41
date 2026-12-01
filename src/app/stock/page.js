@@ -42,76 +42,22 @@ export default function StockPage() {
   const [stockAvailabilityFilter, setStockAvailabilityFilter] = useState('all'); // 'all' | 'in_stock' | 'low_stock' | 'out_of_stock'
   const [showPrintModal, setShowPrintModal] = useState(false);
 
-  // Summary and Stock State (SWR Instant Rendering)
-  const [stats, setStats] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = sessionStorage.getItem('jospo_cached_stock_stats');
-        if (cached) return JSON.parse(cached);
-      } catch (e) {}
-    }
-    return {
-      totalStock: 0,
-      todayProduction: 0,
-      todayDispatch: 0,
-      activeModelsCount: 0,
-    };
+  // Summary and Stock State (SSR-safe defaults, hydrated from sessionStorage on mount)
+  const [stats, setStats] = useState({
+    totalStock: 0,
+    todayProduction: 0,
+    todayDispatch: 0,
+    activeModelsCount: 0,
   });
 
-  const [stockList, setStockList] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = sessionStorage.getItem('jospo_cached_stock_list');
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        }
-      } catch (e) {}
-    }
-    return [];
-  });
-
-  const [loadingOverview, setLoadingOverview] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = sessionStorage.getItem('jospo_cached_stock_list');
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed) && parsed.length > 0) return false;
-        }
-      } catch (e) {}
-    }
-    return true;
-  });
-
+  const [stockList, setStockList] = useState([]);
+  const [loadingOverview, setLoadingOverview] = useState(true);
   const [stockSearchQuery, setStockSearchQuery] = useState('');
 
-  // Stock Ledger State (with SWR instant cache)
+  // Stock Ledger State
   const [ledgerOpen, setLedgerOpen] = useState(true);
-  const [ledgerEntries, setLedgerEntries] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = sessionStorage.getItem('jospo_cached_stock_ledger');
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed.entries) && parsed.entries.length > 0) return parsed.entries;
-        }
-      } catch (e) {}
-    }
-    return [];
-  });
-  const [loadingLedger, setLoadingLedger] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = sessionStorage.getItem('jospo_cached_stock_ledger');
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed.entries) && parsed.entries.length > 0) return false;
-        }
-      } catch (e) {}
-    }
-    return true;
-  });
+  const [ledgerEntries, setLedgerEntries] = useState([]);
+  const [loadingLedger, setLoadingLedger] = useState(true);
 
   // Ledger Filter States
   const [selectedModel, setSelectedModel] = useState('');
@@ -120,32 +66,37 @@ export default function StockPage() {
   const [endDate, setEndDate] = useState('');
   const [page, setPage] = useState(1);
   const pageSize = 50;
-  const [totalLedgerCount, setTotalLedgerCount] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = sessionStorage.getItem('jospo_cached_stock_ledger');
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (typeof parsed.total === 'number') return parsed.total;
-        }
-      } catch (e) {}
-    }
-    return 0;
-  });
+  const [totalLedgerCount, setTotalLedgerCount] = useState(0);
 
   // Active models for dropdown
-  const [availableModels, setAvailableModels] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = sessionStorage.getItem('jospo_cached_stock_list');
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+  const [availableModels, setAvailableModels] = useState([]);
+
+  // Hydrate SWR snapshots post-hydration on client mount
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const cachedStats = sessionStorage.getItem('jospo_cached_stock_stats');
+      if (cachedStats) setStats(JSON.parse(cachedStats));
+      const cachedList = sessionStorage.getItem('jospo_cached_stock_list');
+      if (cachedList) {
+        const parsed = JSON.parse(cachedList);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setStockList(parsed);
+          setAvailableModels(parsed);
+          setLoadingOverview(false);
         }
-      } catch (e) {}
-    }
-    return [];
-  });
+      }
+      const cachedLedger = sessionStorage.getItem('jospo_cached_stock_ledger');
+      if (cachedLedger) {
+        const parsed = JSON.parse(cachedLedger);
+        if (Array.isArray(parsed?.entries) && parsed.entries.length > 0) {
+          setLedgerEntries(parsed.entries);
+          if (typeof parsed.total === 'number') setTotalLedgerCount(parsed.total);
+          setLoadingLedger(false);
+        }
+      }
+    } catch (e) {}
+  }, []);
 
   // Plant-wise stock totals for consolidated view
   const plantTotals = useMemo(() => {

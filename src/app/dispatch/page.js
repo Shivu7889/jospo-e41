@@ -49,36 +49,27 @@ export default function DispatchListPage() {
   const supabase = getSupabase();
   const { activePlant, isOwner, inboundTransfersCount, refreshInboundTransfersCount } = usePlant();
 
-  // Instant SWR state: render cached dispatches in 0ms while refreshing in background
-  const [dispatches, setDispatches] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = sessionStorage.getItem('jospo_cached_dispatches');
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        }
-      } catch (e) {}
-    }
-    return [];
-  });
-
-  const [loading, setLoading] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = sessionStorage.getItem('jospo_cached_dispatches');
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed) && parsed.length > 0) return false;
-        }
-      } catch (e) {}
-    }
-    return true;
-  });
+  // SSR-safe default state, hydrated post-mount from sessionStorage
+  const [dispatches, setDispatches] = useState([]);
+  const [loading, setLoading] = useState(true);
 
   const [refreshing, setRefreshing] = useState(false);
   const [hasMoreDispatches, setHasMoreDispatches] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const cached = sessionStorage.getItem('jospo_cached_dispatches');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setDispatches(parsed);
+          setLoading(false);
+        }
+      }
+    } catch (e) {}
+  }, []);
 
   const clearDispatchClientCaches = useCallback(() => {
     if (typeof window === 'undefined') return;
@@ -170,18 +161,7 @@ export default function DispatchListPage() {
   const [editSecondPlant, setEditSecondPlant] = useState('');
   const [editThirdPlant, setEditThirdPlant] = useState('');
   const [editItems, setEditItems] = useState([]);
-  const [availableModels, setAvailableModels] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = sessionStorage.getItem('jospo_cached_catalog_models');
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        }
-      } catch (e) {}
-    }
-    return [];
-  });
+  const [availableModels, setAvailableModels] = useState([]);
   const [newItemModelId, setNewItemModelId] = useState('');
   const [newItemQty, setNewItemQty] = useState(1);
   const [newItemPlant, setNewItemPlant] = useState('E41 G2');
@@ -190,6 +170,18 @@ export default function DispatchListPage() {
   // Defer cooler models catalog preload (uses lightweight view=catalog to skip stock calculations)
   useEffect(() => {
     if (availableModels.length > 0) return;
+    if (typeof window !== 'undefined') {
+      try {
+        const cached = sessionStorage.getItem('jospo_cached_catalog_models');
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setAvailableModels(parsed);
+            return;
+          }
+        }
+      } catch (e) {}
+    }
     const timer = setTimeout(async () => {
       try {
         const res = await fetch('/api/models?active_only=true&view=catalog');

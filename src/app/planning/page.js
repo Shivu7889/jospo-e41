@@ -33,20 +33,9 @@ export default function PlanningPage() {
   const [selectedDate, setSelectedDate] = useState(todayStr);
   const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'pending' | 'loading' | 'completed'
 
-  // Data States (with instant SWR cache)
+  // Data States (SSR-safe defaults, hydrated from sessionStorage on mount)
   const [plans, setPlans] = useState([]);
-  const [models, setModels] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = sessionStorage.getItem('jospo_cached_catalog_models');
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        }
-      } catch (e) {}
-    }
-    return [];
-  });
+  const [models, setModels] = useState([]);
   const [loading, setLoading] = useState(true);
   const [tableNotCreated, setTableNotCreated] = useState(false);
 
@@ -90,8 +79,14 @@ export default function PlanningPage() {
       try {
         const ts = Number(sessionStorage.getItem('jospo_cached_catalog_models_ts') || 0);
         const cached = sessionStorage.getItem('jospo_cached_catalog_models');
-        if (cached && Date.now() - ts < 5 * 60 * 1000) {
-          return;
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setModels(parsed);
+            if (Date.now() - ts < 5 * 60 * 1000) {
+              return;
+            }
+          }
         }
       } catch (e) {}
     }

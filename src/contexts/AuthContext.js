@@ -9,39 +9,9 @@ const CACHE_USER_KEY = 'jospo_auth_user';
 const CACHE_EMP_KEY = 'jospo_auth_employee';
 
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = localStorage.getItem(CACHE_USER_KEY);
-        if (cached) return JSON.parse(cached);
-      } catch (e) {}
-    }
-    return null;
-  });
-
-  const [employee, setEmployee] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = localStorage.getItem(CACHE_EMP_KEY);
-        if (cached) return JSON.parse(cached);
-      } catch (e) {}
-    }
-    return null;
-  });
-
-  // If we already have a cached user and employee, start with loading: false for 0ms initial render!
-  const [loading, setLoading] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const cachedUser = localStorage.getItem(CACHE_USER_KEY);
-        const cachedEmp = localStorage.getItem(CACHE_EMP_KEY);
-        if (cachedUser && cachedEmp) {
-          return false;
-        }
-      } catch (e) {}
-    }
-    return true;
-  });
+  const [user, setUser] = useState(null);
+  const [employee, setEmployee] = useState(null);
+  const [loading, setLoading] = useState(true);
 
   const supabase = getSupabase();
   const fetchingEmpRef = useRef(false);
@@ -126,6 +96,19 @@ export function AuthProvider({ children }) {
     if (!supabase) return;
 
     let mounted = true;
+
+    // Hydrate cached session immediately on client mount (post-SSR hydration safe)
+    if (typeof window !== 'undefined') {
+      try {
+        const cachedUser = localStorage.getItem(CACHE_USER_KEY);
+        const cachedEmp = localStorage.getItem(CACHE_EMP_KEY);
+        if (cachedUser && cachedEmp) {
+          setUser(JSON.parse(cachedUser));
+          setEmployee(JSON.parse(cachedEmp));
+          setLoading(false);
+        }
+      } catch (e) {}
+    }
 
     // Background validation: verify session with Supabase (Stale-While-Revalidate)
     const verifySession = async () => {
