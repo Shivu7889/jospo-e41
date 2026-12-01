@@ -1,8 +1,12 @@
 import { NextResponse } from 'next/server';
 import { authenticateRequest, clearAuthCache } from '@/lib/auth';
 import { createAdminSupabase } from '@/lib/supabase-server';
+import { getCached, setCached, invalidateCache } from '@/lib/serverCache';
 
 export const dynamic = 'force-dynamic';
+
+const USERS_CACHE_KEY = 'admin_users_list';
+const USERS_CACHE_TTL = 60 * 1000;
 
 // GET: List all employees
 export async function GET(request) {
@@ -10,6 +14,15 @@ export async function GET(request) {
     const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin'] });
     if (auth.error) return auth.error;
     const { supabase } = auth;
+
+    const { searchParams } = new URL(request.url);
+    const forceRefresh = searchParams.get('refresh') === 'true';
+    if (!forceRefresh) {
+      const cached = getCached(USERS_CACHE_KEY);
+      if (cached) {
+        return NextResponse.json(cached, { status: 200, headers: { 'X-Cache': 'HIT' } });
+      }
+    }
 
     const { data, error } = await supabase
       .from('employees')
@@ -20,7 +33,10 @@ export async function GET(request) {
       return NextResponse.json({ error: error.message }, { status: 400 });
     }
 
-    return NextResponse.json({ data: data || [] }, { status: 200 });
+    const payload = { data: data || [] };
+    setCached(USERS_CACHE_KEY, payload, USERS_CACHE_TTL);
+
+    return NextResponse.json(payload, { status: 200 });
   } catch (err) {
     console.error('API /admin/users GET error:', err);
     return NextResponse.json({ error: err.message || 'Internal Server Error' }, { status: 500 });
@@ -176,7 +192,8 @@ export async function POST(request) {
         return NextResponse.json({ error: updateErr.message }, { status: 400 });
       }
 
-      clearAuthCache(authUserId);
+      invalidateCache('admin_users_');
+    clearAuthCache(authUserId);
 
       return NextResponse.json(
         {
@@ -244,6 +261,7 @@ export async function POST(request) {
       return NextResponse.json({ error: friendlyError }, { status: 400 });
     }
 
+    invalidateCache('admin_users_');
     clearAuthCache(authUserId);
 
     return NextResponse.json(
@@ -321,6 +339,7 @@ export async function PATCH(request) {
       return NextResponse.json({ error: error.message }, { status: 400 });
     }
 
+    invalidateCache('admin_users_');
     clearAuthCache(id);
 
     return NextResponse.json(
@@ -441,7 +460,8 @@ export async function DELETE(request) {
         }
       }
 
-      clearAuthCache();
+      invalidateCache('admin_users_');
+    clearAuthCache();
 
       return NextResponse.json({
         success: true,
@@ -536,6 +556,7 @@ export async function DELETE(request) {
       }
     }
 
+    invalidateCache('admin_users_');
     clearAuthCache(targetId);
 
     return NextResponse.json({

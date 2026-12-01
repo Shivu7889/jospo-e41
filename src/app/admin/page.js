@@ -102,17 +102,15 @@ export default function AdminPage() {
   // Confirmation Modal for Adjustment
   const [showConfirmAdjustmentModal, setShowConfirmAdjustmentModal] = useState(false);
 
-  // 1. Fetch Employees
-  const fetchEmployees = useCallback(async () => {
+  // 1. Fetch Employees via cached /api/admin/users endpoint
+  const fetchEmployees = useCallback(async (forceRefresh = false) => {
     try {
       if (employees.length === 0) setLoadingUsers(true);
-      const { data, error } = await supabase
-        .from('employees')
-        .select('*')
-        .order('created_at', { ascending: false });
+      const res = await fetch(`/api/admin/users${forceRefresh ? '?refresh=true' : ''}`);
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Failed to load employees');
 
-      if (error) throw error;
-      const list = data || [];
+      const list = json.data || [];
       setEmployees(list);
       if (typeof window !== 'undefined') {
         try {
@@ -125,94 +123,64 @@ export default function AdminPage() {
     } finally {
       setLoadingUsers(false);
     }
-  }, [supabase, showToast, employees.length]);
+  }, [showToast, employees.length]);
 
-  // 2. Fetch Models & Current Stock for adjustmentPlant (uses cached /api/stock unless forced)
+  // 2. Fetch Models & Current Stock for adjustmentPlant via single cached /api/stock call
   const fetchModelsAndStock = useCallback(async (targetPlant = adjustmentPlant, forceRefresh = false) => {
     try {
       setLoadingModels(true);
-      // Fetch models & cached plant stock in parallel instead of sequentially
-      const [modelsRes, stockRes] = await Promise.all([
-        supabase
-          .from('cooler_models')
-          .select('id, name, code, is_active, manufacturing_plant')
-          .eq('is_active', true)
-          .order('name', { ascending: true }),
-        fetch(`/api/stock?plant=${encodeURIComponent(targetPlant)}${forceRefresh ? '&refresh=true' : ''}`),
-      ]);
-
-      if (modelsRes.error) {
-        console.warn('Could not fetch cooler_models with manufacturing_plant:', modelsRes.error);
-      } else if (modelsRes.data) {
-        setModels(modelsRes.data);
-      }
-
+      const stockRes = await fetch(
+        `/api/stock?plant=${encodeURIComponent(targetPlant)}${forceRefresh ? '&refresh=true' : ''}`
+      );
       if (stockRes.ok) {
         const json = await stockRes.json();
-        if (json.success && json.currentStock) {
+        if (json.success && Array.isArray(json.currentStock)) {
+          const derivedModels = json.currentStock
+            .map((s) => ({
+              id: s.model_id,
+              name: s.model_name,
+              code: s.model_code,
+              is_active: true,
+              manufacturing_plant: s.manufacturing_plant,
+            }))
+            .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
           const sm = {};
           json.currentStock.forEach((s) => {
             sm[s.model_id] = s.current_stock;
           });
+          setModels(derivedModels);
           setStockMap(sm);
           return;
         }
-      }
-
-      // Fallback: direct Supabase query on plant_stock_summary view
-      const { data: pssData } = await supabase
-        .from('plant_stock_summary')
-        .select('*')
-        .eq('plant', targetPlant);
-
-      if (pssData) {
-        const sm = {};
-        pssData.forEach((s) => {
-          sm[s.model_id] = s.current_stock;
-        });
-        setStockMap(sm);
       }
     } catch (err) {
       console.error('Error fetching models and stock:', err);
     } finally {
       setLoadingModels(false);
     }
-  }, [adjustmentPlant, supabase]);
+  }, [adjustmentPlant]);
 
-  // 3. Fetch Recent Stock Adjustments
-  const fetchRecentAdjustments = useCallback(async () => {
+  // 3. Fetch Recent Stock Adjustments via cached /api/stock/ledger endpoint
+  const fetchRecentAdjustments = useCallback(async (forceRefresh = false) => {
     try {
       setLoadingAdjustments(true);
-      const { data, error } = await supabase
-        .from('stock_transactions')
-        .select(`
-          id,
-          quantity,
-          transaction_type,
-          notes,
-          created_at,
-          cooler_models (
-            id,
-            name,
-            code
-          ),
-          employees (
-            id,
-            name
-          )
-        `)
-        .eq('transaction_type', 'adjustment')
-        .order('created_at', { ascending: false })
-        .limit(20);
-
-      if (error) throw error;
-      setRecentAdjustments(data || []);
+      const res = await fetch(
+        `/api/stock/ledger?plant=ALL&type=adjustment&page=1&page_size=20${forceRefresh ? '&refresh=true' : ''}`
+      );
+      const json = await res.json();
+      if (!res.ok || !json.success) throw new Error(json.error || 'Failed to load adjustments');
+      const normalized = (json.entries || []).map((row) => ({
+        ...row,
+        cooler_models: row.cooler_models || { name: row.model_name, code: row.model_code },
+        employees: row.employees || { name: row.employee_name },
+      }));
+      setRecentAdjustments(normalized);
     } catch (err) {
       console.error('Error fetching adjustments:', err);
     } finally {
       setLoadingAdjustments(false);
     }
-  }, [supabase]);
+  }, []);
 
   useEffect(() => {
     fetchEmployees();
@@ -266,7 +234,7 @@ export default function AdminPage() {
       setNewUserPassword('');
       setNewUserRole('production');
       setNewUserPlant(DEFAULT_PLANT_ID);
-      await fetchEmployees();
+      await fetchEmployees(true);
     } catch (err) {
       console.error('Error adding employee:', err);
       showToast(err.message || 'Error adding employee', 'error');
@@ -300,7 +268,7 @@ export default function AdminPage() {
         `Employee ${emp.name} marked as ${!emp.is_active ? 'Active' : 'Inactive'}`,
         'success'
       );
-      await fetchEmployees();
+      await fetchEmployees(true);
     } catch (err) {
       console.error('Error toggling employee status:', err);
       showToast(err.message || 'Failed to update employee', 'error');
@@ -331,7 +299,7 @@ export default function AdminPage() {
       if (!res.ok) throw new Error(json.error || 'Failed to update employee role');
 
       showToast(`Role for ${emp.name} updated to ${newRole}`, 'success');
-      await fetchEmployees();
+      await fetchEmployees(true);
     } catch (err) {
       console.error('Error updating role:', err);
       showToast(err.message || 'Failed to update role', 'error');
@@ -357,7 +325,7 @@ export default function AdminPage() {
       if (!res.ok) throw new Error(json.error || 'Failed to update employee plant');
 
       showToast(`Assigned ${emp.name} to ${newPlant}`, 'success');
-      await fetchEmployees();
+      await fetchEmployees(true);
     } catch (err) {
       console.error('Error updating plant assignment:', err);
       showToast(err.message || 'Failed to update plant assignment', 'error');
@@ -379,7 +347,7 @@ export default function AdminPage() {
 
       showToast(json.message || `Deleted employee "${employeeToDelete.name}"`, 'success');
       setEmployeeToDelete(null);
-      await fetchEmployees();
+      await fetchEmployees(true);
     } catch (err) {
       console.error('Error deleting employee:', err);
       showToast(err.message || 'Error deleting employee', 'error');
@@ -400,7 +368,7 @@ export default function AdminPage() {
 
       showToast(json.message || 'All non-owner employees successfully purged', 'success');
       setShowPurgeModal(false);
-      await fetchEmployees();
+      await fetchEmployees(true);
     } catch (err) {
       console.error('Error purging employees:', err);
       showToast(err.message || 'Error purging employees', 'error');
@@ -465,7 +433,7 @@ export default function AdminPage() {
       // Refresh data in parallel
       await Promise.all([
         fetchModelsAndStock(adjustmentPlant, true),
-        fetchRecentAdjustments(),
+        fetchRecentAdjustments(true),
       ]);
     } catch (err) {
       console.error('Error performing stock adjustment:', err);
@@ -1022,7 +990,7 @@ export default function AdminPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={fetchRecentAdjustments}
+                  onClick={() => fetchRecentAdjustments(true)}
                   className="text-xs text-primary-600 hover:text-primary-800 font-semibold"
                 >
                   Refresh Log

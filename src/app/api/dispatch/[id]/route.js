@@ -24,7 +24,7 @@ export async function GET(request, { params }) {
     const adminDb = createAdminSupabase() || supabase;
     const { id } = params;
 
-    let { data, error } = await supabase
+    let { data, error } = await adminDb
       .from('dispatches')
       .select(`
         *,

@@ -11,15 +11,14 @@ import {
 } from '@/lib/plants';
 import { createAdminSupabase } from '@/lib/supabase-server';
 import { clearStockCache } from '@/app/api/stock/route';
+import { getCached, setCached, invalidateCache } from '@/lib/serverCache';
 
 export const dynamic = 'force-dynamic';
 
-// Server-side in-memory cache for models (TTL: 30s)
-const modelsCache = new Map();
-const MODELS_CACHE_TTL = 30 * 1000;
+const MODELS_CACHE_TTL = 60 * 1000;
 
 export function clearModelsCache() {
-  modelsCache.clear();
+  invalidateCache('models_', 'stock_', 'dashboard_', 'reports_');
 }
 
 /**
@@ -43,10 +42,10 @@ export async function GET(request) {
     const forceRefresh = searchParams.get('refresh') === 'true';
 
     const cacheKey = `models_${activeOnly}_${forPlant}_${view}`;
-    if (!forceRefresh && modelsCache.has(cacheKey)) {
-      const cached = modelsCache.get(cacheKey);
-      if (cached && cached.expiresAt > Date.now()) {
-        return NextResponse.json(cached.data, {
+    if (!forceRefresh) {
+      const cached = getCached(cacheKey);
+      if (cached) {
+        return NextResponse.json(cached, {
           headers: { 'X-Cache': 'HIT' },
         });
       }
@@ -175,11 +174,7 @@ export async function GET(request) {
       total: modelsWithStock.length,
     };
 
-    if (modelsCache.size > 100) modelsCache.clear();
-    modelsCache.set(cacheKey, {
-      data: resultPayload,
-      expiresAt: Date.now() + MODELS_CACHE_TTL,
-    });
+    setCached(cacheKey, resultPayload, MODELS_CACHE_TTL);
 
     return NextResponse.json(resultPayload);
   } catch (error) {

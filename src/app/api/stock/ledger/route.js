@@ -1,0 +1,146 @@
+import { NextResponse } from 'next/server';
+import { authenticateRequest } from '@/lib/auth';
+import { getCached, setCached } from '@/lib/serverCache';
+import { normalizePlant, isOwnerUser, ALL_PLANTS_ID } from '@/lib/plants';
+
+export const dynamic = 'force-dynamic';
+
+const LEDGER_CACHE_TTL = 15 * 1000;
+
+/**
+ * GET /api/stock/ledger
+ * Cached, adminDb-backed endpoint for stock transaction ledger & adjustments
+ * Eliminates slow direct browser queries against stock_ledger view under RLS.
+ */
+export async function GET(request) {
+  try {
+    const auth = await authenticateRequest();
+    if (auth.error) return auth.error;
+    const { supabase, employee } = auth;
+
+    const { searchParams } = new URL(request.url);
+    const plantParam = searchParams.get('plant');
+    const modelCode = searchParams.get('model_code') || '';
+    const txType = searchParams.get('type') || '';
+    const startDate = searchParams.get('start_date') || '';
+    const endDate = searchParams.get('end_date') || '';
+    const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
+    const pageSize = Math.min(100, Math.max(1, parseInt(searchParams.get('page_size') || '50', 10) || 50));
+    const forceRefresh = searchParams.get('refresh') === 'true';
+
+    const isOwner = isOwnerUser(employee);
+    const isOwnerOrAdmin = isOwner || employee.role === 'admin' || employee.role === 'dispatch';
+    const targetPlant = isOwnerOrAdmin
+      ? (plantParam ? (plantParam === ALL_PLANTS_ID ? ALL_PLANTS_ID : normalizePlant(plantParam)) : (normalizePlant(employee?.plant) || ALL_PLANTS_ID))
+      : normalizePlant(employee?.plant);
+
+    const cacheKey = `ledger_${targetPlant}_${modelCode}_${txType}_${startDate}_${endDate}_${page}_${pageSize}`;
+    if (!forceRefresh) {
+      const cached = getCached(cacheKey);
+      if (cached) {
+        return NextResponse.json(cached, { headers: { 'X-Cache': 'HIT' } });
+      }
+    }
+
+    const fromIndex = (page - 1) * pageSize;
+    const toIndex = fromIndex + pageSize - 1;
+
+    let query = supabase
+      .from('stock_ledger')
+      .select('*', { count: 'estimated' })
+      .order('created_at', { ascending: false });
+
+    if (targetPlant && targetPlant !== ALL_PLANTS_ID) {
+      query = query.eq('plant', targetPlant);
+    }
+    if (modelCode) {
+      query = query.eq('model_code', modelCode);
+    }
+    if (txType) {
+      query = query.eq('transaction_type', txType);
+    }
+    if (startDate) {
+      query = query.gte('created_at', `${startDate}T00:00:00+05:30`);
+    }
+    if (endDate) {
+      query = query.lte('created_at', `${endDate}T23:59:59.999+05:30`);
+    }
+
+    query = query.range(fromIndex, toIndex);
+    const { data, count, error } = await query;
+
+    let entries = data || [];
+    let resolvedTotal = page === 1 && entries.length < pageSize ? entries.length : (count || entries.length);
+
+    if (error) {
+      // Fallback to stock_transactions table if stock_ledger view is unavailable
+      let fbQuery = supabase
+        .from('stock_transactions')
+        .select(`
+          id,
+          created_at,
+          transaction_type,
+          quantity,
+          plant,
+          notes,
+          reference_id,
+          cooler_models (name, code),
+          employees (name)
+        `, { count: 'estimated' })
+        .order('created_at', { ascending: false });
+
+      if (targetPlant && targetPlant !== ALL_PLANTS_ID) {
+        fbQuery = fbQuery.eq('plant', targetPlant);
+      }
+      if (txType) {
+        fbQuery = fbQuery.eq('transaction_type', txType);
+      }
+      if (startDate) {
+        fbQuery = fbQuery.gte('created_at', `${startDate}T00:00:00+05:30`);
+      }
+      if (endDate) {
+        fbQuery = fbQuery.lte('created_at', `${endDate}T23:59:59.999+05:30`);
+      }
+
+      const { data: rawTx, count: rawCount, error: fbErr } = await fbQuery.range(fromIndex, toIndex);
+      if (fbErr) throw fbErr;
+
+      entries = (rawTx || [])
+        .map((tx) => ({
+          id: tx.id,
+          created_at: tx.created_at,
+          model_name: tx.cooler_models?.name || 'Unknown',
+          model_code: tx.cooler_models?.code || '—',
+          cooler_models: tx.cooler_models || null,
+          employees: tx.employees || null,
+          transaction_type: tx.transaction_type,
+          quantity: tx.quantity,
+          plant: tx.plant || 'E41 G2',
+          notes: tx.notes,
+          employee_name: tx.employees?.name || 'Employee',
+          reference_id: tx.reference_id,
+        }))
+        .filter((row) => !modelCode || row.model_code === modelCode);
+
+      resolvedTotal = page === 1 && entries.length < pageSize ? entries.length : (rawCount || entries.length);
+    }
+
+    const payload = {
+      success: true,
+      entries,
+      total: resolvedTotal,
+      page,
+      pageSize,
+    };
+
+    setCached(cacheKey, payload, LEDGER_CACHE_TTL);
+
+    return NextResponse.json(payload, { status: 200 });
+  } catch (err) {
+    console.error('API /api/stock/ledger GET error:', err);
+    return NextResponse.json(
+      { success: false, error: err.message || 'Internal Server Error' },
+      { status: 500 }
+    );
+  }
+}

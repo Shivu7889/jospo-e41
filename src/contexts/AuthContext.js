@@ -64,12 +64,12 @@ export function AuthProvider({ children }) {
   };
 
   const fetchEmployee = async (userId, force = false) => {
-    if (!userId || !supabase) return;
+    if (!userId) return;
     if (!force && typeof window !== 'undefined') {
       try {
-        const lastSync = Number(sessionStorage.getItem('jospo_auth_last_sync') || 0);
+        const lastSync = Number(localStorage.getItem('jospo_auth_last_sync') || 0);
         const cachedEmp = localStorage.getItem(CACHE_EMP_KEY);
-        if (cachedEmp && Date.now() - lastSync < 60 * 1000) {
+        if (cachedEmp && Date.now() - lastSync < 5 * 60 * 1000) {
           return;
         }
       } catch (e) {}
@@ -77,18 +77,39 @@ export function AuthProvider({ children }) {
     if (fetchingEmpRef.current) return;
     fetchingEmpRef.current = true;
     try {
-      const { data, error } = await supabase
-        .from('employees')
-        .select('*')
-        .eq('id', userId)
-        .single();
+      let empData = null;
+      let empError = null;
 
-      if (error) throw error;
-      updateCachedEmployee(data);
-      if (typeof window !== 'undefined') {
-        try {
-          sessionStorage.setItem('jospo_auth_last_sync', String(Date.now()));
-        } catch (e) {}
+      try {
+        const res = await fetch('/api/auth/me');
+        if (res.ok) {
+          const json = await res.json();
+          if (json?.success && json.employee) {
+            empData = json.employee;
+          }
+        }
+      } catch (apiErr) {
+        // Fallback to direct Supabase query below
+      }
+
+      if (!empData && supabase) {
+        const { data, error } = await supabase
+          .from('employees')
+          .select('*')
+          .eq('id', userId)
+          .single();
+        empData = data;
+        empError = error;
+      }
+
+      if (empError) throw empError;
+      if (empData) {
+        updateCachedEmployee(empData);
+        if (typeof window !== 'undefined') {
+          try {
+            localStorage.setItem('jospo_auth_last_sync', String(Date.now()));
+          } catch (e) {}
+        }
       }
     } catch (error) {
       console.error('Error fetching employee:', error);

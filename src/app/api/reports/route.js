@@ -10,7 +10,7 @@ import {
 } from '@/lib/plants';
 
 export const dynamic = 'force-dynamic';
-const REPORTS_CACHE_TTL = 20 * 1000;
+const REPORTS_CACHE_TTL = 30 * 1000;
 
 function extractThekedar(row) {
   if (row.contractor_name && typeof row.contractor_name === 'string' && row.contractor_name.trim()) {
@@ -94,13 +94,15 @@ export async function GET(request) {
 
       const totalQuantity = rows.reduce((sum, r) => sum + r.quantity, 0);
 
-      return NextResponse.json({
+      const dailyProdPayload = {
         report_type: 'daily_production',
         date,
         plant,
         total_quantity: totalQuantity,
         data: rows,
-      });
+      };
+      setCached(cacheKey, dailyProdPayload, REPORTS_CACHE_TTL);
+      return NextResponse.json(dailyProdPayload);
     }
 
     // 2. Dispatch Report

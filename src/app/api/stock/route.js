@@ -16,7 +16,7 @@ export const dynamic = 'force-dynamic';
 const STOCK_CACHE_TTL = 20 * 1000;
 
 export function clearStockCache() {
-  invalidateCache('stock_', 'dashboard_', 'reports_', 'dispatch_');
+  invalidateCache('stock_', 'dashboard_', 'reports_', 'dispatch_', 'models_', 'ledger_');
 }
 
 /**

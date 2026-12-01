@@ -84,8 +84,17 @@ export default function PlanningPage() {
     }
   }, [activePlant]);
 
-  // Fetch Cooler Models Catalog for Dropdowns (view=catalog skips stock queries for 10x speed)
+  // Fetch Cooler Models Catalog for Dropdowns (view=catalog skips stock queries; skip if cached < 5 min)
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const ts = Number(sessionStorage.getItem('jospo_cached_catalog_models_ts') || 0);
+        const cached = sessionStorage.getItem('jospo_cached_catalog_models');
+        if (cached && Date.now() - ts < 5 * 60 * 1000) {
+          return;
+        }
+      } catch (e) {}
+    }
     async function loadModels() {
       try {
         const res = await fetch('/api/models?active_only=true&view=catalog');
@@ -95,6 +104,7 @@ export default function PlanningPage() {
           if (typeof window !== 'undefined' && data.models) {
             try {
               sessionStorage.setItem('jospo_cached_catalog_models', JSON.stringify(data.models));
+              sessionStorage.setItem('jospo_cached_catalog_models_ts', String(Date.now()));
             } catch (e) {}
           }
         }

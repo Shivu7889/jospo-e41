@@ -1,15 +1,14 @@
 import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
 import { normalizePlant, ALL_PLANTS_ID } from '@/lib/plants';
+import { getCached, setCached, invalidateCache } from '@/lib/serverCache';
 
 export const dynamic = 'force-dynamic';
 
-// Server-side in-memory cache for contractors (TTL: 60s)
-const contractorsCache = new Map();
-const CONTRACTORS_CACHE_TTL = 60 * 1000;
+const CONTRACTORS_CACHE_TTL = 120 * 1000;
 
 export function clearContractorsCache() {
-  contractorsCache.clear();
+  invalidateCache('contractors_');
 }
 
 const DEFAULT_E41_CONTRACTORS = [
@@ -37,21 +36,17 @@ export async function GET(request) {
     const forceRefresh = searchParams.get('refresh') === 'true';
 
     const cacheKey = `contractors_${targetPlant || 'ALL'}`;
-    if (!forceRefresh && contractorsCache.has(cacheKey)) {
-      const cached = contractorsCache.get(cacheKey);
-      if (cached && cached.expiresAt > Date.now()) {
-        return NextResponse.json(cached.data, {
+    if (!forceRefresh) {
+      const cached = getCached(cacheKey);
+      if (cached) {
+        return NextResponse.json(cached, {
           headers: { 'X-Cache': 'HIT' },
         });
       }
     }
 
     const respondWithCache = (payload) => {
-      if (contractorsCache.size > 50) contractorsCache.clear();
-      contractorsCache.set(cacheKey, {
-        data: payload,
-        expiresAt: Date.now() + CONTRACTORS_CACHE_TTL,
-      });
+      setCached(cacheKey, payload, CONTRACTORS_CACHE_TTL);
       return NextResponse.json(payload);
     };
 

@@ -186,91 +186,31 @@ export default function StockPage() {
     }
   }, [activePlant, showToast]);
 
-  // 2. Fetch Stock Ledger (uses count: 'estimated' to avoid full-table sequential scan overhead)
-  const fetchStockLedger = useCallback(async () => {
+  // 2. Fetch Stock Ledger via cached server API endpoint (avoids slow direct browser RLS view queries)
+  const fetchStockLedger = useCallback(async (forceRefresh = false) => {
     try {
       if (ledgerEntries.length === 0) setLoadingLedger(true);
 
-      let query = supabase
-        .from('stock_ledger')
-        .select('*', { count: 'estimated' })
-        .order('created_at', { ascending: false });
+      const params = new URLSearchParams({
+        plant: activePlant || ALL_PLANTS_ID,
+        page: String(page),
+        page_size: String(pageSize),
+      });
+      if (selectedModel) params.set('model_code', selectedModel);
+      if (selectedType) params.set('type', selectedType);
+      if (startDate) params.set('start_date', startDate);
+      if (endDate) params.set('end_date', endDate);
+      if (forceRefresh) params.set('refresh', 'true');
 
-      if (activePlant && activePlant !== ALL_PLANTS_ID) {
-        query = query.eq('plant', activePlant);
+      const res = await fetch(`/api/stock/ledger?${params.toString()}`);
+      const json = await res.json();
+
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Failed to fetch stock ledger');
       }
 
-      if (selectedModel) {
-        query = query.eq('model_code', selectedModel);
-      }
-
-      if (selectedType) {
-        query = query.eq('transaction_type', selectedType);
-      }
-
-      if (startDate) {
-        // Start of selected date in IST
-        query = query.gte('created_at', `${startDate}T00:00:00+05:30`);
-      }
-
-      if (endDate) {
-        // End of selected date in IST
-        query = query.lte('created_at', `${endDate}T23:59:59.999+05:30`);
-      }
-
-      const fromIndex = (page - 1) * pageSize;
-      const toIndex = fromIndex + pageSize - 1;
-      query = query.range(fromIndex, toIndex);
-
-      const { data, count, error } = await query;
-
-      if (error) {
-        // If view is missing, fallback query from stock_transactions table
-        console.warn('stock_ledger view query error, attempting fallback:', error);
-        let fbQuery = supabase
-          .from('stock_transactions')
-          .select(`
-            id,
-            created_at,
-            transaction_type,
-            quantity,
-            plant,
-            notes,
-            reference_id,
-            cooler_models (name, code),
-            employees (name)
-          `, { count: 'estimated' })
-          .order('created_at', { ascending: false });
-
-        if (activePlant && activePlant !== ALL_PLANTS_ID) {
-          fbQuery = fbQuery.eq('plant', activePlant);
-        }
-
-        const { data: rawTx, count: rawCount } = await fbQuery.range(fromIndex, toIndex);
-
-        if (rawTx) {
-          const transformed = rawTx.map((tx) => ({
-            id: tx.id,
-            created_at: tx.created_at,
-            model_name: tx.cooler_models?.name || 'Unknown',
-            model_code: tx.cooler_models?.code || '—',
-            transaction_type: tx.transaction_type,
-            quantity: tx.quantity,
-            plant: tx.plant || 'E41 G2',
-            notes: tx.notes,
-            employee_name: tx.employees?.name || 'Employee',
-            reference_id: tx.reference_id,
-          }));
-          const exactOrEst = page === 1 && transformed.length < pageSize ? transformed.length : (rawCount || transformed.length);
-          setLedgerEntries(transformed);
-          setTotalLedgerCount(exactOrEst);
-          return;
-        }
-        throw error;
-      }
-
-      const rows = data || [];
-      const resolvedTotal = page === 1 && rows.length < pageSize ? rows.length : (count || rows.length);
+      const rows = json.entries || [];
+      const resolvedTotal = typeof json.total === 'number' ? json.total : rows.length;
       setLedgerEntries(rows);
       setTotalLedgerCount(resolvedTotal);
       if (typeof window !== 'undefined' && page === 1 && !selectedModel && !selectedType && !startDate && !endDate) {
@@ -284,7 +224,7 @@ export default function StockPage() {
     } finally {
       setLoadingLedger(false);
     }
-  }, [supabase, activePlant, selectedModel, selectedType, startDate, endDate, page, showToast]);
+  }, [activePlant, selectedModel, selectedType, startDate, endDate, page, pageSize, showToast]);
 
   useEffect(() => {
     fetchStockOverview();
@@ -520,7 +460,7 @@ export default function StockPage() {
       setSubmittingAdjust(false);
       Promise.all([
         fetchStockOverview(true),
-        fetchStockLedger(),
+        fetchStockLedger(true),
       ]);
     } catch (err) {
       console.error('Error recording stock adjustment:', err);
@@ -895,7 +835,7 @@ export default function StockPage() {
               type="button"
               onClick={() => {
                 fetchStockOverview(true);
-                fetchStockLedger();
+                fetchStockLedger(true);
               }}
               disabled={loadingOverview || loadingLedger}
               className="btn-secondary text-xs py-2 px-3 inline-flex items-center space-x-1.5"

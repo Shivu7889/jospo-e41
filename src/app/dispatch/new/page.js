@@ -401,21 +401,10 @@ function NewDispatchContent() {
   const loadExistingDraft = useCallback(async (id) => {
     try {
       setLoadingInitial(true);
-      const { data: dispatch, error } = await supabase
-        .from('dispatches')
-        .select(`
-          *,
-          dispatch_items(
-            id,
-            quantity,
-            model_id,
-            cooler_models(id, name, code, qr_data)
-          )
-        `)
-        .eq('id', id)
-        .single();
-
-      if (error) throw error;
+      const res = await fetch(`/api/dispatch/${encodeURIComponent(id)}`);
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Dispatch record not found');
+      const dispatch = json.data;
       if (!dispatch) throw new Error('Dispatch record not found');
 
       const isAdmin = employee?.role === 'admin' || employee?.role === 'owner';

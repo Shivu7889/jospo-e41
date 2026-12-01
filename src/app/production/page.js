@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import AppShell from '@/components/AppShell';
 import LoadingSpinner from '@/components/LoadingSpinner';
@@ -217,11 +217,15 @@ export default function ProductionPage() {
 
   // Target plant for contractors
   const targetThekedarPlant = activePlant !== ALL_PLANTS_ID ? activePlant : entryPlant;
+  const prevThekedarPlantRef = useRef(targetThekedarPlant);
 
-  // Clear thekedars on plant switch to avoid cross-plant contamination
+  // Clear thekedars ONLY when plant actually switches (preserve initial SWR cache on mount)
   useEffect(() => {
-    setSelectedThekedar('');
-    setThekedars([]);
+    if (prevThekedarPlantRef.current !== targetThekedarPlant) {
+      prevThekedarPlantRef.current = targetThekedarPlant;
+      setSelectedThekedar('');
+      setThekedars([]);
+    }
   }, [targetThekedarPlant]);
 
   // Fetch contractor list from /api/contractors for the current plant

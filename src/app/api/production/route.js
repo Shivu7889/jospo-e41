@@ -5,17 +5,14 @@ import { getTodayIST } from '@/lib/date';
 import { normalizePlant, resolveModelManufacturingPlant, ALL_PLANTS_ID } from '@/lib/plants';
 
 import { clearStockCache } from '@/app/api/stock/route';
-import { invalidateCache } from '@/lib/serverCache';
+import { getCached, setCached, invalidateCache } from '@/lib/serverCache';
 
 export const dynamic = 'force-dynamic';
 
-// Server-side in-memory cache for production entries (TTL: 10s)
-const productionCache = new Map();
-const PRODUCTION_CACHE_TTL = 10 * 1000;
+const PRODUCTION_CACHE_TTL = 15 * 1000;
 
 export function clearProductionCache() {
-  productionCache.clear();
-  invalidateCache('dashboard_', 'reports_');
+  invalidateCache('prod_', 'dashboard_', 'reports_', 'models_');
 }
 
 /**
@@ -114,10 +111,10 @@ export async function GET(request) {
     const filterDate = startDateParam || endDateParam ? null : dateParam === null ? todayStr : dateParam === 'all' ? null : dateParam;
 
     const cacheKey = `prod_${filterDate || 'all'}_${startDateParam || ''}_${endDateParam || ''}_${plantParam || 'all'}_${contractorParam || 'all'}_${modelIdParam || 'all'}`;
-    if (!forceRefresh && productionCache.has(cacheKey)) {
-      const cached = productionCache.get(cacheKey);
-      if (cached && cached.expiresAt > Date.now()) {
-        return NextResponse.json(cached.data, {
+    if (!forceRefresh) {
+      const cached = getCached(cacheKey);
+      if (cached) {
+        return NextResponse.json(cached, {
           headers: { 'X-Cache': 'HIT' },
         });
       }
@@ -244,11 +241,7 @@ export async function GET(request) {
       date: filterDate || (startDateParam && endDateParam ? `${startDateParam} to ${endDateParam}` : 'all'),
     };
 
-    if (productionCache.size > 50) productionCache.clear();
-    productionCache.set(cacheKey, {
-      data: resultPayload,
-      expiresAt: Date.now() + PRODUCTION_CACHE_TTL,
-    });
+    setCached(cacheKey, resultPayload, PRODUCTION_CACHE_TTL);
 
     return NextResponse.json(resultPayload);
   } catch (error) {
