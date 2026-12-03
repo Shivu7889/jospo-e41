@@ -2,6 +2,9 @@ import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
 import {
   formatDispatchRemarks,
+  formatDispatchErpMeta,
+  parseDispatchErpMeta,
+  resolveDispatchChallanNumber,
   resolveDispatchType,
   isCoLoadingDispatch,
   resolveCoLoadingStatus,
@@ -9,13 +12,20 @@ import {
   resolveSecondPlant,
   resolveItemLoadedPlant,
 } from '@/lib/dispatch';
+import {
+  resolveOrUpsertParty,
+  buildSerialEntriesFromItems,
+  checkCrossTruckSerialConflicts,
+  syncDispatchSerials,
+} from '@/lib/dispatch-server';
 import { normalizePlant } from '@/lib/plants';
 import { createAdminSupabase } from '@/lib/supabase-server';
 import { clearStockCache } from '@/app/api/stock/route';
+import { invalidateCache } from '@/lib/serverCache';
 
 export const dynamic = 'force-dynamic';
 
-// GET: Get single dispatch by id with line items and employee info
+// GET: Get single dispatch by id with line items, party, serials, and employee info
 export async function GET(request, { params }) {
   try {
     const auth = await authenticateRequest();
@@ -28,6 +38,24 @@ export async function GET(request, { params }) {
       .from('dispatches')
       .select(`
         *,
+        parties(
+          id,
+          name,
+          gstin,
+          phone,
+          city,
+          state,
+          address
+        ),
+        dispatch_serials(
+          id,
+          model_id,
+          model_code,
+          serial_number,
+          unique_key,
+          loaded_plant,
+          is_active
+        ),
         dispatch_items(
           id,
           quantity,
@@ -55,7 +83,15 @@ export async function GET(request, { params }) {
       .eq('id', id)
       .single();
 
-    if (error && (error.code === 'PGRST204' || error.message?.includes('loaded_plant'))) {
+    if (
+      error &&
+      (error.code === 'PGRST204' ||
+        error.code === 'PGRST200' ||
+        error.code === '42P01' ||
+        error.message?.includes('loaded_plant') ||
+        error.message?.includes('parties') ||
+        error.message?.includes('dispatch_serials'))
+    ) {
       const fallbackQuery = await (adminDb || supabase)
         .from('dispatches')
         .select(`
@@ -187,6 +223,18 @@ export async function PUT(request, { params }) {
       second_plant,
       third_plant,
       items,
+      party_id,
+      party_gstin,
+      party_phone,
+      party_city,
+      party_address,
+      driver_name,
+      driver_phone,
+      transporter_name,
+      lr_number,
+      eway_bill_no,
+      invoice_number,
+      seal_number,
     } = body;
 
     const updateFields = {};
@@ -204,6 +252,27 @@ export async function PUT(request, { params }) {
     }
     if (dispatch_type !== undefined && 'dispatch_type' in existing) {
       updateFields.dispatch_type = dispatch_type === 'local' ? 'local' : 'party';
+    }
+    if (driver_name !== undefined && 'driver_name' in existing) {
+      updateFields.driver_name = driver_name ? driver_name.trim() : null;
+    }
+    if (driver_phone !== undefined && 'driver_phone' in existing) {
+      updateFields.driver_phone = driver_phone ? driver_phone.trim() : null;
+    }
+    if (transporter_name !== undefined && 'transporter_name' in existing) {
+      updateFields.transporter_name = transporter_name ? transporter_name.trim() : null;
+    }
+    if (lr_number !== undefined && 'lr_number' in existing) {
+      updateFields.lr_number = lr_number ? lr_number.trim().toUpperCase() : null;
+    }
+    if (eway_bill_no !== undefined && 'eway_bill_no' in existing) {
+      updateFields.eway_bill_no = eway_bill_no ? eway_bill_no.trim() : null;
+    }
+    if (invoice_number !== undefined && 'invoice_number' in existing) {
+      updateFields.invoice_number = invoice_number ? invoice_number.trim() : null;
+    }
+    if (seal_number !== undefined && 'seal_number' in existing) {
+      updateFields.seal_number = seal_number ? seal_number.trim() : null;
     }
 
     // Co-loading fields
@@ -248,13 +317,47 @@ export async function PUT(request, { params }) {
       }
     }
 
+    // Resolve/upsert party if destination changed or party details provided
+    if (
+      effectiveType === 'party' &&
+      (party_id !== undefined || destination !== undefined || party_gstin !== undefined || party_phone !== undefined)
+    ) {
+      const resolvedPartyId = await resolveOrUpsertParty(adminDb, {
+        party_id,
+        destination: effectiveDest,
+        dispatch_type: effectiveType,
+        employeeId: auth.employee.id,
+        party_gstin: party_gstin || '',
+        party_phone: party_phone || '',
+        party_city: party_city || '',
+        party_address: party_address || '',
+      });
+      if (resolvedPartyId && 'party_id' in existing) {
+        updateFields.party_id = resolvedPartyId;
+      }
+    }
+
+    const hasLogisticsUpdate =
+      driver_name !== undefined ||
+      driver_phone !== undefined ||
+      transporter_name !== undefined ||
+      lr_number !== undefined ||
+      eway_bill_no !== undefined ||
+      invoice_number !== undefined ||
+      seal_number !== undefined ||
+      party_gstin !== undefined ||
+      party_phone !== undefined ||
+      party_city !== undefined ||
+      party_address !== undefined;
+
     if (
       remarks !== undefined ||
       dispatch_type !== undefined ||
       destination_plant !== undefined ||
       is_coloading !== undefined ||
       coloading_status !== undefined ||
-      next_loading_plant !== undefined
+      next_loading_plant !== undefined ||
+      hasLogisticsUpdate
     ) {
       let compRemarks = formatDispatchRemarks(
         remarks !== undefined ? remarks : existing.remarks,
@@ -271,6 +374,25 @@ export async function PUT(request, { params }) {
       if (destPlant && effectiveType === 'local') {
         compRemarks = `[DestPlant: ${destPlant}] ${compRemarks}`.trim();
       }
+      const prevMeta = parseDispatchErpMeta(existing.remarks);
+      const erpMetaTag = formatDispatchErpMeta({
+        challan_number: existing.challan_number || prevMeta.challan_number || resolveDispatchChallanNumber(existing),
+        driver_name: driver_name !== undefined ? driver_name : (existing.driver_name ?? prevMeta.driver_name),
+        driver_phone: driver_phone !== undefined ? driver_phone : (existing.driver_phone ?? prevMeta.driver_phone),
+        transporter_name: transporter_name !== undefined ? transporter_name : (existing.transporter_name ?? prevMeta.transporter_name),
+        lr_number: lr_number !== undefined ? lr_number : (existing.lr_number ?? prevMeta.lr_number),
+        eway_bill_no: eway_bill_no !== undefined ? eway_bill_no : (existing.eway_bill_no ?? prevMeta.eway_bill_no),
+        invoice_number: invoice_number !== undefined ? invoice_number : (existing.invoice_number ?? prevMeta.invoice_number),
+        seal_number: seal_number !== undefined ? seal_number : (existing.seal_number ?? prevMeta.seal_number),
+        party_id: updateFields.party_id ?? existing.party_id ?? prevMeta.party_id,
+        party_gstin: party_gstin !== undefined ? party_gstin : prevMeta.party_gstin,
+        party_phone: party_phone !== undefined ? party_phone : prevMeta.party_phone,
+        party_city: party_city !== undefined ? party_city : prevMeta.party_city,
+        party_address: party_address !== undefined ? party_address : prevMeta.party_address,
+      });
+      if (erpMetaTag) {
+        compRemarks = `${compRemarks} ${erpMetaTag}`.trim();
+      }
       updateFields.remarks = compRemarks;
     }
     updateFields.updated_at = new Date().toISOString();
@@ -283,7 +405,7 @@ export async function PUT(request, { params }) {
       .select()
       .single();
 
-    // Fallback if destination_plant, transfer_status, is_coloading, or dispatch_type column does not exist
+    // Fallback if destination_plant, transfer_status, is_coloading, or ERP columns do not exist
     if (
       updateError &&
       (updateError.message?.includes('destination_plant') ||
@@ -294,7 +416,10 @@ export async function PUT(request, { params }) {
         updateError.message?.includes('next_loading_plant') ||
         updateError.message?.includes('second_plant') ||
         updateError.message?.includes('third_plant') ||
-        updateError.code === 'PGRST204')
+        updateError.message?.includes('driver_name') ||
+        updateError.message?.includes('lr_number') ||
+        updateError.code === 'PGRST204' ||
+        updateError.code === '42703')
     ) {
       delete updateFields.destination_plant;
       delete updateFields.transfer_status;
@@ -304,6 +429,14 @@ export async function PUT(request, { params }) {
       delete updateFields.second_plant;
       delete updateFields.third_plant;
       delete updateFields.dispatch_type;
+      delete updateFields.driver_name;
+      delete updateFields.driver_phone;
+      delete updateFields.transporter_name;
+      delete updateFields.lr_number;
+      delete updateFields.eway_bill_no;
+      delete updateFields.invoice_number;
+      delete updateFields.seal_number;
+      delete updateFields.party_id;
 
       const retryResult = await adminDb
         .from('dispatches')
@@ -319,7 +452,7 @@ export async function PUT(request, { params }) {
       return NextResponse.json({ error: updateError.message }, { status: 400 });
     }
 
-    // If items are provided, validate and update line items with stock synchronization
+    // If items are provided, validate and update line items with stock & serial synchronization
     if (Array.isArray(items)) {
       for (const it of items) {
         const qty = Number(it.quantity);
@@ -328,6 +461,31 @@ export async function PUT(request, { params }) {
         }
         if (!Number.isInteger(qty) || qty <= 0) {
           return NextResponse.json({ error: 'Item quantity must be a positive integer' }, { status: 400 });
+        }
+      }
+
+      // Check serial conflicts before replacing items
+      const hasSerialPayload = items.some((it) => Array.isArray(it.scanned_serials));
+      let serialEntries = [];
+      if (hasSerialPayload) {
+        const uniqueModelIds = Array.from(new Set(items.map((it) => it.model_id)));
+        const { data: modelRows } = await adminDb
+          .from('cooler_models')
+          .select('id, code')
+          .in('id', uniqueModelIds);
+        const modelCodeById = new Map((modelRows || []).map((m) => [m.id, m.code]));
+        serialEntries = buildSerialEntriesFromItems(items, modelCodeById, effectiveFromPlant);
+        if (serialEntries.length > 0) {
+          const conflict = await checkCrossTruckSerialConflicts(adminDb, serialEntries, id);
+          if (conflict) {
+            return NextResponse.json(
+              {
+                error: `Duplicate Box Serial #${conflict.serial_number}: Already loaded in ${conflict.vehicle_number} (${conflict.challan_number}).`,
+                conflict,
+              },
+              { status: 409 }
+            );
+          }
         }
       }
 
@@ -380,6 +538,10 @@ export async function PUT(request, { params }) {
         }
       }
 
+      if (hasSerialPayload) {
+        await syncDispatchSerials(adminDb, id, serialEntries);
+      }
+
       // If dispatch is confirmed, synchronize stock transactions with exact plant attribution
       if (existing.status === 'confirmed') {
         await adminDb
@@ -424,6 +586,7 @@ export async function PUT(request, { params }) {
     }
 
     clearStockCache();
+    invalidateCache('dispatch_', 'planning_', 'parties_');
 
     return NextResponse.json(
       {
@@ -489,7 +652,8 @@ export async function DELETE(request, { params }) {
       }
     }
 
-    // Delete line items first
+    // Release any tracked box serials & delete line items first
+    await syncDispatchSerials(adminDb, id, []);
     await adminDb.from('dispatch_items').delete().eq('dispatch_id', id);
 
     // Delete dispatch
@@ -503,6 +667,7 @@ export async function DELETE(request, { params }) {
     }
 
     clearStockCache();
+    invalidateCache('dispatch_', 'planning_');
 
     return NextResponse.json(
       {

@@ -9,6 +9,7 @@ import {
 } from '@/lib/dispatch';
 import { normalizePlant, isOwnerUser } from '@/lib/plants';
 import { clearStockCache } from '@/app/api/stock/route';
+import { invalidateCache } from '@/lib/serverCache';
 
 export const dynamic = 'force-dynamic';
 
@@ -338,6 +339,7 @@ export async function POST(request, { params }) {
     }
 
     clearStockCache();
+    invalidateCache('dispatch_', 'planning_');
 
     return NextResponse.json({
       success: true,

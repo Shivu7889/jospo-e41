@@ -3,13 +3,14 @@ import { authenticateRequest } from '@/lib/auth';
 import { createAdminSupabase } from '@/lib/supabase-server';
 import { normalizePlant } from '@/lib/plants';
 import { clearStockCache } from '@/app/api/stock/route';
+import { invalidateCache } from '@/lib/serverCache';
 
 export const dynamic = 'force-dynamic';
 
 // POST: Confirm a draft dispatch via confirm_dispatch RPC (supports negative stock / advance dispatch)
 export async function POST(request, { params }) {
   try {
-    const auth = await authenticateRequest({ allowedRoles: ['admin', 'dispatch'] });
+    const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'dispatch'] });
     if (auth.error) return auth.error;
     const { supabase, employee } = auth;
     const { id } = params;
@@ -38,6 +39,7 @@ export async function POST(request, { params }) {
     // 2. If RPC succeeded, clear cache and return immediately
     if (rpcSuccess) {
       clearStockCache();
+      invalidateCache('dispatch_', 'planning_');
       return NextResponse.json(
         {
           success: true,
@@ -124,6 +126,7 @@ export async function POST(request, { params }) {
     }
 
     clearStockCache();
+    invalidateCache('dispatch_', 'planning_');
 
     return NextResponse.json(
       {

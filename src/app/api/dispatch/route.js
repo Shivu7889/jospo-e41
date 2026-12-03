@@ -1,7 +1,14 @@
 import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
 import { getTodayIST } from '@/lib/date';
-import { formatDispatchRemarks } from '@/lib/dispatch';
+import { formatDispatchRemarks, formatDispatchErpMeta } from '@/lib/dispatch';
+import {
+  generateNextChallanNumber,
+  resolveOrUpsertParty,
+  buildSerialEntriesFromItems,
+  checkCrossTruckSerialConflicts,
+  syncDispatchSerials,
+} from '@/lib/dispatch-server';
 import { normalizePlant } from '@/lib/plants';
 import { createAdminSupabase } from '@/lib/supabase-server';
 import { clearStockCache } from '@/app/api/stock/route';
@@ -10,7 +17,7 @@ import { getCached, setCached, invalidateCache } from '@/lib/serverCache';
 export const dynamic = 'force-dynamic';
 const DISPATCH_CACHE_TTL = 10 * 1000;
 
-// GET: List dispatches with items, models, and employee info
+// GET: List dispatches with items, models, parties, serials, and employee info
 export async function GET(request) {
   try {
     const auth = await authenticateRequest();
@@ -35,10 +42,28 @@ export async function GET(request) {
       }
     }
 
-    let query = adminDb
-      .from('dispatches')
-      .select(`
+    const buildDispatchQuery = (withExtendedRelations = true) => {
+      const selectClause = withExtendedRelations
+        ? `
         *,
+        parties(
+          id,
+          name,
+          gstin,
+          phone,
+          city,
+          state,
+          address
+        ),
+        dispatch_serials(
+          id,
+          model_id,
+          model_code,
+          serial_number,
+          unique_key,
+          loaded_plant,
+          is_active
+        ),
         dispatch_items(
           id,
           quantity,
@@ -62,32 +87,8 @@ export async function GET(request) {
           id,
           name
         )
-      `)
-      .order('created_at', { ascending: false })
-      .range(offsetParam, offsetParam + limitParam - 1);
-
-    if (status && status !== 'all') {
-      query = query.eq('status', status);
-    }
-    if (dateFrom) {
-      query = query.gte('dispatch_date', dateFrom);
-    }
-    if (dateTo) {
-      query = query.lte('dispatch_date', dateTo);
-    }
-    if (search) {
-      const cleanSearch = search.replace(/[%_,]/g, '');
-      if (cleanSearch) {
-        query = query.or(`vehicle_number.ilike.%${cleanSearch}%,destination.ilike.%${cleanSearch}%`);
-      }
-    }
-
-    let { data, error } = await query;
-
-    if (error && (error.message?.includes('loaded_plant') || error.code === 'PGRST204')) {
-      let fbQuery = adminDb
-        .from('dispatches')
-        .select(`
+      `
+        : `
           *,
           dispatch_items(
             id,
@@ -110,21 +111,44 @@ export async function GET(request) {
             id,
             name
           )
-        `)
+        `;
+
+      let q = adminDb
+        .from('dispatches')
+        .select(selectClause)
         .order('created_at', { ascending: false })
         .range(offsetParam, offsetParam + limitParam - 1);
 
-      if (status && status !== 'all') fbQuery = fbQuery.eq('status', status);
-      if (dateFrom) fbQuery = fbQuery.gte('dispatch_date', dateFrom);
-      if (dateTo) fbQuery = fbQuery.lte('dispatch_date', dateTo);
+      if (status && status !== 'all') q = q.eq('status', status);
+      if (dateFrom) q = q.gte('dispatch_date', dateFrom);
+      if (dateTo) q = q.lte('dispatch_date', dateTo);
       if (search) {
         const cleanSearch = search.replace(/[%_,]/g, '');
         if (cleanSearch) {
-          fbQuery = fbQuery.or(`vehicle_number.ilike.%${cleanSearch}%,destination.ilike.%${cleanSearch}%`);
+          q = withExtendedRelations
+            ? q.or(
+                `vehicle_number.ilike.%${cleanSearch}%,destination.ilike.%${cleanSearch}%,challan_number.ilike.%${cleanSearch}%,lr_number.ilike.%${cleanSearch}%,driver_name.ilike.%${cleanSearch}%`
+              )
+            : q.or(`vehicle_number.ilike.%${cleanSearch}%,destination.ilike.%${cleanSearch}%`);
         }
       }
+      return q;
+    };
 
-      const fbRes = await fbQuery;
+    let { data, error } = await buildDispatchQuery(true);
+
+    if (
+      error &&
+      (error.message?.includes('loaded_plant') ||
+        error.message?.includes('parties') ||
+        error.message?.includes('dispatch_serials') ||
+        error.message?.includes('challan_number') ||
+        error.code === 'PGRST204' ||
+        error.code === 'PGRST200' ||
+        error.code === '42P01' ||
+        error.code === '42703')
+    ) {
+      const fbRes = await buildDispatchQuery(false);
       data = fbRes.data;
       error = fbRes.error;
     }
@@ -150,6 +174,7 @@ export async function POST(request) {
     const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'dispatch'] });
     if (auth.error) return auth.error;
     const { supabase, employee } = auth;
+    const adminDb = createAdminSupabase() || supabase;
 
     const body = await request.json();
     const {
@@ -165,6 +190,19 @@ export async function POST(request) {
       items = [],
       auto_confirm = false,
       plan_id = null,
+      // Batch 1 & 2 ERP Compliance + Party + Logistics fields
+      party_id = null,
+      party_gstin = '',
+      party_phone = '',
+      party_city = '',
+      party_address = '',
+      driver_name = '',
+      driver_phone = '',
+      transporter_name = '',
+      lr_number = '',
+      eway_bill_no = '',
+      invoice_number = '',
+      seal_number = '',
     } = body;
 
     const normalizedType = dispatch_type === 'local' ? 'local' : 'party';
@@ -206,17 +244,19 @@ export async function POST(request) {
       }
     }
 
-    // 2. If auto_confirm is requested, verify model existence in ONE batch query (negative stock allowed)
-    if (auto_confirm) {
-      const uniqueModelIds = Array.from(new Set(items.map((it) => it.model_id)));
-      const { data: validModels, error: modelsErr } = await supabase
-        .from('cooler_models')
-        .select('id')
-        .in('id', uniqueModelIds);
+    // 2. Verify model existence & fetch model codes for serial tracking in ONE batch query
+    const uniqueModelIds = Array.from(new Set(items.map((it) => it.model_id)));
+    const { data: validModels, error: modelsErr } = await adminDb
+      .from('cooler_models')
+      .select('id, code')
+      .in('id', uniqueModelIds);
 
-      if (modelsErr) {
-        return NextResponse.json({ error: modelsErr.message }, { status: 400 });
-      }
+    if (auto_confirm && modelsErr) {
+      return NextResponse.json({ error: modelsErr.message }, { status: 400 });
+    }
+
+    const modelCodeById = new Map((validModels || []).map((m) => [m.id, m.code]));
+    if (auto_confirm) {
       const validSet = new Set((validModels || []).map((m) => m.id));
       const missingId = uniqueModelIds.find((id) => !validSet.has(id));
       if (missingId) {
@@ -227,7 +267,37 @@ export async function POST(request) {
       }
     }
 
-    // 3. Insert dispatch record with dispatch_type, destination_plant, co-loading, and fallback remarks
+    // 2.5 Build & verify cross-truck unique serial boxes BEFORE inserting
+    const serialEntries = buildSerialEntriesFromItems(items, modelCodeById, normalizedFromPlant);
+    if (serialEntries.length > 0) {
+      const conflict = await checkCrossTruckSerialConflicts(adminDb, serialEntries, null);
+      if (conflict) {
+        return NextResponse.json(
+          {
+            error: `Duplicate Box Serial #${conflict.serial_number}: Already loaded in ${conflict.vehicle_number} (${conflict.challan_number} · ${conflict.dispatch_date}). Cancel that dispatch or remove the box first.`,
+            conflict,
+          },
+          { status: 409 }
+        );
+      }
+    }
+
+    // 2.8 Generate sequential FY Challan No & auto-resolve Party Master
+    const [challanNumber, resolvedPartyId] = await Promise.all([
+      generateNextChallanNumber(adminDb),
+      resolveOrUpsertParty(adminDb, {
+        party_id,
+        destination: destination.trim(),
+        dispatch_type: normalizedType,
+        employeeId,
+        party_gstin,
+        party_phone,
+        party_city,
+        party_address,
+      }),
+    ]);
+
+    // 3. Insert dispatch record with dispatch_type, destination_plant, co-loading, logistics & fallback remarks
     const initialTransferStatus = normalizedType === 'local' ? 'in_transit' : 'completed';
     let compiledRemarks = formatDispatchRemarks(remarks, normalizedType, {
       isCoLoading: isCoLoad,
@@ -236,6 +306,25 @@ export async function POST(request) {
     });
     if (destPlant) {
       compiledRemarks = `[DestPlant: ${destPlant}] [TransferStatus: ${initialTransferStatus}] ${compiledRemarks}`.trim();
+    }
+
+    const erpMetaTag = formatDispatchErpMeta({
+      challan_number: challanNumber,
+      driver_name,
+      driver_phone,
+      transporter_name,
+      lr_number,
+      eway_bill_no,
+      invoice_number,
+      seal_number,
+      party_id: resolvedPartyId,
+      party_gstin,
+      party_phone,
+      party_city,
+      party_address,
+    });
+    if (erpMetaTag) {
+      compiledRemarks = `${compiledRemarks} ${erpMetaTag}`.trim();
     }
 
     const insertPayload = {
@@ -252,6 +341,15 @@ export async function POST(request) {
       is_coloading: isCoLoad,
       next_loading_plant: nextPlant,
       coloading_status: isCoLoad ? 'part_loaded' : 'not_applicable',
+      challan_number: challanNumber,
+      party_id: resolvedPartyId,
+      driver_name: driver_name ? driver_name.trim() : null,
+      driver_phone: driver_phone ? driver_phone.trim() : null,
+      transporter_name: transporter_name ? transporter_name.trim() : null,
+      lr_number: lr_number ? lr_number.trim().toUpperCase() : null,
+      eway_bill_no: eway_bill_no ? eway_bill_no.trim() : null,
+      invoice_number: invoice_number ? invoice_number.trim() : null,
+      seal_number: seal_number ? seal_number.trim() : null,
       ...(plan_id ? { plan_id } : {}),
     };
 
@@ -261,7 +359,7 @@ export async function POST(request) {
       .select()
       .single();
 
-    // Fallback if destination_plant, plan_id, is_coloading, etc. column does not exist yet in Supabase schema cache
+    // Fallback if new ERP/multi-plant columns do not exist yet in Supabase schema cache
     if (
       dispatchError &&
       (dispatchError.message?.includes('destination_plant') ||
@@ -270,7 +368,12 @@ export async function POST(request) {
         dispatchError.message?.includes('is_coloading') ||
         dispatchError.message?.includes('next_loading_plant') ||
         dispatchError.message?.includes('coloading_status') ||
-        dispatchError.code === 'PGRST204')
+        dispatchError.message?.includes('challan_number') ||
+        dispatchError.message?.includes('party_id') ||
+        dispatchError.message?.includes('driver_name') ||
+        dispatchError.message?.includes('lr_number') ||
+        dispatchError.code === 'PGRST204' ||
+        dispatchError.code === '42703')
     ) {
       delete insertPayload.plan_id;
       delete insertPayload.destination_plant;
@@ -278,6 +381,15 @@ export async function POST(request) {
       delete insertPayload.is_coloading;
       delete insertPayload.next_loading_plant;
       delete insertPayload.coloading_status;
+      delete insertPayload.challan_number;
+      delete insertPayload.party_id;
+      delete insertPayload.driver_name;
+      delete insertPayload.driver_phone;
+      delete insertPayload.transporter_name;
+      delete insertPayload.lr_number;
+      delete insertPayload.eway_bill_no;
+      delete insertPayload.invoice_number;
+      delete insertPayload.seal_number;
       if (dispatchError.message?.includes('dispatch_type')) {
         delete insertPayload.dispatch_type;
       }
@@ -324,6 +436,20 @@ export async function POST(request) {
       return NextResponse.json({ error: itemsError.message }, { status: 400 });
     }
 
+    // 4.5 Persist unique box serials (if table exists)
+    if (serialEntries.length > 0) {
+      const serialSync = await syncDispatchSerials(adminDb, dispatchRecord.id, serialEntries);
+      if (serialSync?.error) {
+        // Unique constraint race condition safety: rollback
+        await adminDb.from('dispatch_items').delete().eq('dispatch_id', dispatchRecord.id);
+        await adminDb.from('dispatches').delete().eq('id', dispatchRecord.id);
+        return NextResponse.json(
+          { error: `Box serial already assigned to another dispatch (${serialSync.error})` },
+          { status: 409 }
+        );
+      }
+    }
+
     // 5. If auto_confirm, confirm dispatch and deduct stock (negative stock allowed)
     if (auto_confirm) {
       let rpcConfirmed = false;
@@ -339,7 +465,6 @@ export async function POST(request) {
 
       if (!rpcConfirmed) {
         // Fallback: Deduct negative stock directly with Admin client
-        const adminDb = createAdminSupabase() || supabase;
         const originPlant = normalizePlant(dispatchRecord.from_location || 'E41 G2');
         const stockEntries = lineItems.map((it) => ({
           model_id: it.model_id,
@@ -369,7 +494,6 @@ export async function POST(request) {
     // 5.5 If linked to a dispatch plan, mark plan completed and link dispatch
     if (plan_id) {
       try {
-        const adminDb = createAdminSupabase() || supabase;
         await adminDb
           .from('dispatch_plans')
           .update({
@@ -383,7 +507,7 @@ export async function POST(request) {
       }
     }
 
-    invalidateCache('dispatch_', 'planning_');
+    invalidateCache('dispatch_', 'planning_', 'parties_');
 
     // 6. Return response
     return NextResponse.json(
@@ -391,6 +515,7 @@ export async function POST(request) {
         success: true,
         data: {
           ...dispatchRecord,
+          challan_number: dispatchRecord.challan_number || challanNumber,
           items: lineItems,
         },
       },

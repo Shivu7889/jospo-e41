@@ -29,6 +29,9 @@ import {
   isOutwardDispatchForPlant,
   getDispatchLoadedPlants,
   formatCoLoadingRoute,
+  resolveDispatchChallanNumber,
+  resolveDispatchLogistics,
+  resolveDispatchSerialsList,
 } from '@/lib/dispatch';
 import { usePlant } from '@/contexts/PlantContext';
 import {
@@ -160,12 +163,45 @@ export default function DispatchListPage() {
   const [editNextLoadingPlant, setEditNextLoadingPlant] = useState('D4');
   const [editSecondPlant, setEditSecondPlant] = useState('');
   const [editThirdPlant, setEditThirdPlant] = useState('');
+  const [editDriverName, setEditDriverName] = useState('');
+  const [editDriverPhone, setEditDriverPhone] = useState('');
+  const [editTransporterName, setEditTransporterName] = useState('');
+  const [editLrNumber, setEditLrNumber] = useState('');
+  const [editEwayBillNo, setEditEwayBillNo] = useState('');
+  const [editInvoiceNumber, setEditInvoiceNumber] = useState('');
+  const [editSealNumber, setEditSealNumber] = useState('');
   const [editItems, setEditItems] = useState([]);
   const [availableModels, setAvailableModels] = useState([]);
   const [newItemModelId, setNewItemModelId] = useState('');
   const [newItemQty, setNewItemQty] = useState(1);
   const [newItemPlant, setNewItemPlant] = useState('E41 G2');
   const [savingDispatchEdit, setSavingDispatchEdit] = useState(false);
+
+  // Batch 2: Box Serial Number Traceability Lookup Modal
+  const [showSerialLookupModal, setShowSerialLookupModal] = useState(false);
+  const [serialLookupQuery, setSerialLookupQuery] = useState('');
+  const [serialLookupResults, setSerialLookupResults] = useState([]);
+  const [serialLookupLoading, setSerialLookupLoading] = useState(false);
+  const [serialLookupSearched, setSerialLookupSearched] = useState(false);
+
+  const handleSerialLookup = async (e) => {
+    if (e) e.preventDefault();
+    const q = serialLookupQuery.trim();
+    if (!q) return;
+    try {
+      setSerialLookupLoading(true);
+      setSerialLookupSearched(true);
+      const res = await fetch(`/api/dispatch/serials?q=${encodeURIComponent(q)}`);
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Serial lookup failed');
+      setSerialLookupResults(json.results || []);
+    } catch (err) {
+      showToast(err.message || 'Could not search serial number', 'error');
+      setSerialLookupResults([]);
+    } finally {
+      setSerialLookupLoading(false);
+    }
+  };
 
   // Defer cooler models catalog preload (uses lightweight view=catalog to skip stock calculations)
   useEffect(() => {
@@ -307,14 +343,24 @@ export default function DispatchListPage() {
       if (dateTo && d.dispatch_date > dateTo) {
         return false;
       }
-      // Search term (vehicle number, destination, remarks, employee name, dispatch type)
+      // Search term (vehicle number, challan, LR, driver, destination, remarks, serials, model)
       if (searchTerm.trim()) {
         const query = searchTerm.toLowerCase();
+        const challan = resolveDispatchChallanNumber(d).toLowerCase();
+        const log = resolveDispatchLogistics(d);
         const matchVehicle = d.vehicle_number?.toLowerCase().includes(query);
+        const matchChallan = challan.includes(query);
+        const matchLr = log.lr_number?.toLowerCase().includes(query);
+        const matchDriver = log.driver_name?.toLowerCase().includes(query);
         const matchDest = d.destination?.toLowerCase().includes(query);
         const matchFrom = d.from_location?.toLowerCase().includes(query);
         const matchRemarks = d.remarks?.toLowerCase().includes(query);
         const matchEmployee = d.employees?.name?.toLowerCase().includes(query);
+        const matchSerial = (d.dispatch_serials || []).some(
+          (s) =>
+            s.serial_number?.toLowerCase().includes(query) ||
+            s.unique_key?.toLowerCase().includes(query)
+        );
         const matchType = dType === 'local'
           ? ('local plant inter-plant'.includes(query))
           : ('party customer client'.includes(query));
@@ -324,7 +370,19 @@ export default function DispatchListPage() {
             di.cooler_models?.name?.toLowerCase().includes(query)
         );
 
-        return matchVehicle || matchDest || matchFrom || matchRemarks || matchEmployee || matchModel || matchType;
+        return (
+          matchVehicle ||
+          matchChallan ||
+          matchLr ||
+          matchDriver ||
+          matchDest ||
+          matchFrom ||
+          matchRemarks ||
+          matchEmployee ||
+          matchSerial ||
+          matchModel ||
+          matchType
+        );
       }
       return true;
     });
@@ -555,7 +613,17 @@ export default function DispatchListPage() {
     }
     setEditDestination(dest);
     setEditDispatchDate(dispatch.dispatch_date || getTodayIST());
-    setEditRemarks(cleanDispatchRemarks(dispatch.remarks || ''));
+    const cleanRem = cleanDispatchRemarks(dispatch.remarks || '');
+    setEditRemarks(cleanRem.split('Verified Box Serials:')[0].trim());
+
+    const log = resolveDispatchLogistics(dispatch);
+    setEditDriverName(log.driver_name || '');
+    setEditDriverPhone(log.driver_phone || '');
+    setEditTransporterName(log.transporter_name || '');
+    setEditLrNumber(log.lr_number || '');
+    setEditEwayBillNo(log.eway_bill_no || '');
+    setEditInvoiceNumber(log.invoice_number || '');
+    setEditSealNumber(log.seal_number || '');
 
     // Co-loading status
     const isCoLoad = isCoLoadingDispatch(dispatch);
@@ -707,6 +775,13 @@ export default function DispatchListPage() {
         destination: dest,
         from_location: editFromLocation.trim(),
         dispatch_date: editDispatchDate,
+        driver_name: editDriverName,
+        driver_phone: editDriverPhone,
+        transporter_name: editTransporterName,
+        lr_number: editLrNumber,
+        eway_bill_no: editEwayBillNo,
+        invoice_number: editInvoiceNumber,
+        seal_number: editSealNumber,
         remarks: editRemarks.trim(),
         is_coloading: editIsCoLoading,
         coloading_status: editIsCoLoading ? editCoLoadingStatus : 'not_applicable',
@@ -796,11 +871,14 @@ export default function DispatchListPage() {
 
     const rows = filteredDispatches.map((d, idx) => {
       const dType = resolveDispatchType(d);
+      const log = resolveDispatchLogistics(d);
+      const serials = resolveDispatchSerialsList(d);
       const itemsSummary = (d.dispatch_items || [])
         .map((it) => `${it.cooler_models?.code || 'Cooler'}: ${it.quantity} pcs`)
         .join(', ');
       return {
         'S.No': idx + 1,
+        'Challan No': log.challan_number || '',
         'Dispatch Date': d.dispatch_date || '',
         'Dispatch Category': dType === 'local' ? 'Local Dispatch (Other Plant)' : 'Party Dispatch',
         'Vehicle Number': d.vehicle_number || '',
@@ -809,8 +887,14 @@ export default function DispatchListPage() {
         'Origin Location': d.from_location || 'Jospo E41',
         'Total Quantity (pcs)': calculateTotalQty(d.dispatch_items),
         'Models Breakdown': itemsSummary,
+        'Driver': log.driver_name ? `${log.driver_name}${log.driver_phone ? ` (${log.driver_phone})` : ''}` : '',
+        'Transporter': log.transporter_name || '',
+        'LR / Bilty No': log.lr_number || '',
+        'E-Way Bill No': log.eway_bill_no || '',
+        'Invoice No': log.invoice_number || '',
+        'Verified Serials': serials.map((s) => `#${s.serial_number}`).join(', '),
         'Created By': d.employees?.name || 'Staff',
-        'Remarks': cleanDispatchRemarks(d.remarks || ''),
+        'Remarks': cleanDispatchRemarks(d.remarks || '').split('Verified Box Serials:')[0].trim(),
       };
     });
 
@@ -861,7 +945,21 @@ export default function DispatchListPage() {
                   : `Outward shipments for ${activePlant} facility.`}
             </p>
           </div>
-          <div className="flex items-center space-x-3">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setSerialLookupQuery('');
+                setSerialLookupResults([]);
+                setSerialLookupSearched(false);
+                setShowSerialLookupModal(true);
+              }}
+              className="btn-secondary text-sm inline-flex items-center space-x-1.5 border-indigo-200 text-indigo-700 bg-indigo-50/70 hover:bg-indigo-100"
+              title="Find which truck & party received a specific cooler serial number"
+            >
+              <span>🔍</span>
+              <span>Serial Lookup</span>
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -1347,6 +1445,9 @@ export default function DispatchListPage() {
                             <span className="font-mono font-bold text-gray-900 bg-gray-100 px-2 py-0.5 rounded border border-gray-200">
                               {dispatch.vehicle_number}
                             </span>
+                            <div className="text-[10px] font-mono text-gray-500 mt-1">
+                              {resolveDispatchChallanNumber(dispatch)}
+                            </div>
                           </td>
 
                           {/* Route: From -> Destination */}
@@ -2185,13 +2286,88 @@ export default function DispatchListPage() {
                     </div>
                   </div>
 
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-2 border-t border-gray-200/70">
+                    <div>
+                      <label className="label text-[11px]">Driver Name</label>
+                      <input
+                        type="text"
+                        value={editDriverName}
+                        onChange={(e) => setEditDriverName(e.target.value)}
+                        placeholder="Driver name"
+                        className="input-field text-xs py-1.5"
+                      />
+                    </div>
+                    <div>
+                      <label className="label text-[11px]">Driver Phone</label>
+                      <input
+                        type="tel"
+                        value={editDriverPhone}
+                        onChange={(e) => setEditDriverPhone(e.target.value)}
+                        placeholder="9876543210"
+                        className="input-field text-xs py-1.5 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="label text-[11px]">Transporter</label>
+                      <input
+                        type="text"
+                        value={editTransporterName}
+                        onChange={(e) => setEditTransporterName(e.target.value)}
+                        placeholder="Transporter name"
+                        className="input-field text-xs py-1.5"
+                      />
+                    </div>
+                    <div>
+                      <label className="label text-[11px]">LR / Bilty No.</label>
+                      <input
+                        type="text"
+                        value={editLrNumber}
+                        onChange={(e) => setEditLrNumber(e.target.value.toUpperCase())}
+                        placeholder="LR No."
+                        className="input-field text-xs py-1.5 font-mono uppercase"
+                      />
+                    </div>
+                    <div>
+                      <label className="label text-[11px]">E-Way Bill No.</label>
+                      <input
+                        type="text"
+                        value={editEwayBillNo}
+                        onChange={(e) => setEditEwayBillNo(e.target.value)}
+                        placeholder="E-Way Bill"
+                        className="input-field text-xs py-1.5 font-mono"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <div>
+                        <label className="label text-[11px]">Invoice</label>
+                        <input
+                          type="text"
+                          value={editInvoiceNumber}
+                          onChange={(e) => setEditInvoiceNumber(e.target.value)}
+                          placeholder="INV"
+                          className="input-field text-xs py-1.5 font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="label text-[11px]">Seal No.</label>
+                        <input
+                          type="text"
+                          value={editSealNumber}
+                          onChange={(e) => setEditSealNumber(e.target.value)}
+                          placeholder="Seal"
+                          className="input-field text-xs py-1.5 font-mono"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
                   <div>
-                    <label className="label text-[11px]">Remarks / Driver Notes</label>
+                    <label className="label text-[11px]">Remarks / Additional Notes</label>
                     <input
                       type="text"
                       value={editRemarks}
                       onChange={(e) => setEditRemarks(e.target.value)}
-                      placeholder="Driver name, contact number, e-way bill number, notes..."
+                      placeholder="Additional notes..."
                       className="input-field text-xs"
                     />
                   </div>
@@ -2514,7 +2690,9 @@ export default function DispatchListPage() {
                     <span>Dispatch Details</span>
                     {renderStatusBadge(viewDetailsModal.status)}
                   </h3>
-                  <p className="text-xs text-gray-500 font-mono mt-0.5">ID: {viewDetailsModal.id}</p>
+                  <p className="text-xs text-primary-700 font-mono font-bold mt-0.5">
+                    Challan: {resolveDispatchChallanNumber(viewDetailsModal)}
+                  </p>
                 </div>
                 <button
                   type="button"
@@ -2566,9 +2744,87 @@ export default function DispatchListPage() {
                 </div>
               </div>
 
-              {cleanDispatchRemarks(viewDetailsModal.remarks) && (
+              {(() => {
+                const log = resolveDispatchLogistics(viewDetailsModal);
+                const hasLog =
+                  log.driver_name ||
+                  log.driver_phone ||
+                  log.transporter_name ||
+                  log.lr_number ||
+                  log.eway_bill_no ||
+                  log.invoice_number ||
+                  log.seal_number;
+                if (!hasLog) return null;
+                return (
+                  <div className="mb-4 bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs grid grid-cols-2 gap-2">
+                    {(log.driver_name || log.driver_phone) && (
+                      <div>
+                        <span className="text-gray-500 block text-[10px]">Driver:</span>
+                        <span className="font-semibold text-gray-900">
+                          {log.driver_name || '—'} {log.driver_phone ? `(${log.driver_phone})` : ''}
+                        </span>
+                      </div>
+                    )}
+                    {log.transporter_name && (
+                      <div>
+                        <span className="text-gray-500 block text-[10px]">Transporter:</span>
+                        <span className="font-semibold text-gray-900">{log.transporter_name}</span>
+                      </div>
+                    )}
+                    {log.lr_number && (
+                      <div>
+                        <span className="text-gray-500 block text-[10px]">LR / Bilty No:</span>
+                        <span className="font-mono font-bold text-gray-900">{log.lr_number}</span>
+                      </div>
+                    )}
+                    {log.eway_bill_no && (
+                      <div>
+                        <span className="text-gray-500 block text-[10px]">E-Way Bill:</span>
+                        <span className="font-mono font-bold text-gray-900">{log.eway_bill_no}</span>
+                      </div>
+                    )}
+                    {log.invoice_number && (
+                      <div>
+                        <span className="text-gray-500 block text-[10px]">Invoice No:</span>
+                        <span className="font-mono font-semibold text-gray-900">{log.invoice_number}</span>
+                      </div>
+                    )}
+                    {log.seal_number && (
+                      <div>
+                        <span className="text-gray-500 block text-[10px]">Seal No:</span>
+                        <span className="font-mono font-semibold text-gray-900">{log.seal_number}</span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {(() => {
+                const serials = resolveDispatchSerialsList(viewDetailsModal);
+                if (!serials.length) return null;
+                return (
+                  <div className="mb-4 bg-emerald-50/70 border border-emerald-200 rounded-xl p-3 text-xs">
+                    <div className="font-bold text-emerald-900 mb-1.5">
+                      📦 Verified Box Serials ({serials.length})
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                      {serials.map((s, idx) => (
+                        <span
+                          key={`${s.unique_key}-${idx}`}
+                          className="px-2 py-0.5 rounded bg-white border border-emerald-200 font-mono text-[10px] font-semibold text-emerald-800"
+                        >
+                          {s.model_code ? `${s.model_code} ` : ''}#{s.serial_number}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {cleanDispatchRemarks(viewDetailsModal.remarks).split('Verified Box Serials:')[0].trim() && (
                 <div className="mb-4 bg-blue-50 border border-blue-200 rounded-lg p-2.5 text-xs text-blue-900">
-                  <span className="font-bold">Remarks:</span> {cleanDispatchRemarks(viewDetailsModal.remarks)}
+                  <span className="font-bold">Remarks:</span>{' '}
+                  {cleanDispatchRemarks(viewDetailsModal.remarks).split('Verified Box Serials:')[0].trim()}
                 </div>
               )}
 
@@ -3019,6 +3275,97 @@ export default function DispatchListPage() {
                   )}
                 </button>
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* Modal: Box Serial Number Traceability & Warranty Lookup */}
+        {showSerialLookupModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-fadeIn">
+            <div className="card max-w-xl w-full p-6 shadow-2xl animate-scaleUp max-h-[90vh] overflow-y-auto space-y-4">
+              <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+                <div>
+                  <h3 className="text-base font-bold text-gray-900 flex items-center gap-2">
+                    <span>🔍</span>
+                    <span>Cooler Box Serial Traceability Lookup</span>
+                  </h3>
+                  <p className="text-xs text-gray-500">
+                    Scan QR or type serial number (e.g. 000042) to find which truck &amp; party received it
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowSerialLookupModal(false)}
+                  className="text-gray-400 hover:text-gray-600 p-1 rounded-lg"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <form onSubmit={handleSerialLookup} className="flex gap-2">
+                <input
+                  type="text"
+                  autoFocus
+                  value={serialLookupQuery}
+                  onChange={(e) => setSerialLookupQuery(e.target.value)}
+                  placeholder="Enter serial (e.g. 000042) or scan full QR..."
+                  className="input-field flex-1 text-sm font-mono"
+                />
+                <button
+                  type="submit"
+                  disabled={serialLookupLoading || !serialLookupQuery.trim()}
+                  className="btn-primary text-xs px-4 py-2 whitespace-nowrap"
+                >
+                  {serialLookupLoading ? 'Searching...' : 'Search Serial'}
+                </button>
+              </form>
+
+              {serialLookupLoading ? (
+                <div className="py-8 text-center">
+                  <LoadingSpinner message="Searching dispatch serial records..." size="sm" />
+                </div>
+              ) : serialLookupSearched && serialLookupResults.length === 0 ? (
+                <div className="p-6 text-center bg-gray-50 border border-gray-200 rounded-xl text-xs text-gray-600">
+                  No dispatch record found matching <strong>{serialLookupQuery}</strong>.
+                </div>
+              ) : serialLookupResults.length > 0 ? (
+                <div className="space-y-2.5 max-h-80 overflow-y-auto">
+                  {serialLookupResults.map((r) => (
+                    <div
+                      key={r.id}
+                      className="p-3 bg-gray-50 border border-gray-200 rounded-xl text-xs space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-extrabold text-primary-800 bg-primary-50 px-2 py-0.5 rounded border border-primary-200">
+                            #{r.serial_number}
+                          </span>
+                          <span className="font-bold text-gray-900">{r.model_code || r.model_name}</span>
+                        </div>
+                        {renderStatusBadge(r.status)}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 text-[11px] text-gray-700 pt-1">
+                        <div>
+                          <span className="text-gray-500">Truck: </span>
+                          <strong className="font-mono">{r.vehicle_number || '—'}</strong>
+                        </div>
+                        <div>
+                          <span className="text-gray-500">Challan: </span>
+                          <strong className="font-mono">{r.challan_number || '—'}</strong>
+                        </div>
+                        <div>
+                          <span className="text-gray-500">Party / Dest: </span>
+                          <strong>{r.destination || '—'}</strong>
+                        </div>
+                        <div>
+                          <span className="text-gray-500">Date &amp; Plant: </span>
+                          <strong>{r.dispatch_date} · {r.loaded_plant}</strong>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
             </div>
           </div>
         )}

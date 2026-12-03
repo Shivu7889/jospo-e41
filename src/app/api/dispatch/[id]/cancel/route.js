@@ -2,8 +2,10 @@ import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
 import { createAdminSupabase } from '@/lib/supabase-server';
 import { resolveItemLoadedPlant } from '@/lib/dispatch';
+import { releaseDispatchSerials } from '@/lib/dispatch-server';
 import { normalizePlant } from '@/lib/plants';
 import { clearStockCache } from '@/app/api/stock/route';
+import { invalidateCache } from '@/lib/serverCache';
 
 export const dynamic = 'force-dynamic';
 
@@ -111,11 +113,13 @@ export async function POST(request, { params }) {
       );
     }
 
+    await releaseDispatchSerials(adminDb, id);
     clearStockCache();
+    invalidateCache('dispatch_', 'planning_');
 
     return NextResponse.json({
       success: true,
-      message: `Dispatch ${dispatch.vehicle_number} cancelled and stock reversed.`,
+      message: `Dispatch ${dispatch.vehicle_number} cancelled, box serials released, and stock reversed.`,
     });
   } catch (err) {
     console.error('API /dispatch/[id]/cancel POST error:', err);

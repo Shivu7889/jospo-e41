@@ -17,7 +17,13 @@ const QRScanner = dynamic(() => import('@/components/QRScanner'), {
   loading: () => <LoadingSpinner message="Starting camera scanner..." size="md" />,
 });
 const DeliveryChallanModal = dynamic(() => import('@/components/DeliveryChallanModal'), { ssr: false });
-import { resolveDispatchType, formatDispatchRemarks, cleanDispatchRemarks } from '@/lib/dispatch';
+import {
+  resolveDispatchType,
+  formatDispatchRemarks,
+  cleanDispatchRemarks,
+  resolveDispatchLogistics,
+  resolveDispatchSerialsList,
+} from '@/lib/dispatch';
 import { usePlant } from '@/contexts/PlantContext';
 import {
   PLANTS,
@@ -139,13 +145,57 @@ function NewDispatchContent() {
     return DEFAULT_PLANT_ID;
   }, [activePlant, userPlant]);
 
-  // Form State - Step 1: Vehicle Details
+  // Form State - Step 1: Vehicle Details & Logistics
   const todayStr = useMemo(() => getTodayIST(), []);
   const [vehicleNumber, setVehicleNumber] = useState('');
   const [fromLocation, setFromLocation] = useState(defaultPlant);
   const [destination, setDestination] = useState('');
   const [dispatchDate, setDispatchDate] = useState(todayStr);
   const [remarks, setRemarks] = useState('');
+
+  // Batch 1 & 2 ERP State: Party Master + Driver / LR / E-Way Bill / Seal
+  const [partyId, setPartyId] = useState(null);
+  const [partyGstin, setPartyGstin] = useState('');
+  const [partyPhone, setPartyPhone] = useState('');
+  const [partyCity, setPartyCity] = useState('');
+  const [partyAddress, setPartyAddress] = useState('');
+  const [partiesList, setPartiesList] = useState([]);
+  const [showPartyDropdown, setShowPartyDropdown] = useState(false);
+  const [showPartyExtraFields, setShowPartyExtraFields] = useState(false);
+
+  const [driverName, setDriverName] = useState('');
+  const [driverPhone, setDriverPhone] = useState('');
+  const [transporterName, setTransporterName] = useState('');
+  const [lrNumber, setLrNumber] = useState('');
+  const [ewayBillNo, setEwayBillNo] = useState('');
+  const [invoiceNumber, setInvoiceNumber] = useState('');
+  const [sealNumber, setSealNumber] = useState('');
+  const [showLogisticsFields, setShowLogisticsFields] = useState(false);
+
+  // Active serials loaded on other non-cancelled trucks (0ms cross-truck duplicate lock)
+  const externalSerialMapRef = useRef({});
+
+  // Preload Party Master suggestions & active cross-truck serial keys once
+  useEffect(() => {
+    fetch('/api/parties')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.success && Array.isArray(data.parties)) {
+          setPartiesList(data.parties);
+        }
+      })
+      .catch(() => {});
+
+    const excludeParam = editId ? `&exclude_dispatch_id=${encodeURIComponent(editId)}` : '';
+    fetch(`/api/dispatch/serials?active_keys_only=true${excludeParam}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.success && data.keys && typeof data.keys === 'object') {
+          externalSerialMapRef.current = data.keys;
+        }
+      })
+      .catch(() => {});
+  }, [editId]);
 
   // Owner Planning Integration State
   const planIdParam = searchParams.get('plan_id');
@@ -206,12 +256,17 @@ function NewDispatchContent() {
     setActivePlanData(plan);
     setVehicleNumber(plan.vehicle_number || '');
     setDestination(plan.destination || '');
+    setPartyId(null);
     setFromLocation(normalizePlant(plan.plant || 'E41 G2'));
     setDispatchType(plan.dispatch_type || 'party');
+    if (plan.driver_phone) {
+      setDriverPhone(plan.driver_phone);
+      setShowLogisticsFields(true);
+    }
     if (plan.notes) {
       setRemarks((prev) => (prev ? `${prev} | Plan: ${plan.notes}` : `Plan: ${plan.notes}`));
     }
-    showToast(`Loaded plan for vehicle ${plan.vehicle_number}!`, 'success');
+    showToast(`Loaded plan for vehicle ${plan.vehicle_number || plan.destination}!`, 'success');
   };
 
   // Multi-Plant Co-Loading State (Shared Vehicle)
@@ -437,16 +492,61 @@ function NewDispatchContent() {
       setFromLocation(dispatch.from_location || 'Jospo E41');
       setDestination(dispatch.destination || '');
       setDispatchDate(dispatch.dispatch_date || todayStr);
-      setRemarks(cleanDispatchRemarks(dispatch.remarks) || '');
+      const rawCleanRemarks = cleanDispatchRemarks(dispatch.remarks) || '';
+      setRemarks(rawCleanRemarks.split('Verified Box Serials:')[0].trim());
+
+      // Restore Party Master & Logistics fields
+      const log = resolveDispatchLogistics(dispatch);
+      setPartyId(log.party_id || null);
+      setPartyGstin(log.party_gstin || '');
+      setPartyPhone(log.party_phone || '');
+      setPartyCity(log.party_city || '');
+      setPartyAddress(log.party_address || '');
+      setDriverName(log.driver_name || '');
+      setDriverPhone(log.driver_phone || '');
+      setTransporterName(log.transporter_name || '');
+      setLrNumber(log.lr_number || '');
+      setEwayBillNo(log.eway_bill_no || '');
+      setInvoiceNumber(log.invoice_number || '');
+      setSealNumber(log.seal_number || '');
+      if (
+        log.driver_name ||
+        log.driver_phone ||
+        log.transporter_name ||
+        log.lr_number ||
+        log.eway_bill_no ||
+        log.invoice_number ||
+        log.seal_number
+      ) {
+        setShowLogisticsFields(true);
+      }
+
+      // Restore scanned serials mapped per model code
+      const existingSerialsList = resolveDispatchSerialsList(dispatch);
+      const serialsByCode = {};
+      const restoredUnitKeys = [];
+      for (const s of existingSerialsList) {
+        if (!s.serial_number) continue;
+        const code = s.model_code || '';
+        if (!serialsByCode[code]) serialsByCode[code] = [];
+        serialsByCode[code].push(s.serial_number);
+        restoredUnitKeys.push(s.unique_key || `${code}::${s.serial_number}`);
+      }
+      scannedUnitIdsRef.current = new Set(restoredUnitKeys);
+      setScannedUnitIds(new Set(restoredUnitKeys));
 
       // Load items
-      const loadedItems = (dispatch.dispatch_items || []).map((di) => ({
-        model_id: di.model_id,
-        model_name: di.cooler_models?.name || 'Cooler Model',
-        model_code: di.cooler_models?.code || di.model_id,
-        quantity: di.quantity,
-        available_stock: 0, // Will be updated by stockMap
-      }));
+      const loadedItems = (dispatch.dispatch_items || []).map((di) => {
+        const mCode = di.cooler_models?.code || di.model_id;
+        return {
+          model_id: di.model_id,
+          model_name: di.cooler_models?.name || 'Cooler Model',
+          model_code: mCode,
+          quantity: di.quantity,
+          available_stock: 0, // Will be updated by stockMap
+          scanned_serials: serialsByCode[mCode] || [],
+        };
+      });
 
       setItems(loadedItems);
       // Auto move to step 2 if editing an existing dispatch
@@ -528,6 +628,18 @@ function NewDispatchContent() {
             if (parsed.destination) setDestination(parsed.destination);
             if (parsed.dispatchDate) setDispatchDate(parsed.dispatchDate);
             if (parsed.remarks) setRemarks(parsed.remarks);
+            if (parsed.partyId) setPartyId(parsed.partyId);
+            if (parsed.partyGstin) setPartyGstin(parsed.partyGstin);
+            if (parsed.partyPhone) setPartyPhone(parsed.partyPhone);
+            if (parsed.partyCity) setPartyCity(parsed.partyCity);
+            if (parsed.partyAddress) setPartyAddress(parsed.partyAddress);
+            if (parsed.driverName) setDriverName(parsed.driverName);
+            if (parsed.driverPhone) setDriverPhone(parsed.driverPhone);
+            if (parsed.transporterName) setTransporterName(parsed.transporterName);
+            if (parsed.lrNumber) setLrNumber(parsed.lrNumber);
+            if (parsed.ewayBillNo) setEwayBillNo(parsed.ewayBillNo);
+            if (parsed.invoiceNumber) setInvoiceNumber(parsed.invoiceNumber);
+            if (parsed.sealNumber) setSealNumber(parsed.sealNumber);
 
             if (hasItems) {
               setItems(parsed.items);
@@ -581,6 +693,18 @@ function NewDispatchContent() {
             destination,
             dispatchDate,
             remarks,
+            partyId,
+            partyGstin,
+            partyPhone,
+            partyCity,
+            partyAddress,
+            driverName,
+            driverPhone,
+            transporterName,
+            lrNumber,
+            ewayBillNo,
+            invoiceNumber,
+            sealNumber,
             items,
             scannedUnitIds: Array.from(scannedUnitIdsRef.current),
             currentStep,
@@ -598,6 +722,18 @@ function NewDispatchContent() {
     destination,
     dispatchDate,
     remarks,
+    partyId,
+    partyGstin,
+    partyPhone,
+    partyCity,
+    partyAddress,
+    driverName,
+    driverPhone,
+    transporterName,
+    lrNumber,
+    ewayBillNo,
+    invoiceNumber,
+    sealNumber,
     items,
     currentStep,
     editId,
@@ -1082,6 +1218,24 @@ function NewDispatchContent() {
           return;
         }
 
+        // CROSS-TRUCK DUPLICATE CHECK: Block if this serial is already active in another truck
+        const externalMatch =
+          externalSerialMapRef.current?.[uniqueId] ||
+          externalSerialMapRef.current?.[`${model.code}::${serialNumber}`];
+        if (externalMatch) {
+          playRejectTone();
+          setLastScannedFeedback({
+            text: `🚫 Box #${serialNumber} (${matchedModel.name}) is ALREADY on Truck ${externalMatch.vehicle_number} (${externalMatch.challan_number || externalMatch.dispatch_date})!`,
+            type: 'error',
+          });
+          showToast(`Duplicate across trucks: #${serialNumber} on ${externalMatch.vehicle_number}`, 'error');
+          if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+          feedbackTimerRef.current = setTimeout(() => {
+            setLastScannedFeedback((prev) => (prev?.type === 'error' ? null : prev));
+          }, 4500);
+          return;
+        }
+
         // IMMEDIATELY register in ref synchronously BEFORE any async action or state dispatch!
         scannedUnitIdsRef.current.add(uniqueId);
         setScannedUnitIds(new Set(scannedUnitIdsRef.current));
@@ -1511,11 +1665,25 @@ function NewDispatchContent() {
             is_coloading: isCoLoad,
             next_loading_plant: nextPlant,
             coloading_status: isCoLoad ? 'part_loaded' : 'not_applicable',
+            party_id: dispatchType === 'party' ? partyId : null,
+            party_gstin: dispatchType === 'party' ? partyGstin : '',
+            party_phone: dispatchType === 'party' ? partyPhone : '',
+            party_city: dispatchType === 'party' ? partyCity : '',
+            party_address: dispatchType === 'party' ? partyAddress : '',
+            driver_name: driverName,
+            driver_phone: driverPhone,
+            transporter_name: transporterName,
+            lr_number: lrNumber,
+            eway_bill_no: ewayBillNo,
+            invoice_number: invoiceNumber,
+            seal_number: sealNumber,
             remarks: getCompiledRemarks(),
             items: items.map((item) => ({
               model_id: item.model_id,
+              model_code: item.model_code,
               quantity: parseInt(item.quantity, 10) || 1,
               loaded_plant: originPlant,
+              scanned_serials: item.scanned_serials || [],
             })),
           }),
         });
@@ -1540,9 +1708,23 @@ function NewDispatchContent() {
             dispatch_type: dispatchType,
             is_coloading: isCoLoad,
             next_loading_plant: nextPlant,
+            party_id: dispatchType === 'party' ? partyId : null,
+            party_gstin: dispatchType === 'party' ? partyGstin : '',
+            party_phone: dispatchType === 'party' ? partyPhone : '',
+            party_city: dispatchType === 'party' ? partyCity : '',
+            party_address: dispatchType === 'party' ? partyAddress : '',
+            driver_name: driverName,
+            driver_phone: driverPhone,
+            transporter_name: transporterName,
+            lr_number: lrNumber,
+            eway_bill_no: ewayBillNo,
+            invoice_number: invoiceNumber,
+            seal_number: sealNumber,
             items: items.map((item) => ({
               model_id: item.model_id,
+              model_code: item.model_code,
               quantity: parseInt(item.quantity, 10) || 1,
+              scanned_serials: item.scanned_serials || [],
             })),
             auto_confirm: false,
           }),
@@ -1600,6 +1782,18 @@ function NewDispatchContent() {
       setFromLocation(defaultPlant);
       setDispatchDate(todayStr);
       setRemarks('');
+      setPartyId(null);
+      setPartyGstin('');
+      setPartyPhone('');
+      setPartyCity('');
+      setPartyAddress('');
+      setDriverName('');
+      setDriverPhone('');
+      setTransporterName('');
+      setLrNumber('');
+      setEwayBillNo('');
+      setInvoiceNumber('');
+      setSealNumber('');
       setItems([]);
       scannedUnitIdsRef.current.clear();
       setScannedUnitIds(new Set());
@@ -1646,6 +1840,7 @@ function NewDispatchContent() {
       const transferStatus = dispatchType === 'local' ? 'in_transit' : 'completed';
 
       let targetDispatchId = editId;
+      let assignedChallanNo = null;
       const isCoLoad = dispatchType === 'party' && Boolean(isCoLoading);
       const nextPlant = isCoLoad ? normalizePlant(nextLoadingPlant) : null;
 
@@ -1665,11 +1860,25 @@ function NewDispatchContent() {
             is_coloading: isCoLoad,
             next_loading_plant: nextPlant,
             coloading_status: isCoLoad ? 'part_loaded' : 'not_applicable',
+            party_id: dispatchType === 'party' ? partyId : null,
+            party_gstin: dispatchType === 'party' ? partyGstin : '',
+            party_phone: dispatchType === 'party' ? partyPhone : '',
+            party_city: dispatchType === 'party' ? partyCity : '',
+            party_address: dispatchType === 'party' ? partyAddress : '',
+            driver_name: driverName,
+            driver_phone: driverPhone,
+            transporter_name: transporterName,
+            lr_number: lrNumber,
+            eway_bill_no: ewayBillNo,
+            invoice_number: invoiceNumber,
+            seal_number: sealNumber,
             remarks: getCompiledRemarks(),
             items: items.map((item) => ({
               model_id: item.model_id,
+              model_code: item.model_code,
               quantity: parseInt(item.quantity, 10) || 1,
               loaded_plant: originPlant,
+              scanned_serials: item.scanned_serials || [],
             })),
           }),
         });
@@ -1677,6 +1886,7 @@ function NewDispatchContent() {
         if (!putRes.ok) {
           throw new Error(putData.error || 'Failed to update draft before confirmation');
         }
+        assignedChallanNo = putData.data?.challan_number || null;
 
         const confirmRes = await fetch(`/api/dispatch/${targetDispatchId}/confirm`, {
           method: 'POST',
@@ -1700,9 +1910,23 @@ function NewDispatchContent() {
             dispatch_type: dispatchType,
             is_coloading: isCoLoad,
             next_loading_plant: nextPlant,
+            party_id: dispatchType === 'party' ? partyId : null,
+            party_gstin: dispatchType === 'party' ? partyGstin : '',
+            party_phone: dispatchType === 'party' ? partyPhone : '',
+            party_city: dispatchType === 'party' ? partyCity : '',
+            party_address: dispatchType === 'party' ? partyAddress : '',
+            driver_name: driverName,
+            driver_phone: driverPhone,
+            transporter_name: transporterName,
+            lr_number: lrNumber,
+            eway_bill_no: ewayBillNo,
+            invoice_number: invoiceNumber,
+            seal_number: sealNumber,
             items: items.map((item) => ({
               model_id: item.model_id,
+              model_code: item.model_code,
               quantity: parseInt(item.quantity, 10) || 1,
+              scanned_serials: item.scanned_serials || [],
             })),
             auto_confirm: true,
             plan_id: linkedPlanId || null,
@@ -1713,6 +1937,7 @@ function NewDispatchContent() {
           throw new Error(postData.error || 'Failed to create and confirm dispatch');
         }
         targetDispatchId = postData.data?.id;
+        assignedChallanNo = postData.data?.challan_number || null;
       }
 
       // Clear local auto-save draft & SWR caches upon successful confirmation
@@ -1747,6 +1972,7 @@ function NewDispatchContent() {
       // Success screen
       setSubmissionSuccess({
         dispatchId: targetDispatchId,
+        challanNumber: assignedChallanNo,
         vehicleNumber: vehicleNumber.trim().toUpperCase(),
         destination: destination.trim(),
         totalQty: totalQuantity,
@@ -1788,6 +2014,12 @@ function NewDispatchContent() {
           </p>
 
           <div className="bg-gray-50 border border-gray-200 rounded-2xl p-4 text-left text-sm space-y-2.5 mb-6">
+            {submissionSuccess.challanNumber && (
+              <div className="flex justify-between">
+                <span className="text-gray-500">Challan No:</span>
+                <span className="font-mono font-bold text-primary-700">{submissionSuccess.challanNumber}</span>
+              </div>
+            )}
             <div className="flex justify-between items-center">
               <span className="text-gray-500">Dispatch Category:</span>
               <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold ${
@@ -1849,6 +2081,18 @@ function NewDispatchContent() {
                 setItems([]);
                 setVehicleNumber('');
                 setDestination('');
+                setPartyId(null);
+                setPartyGstin('');
+                setPartyPhone('');
+                setPartyCity('');
+                setPartyAddress('');
+                setDriverName('');
+                setDriverPhone('');
+                setTransporterName('');
+                setLrNumber('');
+                setEwayBillNo('');
+                setInvoiceNumber('');
+                setSealNumber('');
                 setRemarks('');
                 setDispatchType('party');
                 setCurrentStep(1);
@@ -1863,17 +2107,41 @@ function NewDispatchContent() {
             <DeliveryChallanModal
               dispatch={{
                 id: submissionSuccess.dispatchId,
+                challan_number: submissionSuccess.challanNumber,
                 dispatch_type: submissionSuccess.dispatchType,
                 vehicle_number: submissionSuccess.vehicleNumber,
                 destination: submissionSuccess.destination,
                 dispatch_date: dispatchDate,
                 from_location: fromLocation,
+                driver_name: driverName,
+                driver_phone: driverPhone,
+                transporter_name: transporterName,
+                lr_number: lrNumber,
+                eway_bill_no: ewayBillNo,
+                invoice_number: invoiceNumber,
+                seal_number: sealNumber,
+                parties: {
+                  id: partyId,
+                  name: submissionSuccess.destination,
+                  gstin: partyGstin,
+                  phone: partyPhone,
+                  city: partyCity,
+                  address: partyAddress,
+                },
                 employees: employee,
                 dispatch_items: items.map((it) => ({
                   id: it.model_id,
                   quantity: it.quantity,
                   cooler_models: { code: it.model_code, name: it.model_name },
                 })),
+                dispatch_serials: items.flatMap((it) =>
+                  (it.scanned_serials || []).map((sn) => ({
+                    model_code: it.model_code,
+                    serial_number: sn,
+                    unique_key: `${it.model_code}::${sn}`,
+                    is_active: true,
+                  }))
+                ),
                 remarks,
               }}
               onClose={() => setShowChallanModal(false)}
@@ -2309,18 +2577,129 @@ function NewDispatchContent() {
                   </p>
                 </div>
               ) : (
-                <div>
-                  <input
-                    id="destination"
-                    type="text"
-                    required
-                    placeholder="e.g. Shree Ram Electronics, Jaipur"
-                    value={destination}
-                    onChange={(e) => setDestination(e.target.value)}
-                    className="input-field"
-                  />
+                <div className="relative">
+                  <div className="flex items-center gap-1.5">
+                    <div className="relative flex-1">
+                      <input
+                        id="destination"
+                        type="text"
+                        required
+                        autoComplete="off"
+                        placeholder="Type or select Party / Dealer (e.g. Shree Ram Electronics, Jaipur)"
+                        value={destination}
+                        onFocus={() => setShowPartyDropdown(true)}
+                        onBlur={() => setTimeout(() => setShowPartyDropdown(false), 180)}
+                        onChange={(e) => {
+                          setDestination(e.target.value);
+                          setPartyId(null);
+                          setShowPartyDropdown(true);
+                        }}
+                        className="input-field pr-8"
+                      />
+                      {partyId && (
+                        <span
+                          className="absolute inset-y-0 right-2.5 flex items-center text-emerald-600 text-xs font-bold"
+                          title="Linked to Party Master"
+                        >
+                          ✓
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowPartyExtraFields((v) => !v)}
+                      className={`px-2.5 py-2 rounded-lg border text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                        showPartyExtraFields || partyGstin || partyPhone
+                          ? 'bg-blue-50 border-blue-300 text-blue-700'
+                          : 'bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100'
+                      }`}
+                      title="Add/View Party GSTIN, Phone & Address"
+                    >
+                      {showPartyExtraFields ? 'Hide Party Info' : '+ GSTIN / Ph'}
+                    </button>
+                  </div>
+
+                  {showPartyDropdown && partiesList.length > 0 && (
+                    <div className="absolute z-30 mt-1 w-full max-h-52 overflow-y-auto bg-white border border-gray-200 rounded-xl shadow-lg divide-y divide-gray-100">
+                      {partiesList
+                        .filter((p) => {
+                          const q = destination.trim().toLowerCase();
+                          if (!q) return true;
+                          return (
+                            p.name?.toLowerCase().includes(q) ||
+                            p.city?.toLowerCase().includes(q) ||
+                            p.gstin?.toLowerCase().includes(q)
+                          );
+                        })
+                        .slice(0, 12)
+                        .map((p, idx) => (
+                          <button
+                            key={p.id || `hist-${idx}`}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              setDestination(p.name);
+                              setPartyId(p.id || null);
+                              setPartyGstin(p.gstin || '');
+                              setPartyPhone(p.phone || '');
+                              setPartyCity(p.city || '');
+                              setPartyAddress(p.address || '');
+                              if (p.gstin || p.phone || p.address) setShowPartyExtraFields(true);
+                              setShowPartyDropdown(false);
+                            }}
+                            className="w-full text-left px-3 py-2 hover:bg-primary-50 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-bold text-gray-900 truncate">{p.name}</div>
+                              {(p.city || p.gstin || p.phone) && (
+                                <div className="text-[10px] text-gray-500 truncate">
+                                  {[p.city, p.gstin ? `GST: ${p.gstin}` : '', p.phone].filter(Boolean).join(' · ')}
+                                </div>
+                              )}
+                            </div>
+                            <span
+                              className={`text-[10px] px-1.5 py-0.5 rounded font-semibold flex-shrink-0 ${
+                                p.id ? 'bg-emerald-50 text-emerald-700' : 'bg-gray-100 text-gray-500'
+                              }`}
+                            >
+                              {p.id ? 'Master' : 'Recent'}
+                            </span>
+                          </button>
+                        ))}
+                    </div>
+                  )}
+
+                  {showPartyExtraFields && (
+                    <div className="mt-2 p-2.5 bg-blue-50/50 border border-blue-200 rounded-xl grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                      <input
+                        type="text"
+                        placeholder="Party GSTIN (Optional)"
+                        value={partyGstin}
+                        onChange={(e) => setPartyGstin(e.target.value.toUpperCase())}
+                        className="input-field text-xs font-mono uppercase py-1.5"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Party Phone"
+                        value={partyPhone}
+                        onChange={(e) => setPartyPhone(e.target.value)}
+                        className="input-field text-xs py-1.5"
+                      />
+                      <input
+                        type="text"
+                        placeholder="City / Address"
+                        value={partyAddress || partyCity}
+                        onChange={(e) => {
+                          setPartyAddress(e.target.value);
+                          setPartyCity(e.target.value);
+                        }}
+                        className="input-field text-xs py-1.5"
+                      />
+                    </div>
+                  )}
+
                   <p className="text-[11px] text-gray-500 mt-1">
-                    Enter the recipient buyer, party, or distributor warehouse location.
+                    Select from Party Master or type a new dealer/warehouse (auto-saved for future dispatches).
                   </p>
                 </div>
               )}
@@ -2352,10 +2731,104 @@ function NewDispatchContent() {
               />
             </div>
 
+            {/* Transport, Driver, LR / Bilty & E-Way Bill Compliance (Optional) */}
+            <div className="sm:col-span-2">
+              <button
+                type="button"
+                onClick={() => setShowLogisticsFields((v) => !v)}
+                className="w-full flex items-center justify-between px-3 py-2 rounded-xl border border-gray-200 bg-gray-50 hover:bg-gray-100 text-xs font-bold text-gray-800 transition-colors"
+              >
+                <span className="flex items-center space-x-2">
+                  <span>🚛</span>
+                  <span>Driver, Transporter, LR / Bilty, E-Way Bill &amp; Seal (Optional)</span>
+                </span>
+                <span className="text-primary-700 font-semibold">
+                  {showLogisticsFields ? '▲ Hide' : '+ Fill Logistics'}
+                </span>
+              </button>
+
+              {showLogisticsFields && (
+                <div className="mt-2 p-3 bg-gray-50/80 border border-gray-200 rounded-xl grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs animate-fadeIn">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-gray-600 mb-1">Driver Name</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Ramesh Kumar"
+                      value={driverName}
+                      onChange={(e) => setDriverName(e.target.value)}
+                      className="input-field text-xs py-1.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-gray-600 mb-1">Driver Mobile</label>
+                    <input
+                      type="tel"
+                      placeholder="e.g. 9876543210"
+                      value={driverPhone}
+                      onChange={(e) => setDriverPhone(e.target.value)}
+                      className="input-field text-xs py-1.5 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-gray-600 mb-1">Transporter Name</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. VRL / SafeExpress"
+                      value={transporterName}
+                      onChange={(e) => setTransporterName(e.target.value)}
+                      className="input-field text-xs py-1.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-gray-600 mb-1">LR / Bilty No.</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. LR-88421"
+                      value={lrNumber}
+                      onChange={(e) => setLrNumber(e.target.value.toUpperCase())}
+                      className="input-field text-xs py-1.5 font-mono uppercase"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-gray-600 mb-1">E-Way Bill No.</label>
+                    <input
+                      type="text"
+                      placeholder="12-digit E-Way Bill"
+                      value={ewayBillNo}
+                      onChange={(e) => setEwayBillNo(e.target.value)}
+                      className="input-field text-xs py-1.5 font-mono"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-gray-600 mb-1">Invoice No.</label>
+                      <input
+                        type="text"
+                        placeholder="INV-..."
+                        value={invoiceNumber}
+                        onChange={(e) => setInvoiceNumber(e.target.value)}
+                        className="input-field text-xs py-1.5 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-gray-600 mb-1">Seal No.</label>
+                      <input
+                        type="text"
+                        placeholder="Seal #"
+                        value={sealNumber}
+                        onChange={(e) => setSealNumber(e.target.value)}
+                        className="input-field text-xs py-1.5 font-mono"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
             {/* Remarks */}
             <div className="sm:col-span-2">
               <label htmlFor="remarks" className="label">
-                Remarks / Driver Details (Optional)
+                Remarks / Additional Notes (Optional)
               </label>
               <textarea
                 id="remarks"

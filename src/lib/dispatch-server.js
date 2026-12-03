@@ -1,0 +1,247 @@
+import { resolveDispatchChallanNumber, resolveDispatchSerialsList } from './dispatch';
+
+/**
+ * Compute current Indian Financial Year suffix (e.g. "26-27" for Apr 2026 - Mar 2027) in IST
+ */
+function getIndianFyCode() {
+  const istNow = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+  const year = istNow.getUTCFullYear();
+  const month = istNow.getUTCMonth() + 1; // 1..12
+  const startYr = (month >= 4 ? year : year - 1) % 100;
+  const endYr = (startYr + 1) % 100;
+  return `${String(startYr).padStart(2, '0')}-${String(endYr).padStart(2, '0')}`;
+}
+
+/**
+ * Generates sequential challan number via Postgres sequence RPC, with FY query fallback
+ */
+export async function generateNextChallanNumber(adminDb) {
+  try {
+    const { data, error } = await adminDb.rpc('next_dispatch_challan_number');
+    if (!error && typeof data === 'string' && data.trim()) {
+      return data.trim();
+    }
+  } catch (e) {}
+
+  const fy = getIndianFyCode();
+  const prefix = `MSA/${fy}/DC/`;
+  try {
+    const { data: latest } = await adminDb
+      .from('dispatches')
+      .select('challan_number')
+      .like('challan_number', `${prefix}%`)
+      .order('created_at', { ascending: false })
+      .limit(20);
+
+    let maxSeq = 0;
+    for (const row of latest || []) {
+      const numPart = parseInt((row.challan_number || '').split('/').pop() || '0', 10);
+      if (!Number.isNaN(numPart) && numPart > maxSeq) maxSeq = numPart;
+    }
+    return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
+  } catch (e) {
+    // Final fallback before challan_number column is migrated
+    const stamp = String(Date.now()).slice(-4);
+    return `${prefix}${stamp}`;
+  }
+}
+
+/**
+ * Resolves or auto-registers a commercial Party record cleanly (gracefully returns null if parties table is absent)
+ */
+export async function resolveOrUpsertParty(adminDb, {
+  party_id = null,
+  destination = '',
+  dispatch_type = 'party',
+  employeeId = null,
+  party_gstin = '',
+  party_phone = '',
+  party_city = '',
+  party_address = '',
+}) {
+  if (dispatch_type !== 'party') return null;
+  if (party_id) return party_id;
+
+  const cleanName = String(destination || '').trim();
+  if (!cleanName) return null;
+  const norm = cleanName.toLowerCase().replace(/\s+/g, ' ');
+
+  try {
+    const { data: existing, error: findErr } = await adminDb
+      .from('parties')
+      .select('id')
+      .eq('normalized_name', norm)
+      .maybeSingle();
+
+    if (findErr) return null;
+    if (existing?.id) return existing.id;
+
+    const { data: created, error: createErr } = await adminDb
+      .from('parties')
+      .insert({
+        name: cleanName,
+        normalized_name: norm,
+        gstin: party_gstin ? String(party_gstin).trim().toUpperCase() : null,
+        phone: party_phone ? String(party_phone).trim() : null,
+        city: party_city ? String(party_city).trim() : null,
+        address: party_address ? String(party_address).trim() : null,
+        created_by: employeeId,
+      })
+      .select('id')
+      .single();
+
+    if (createErr) return null;
+    return created?.id || null;
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
+ * Normalizes serial entries submitted inside items: [{ model_id, model_code, quantity, loaded_plant, scanned_serials: [...] }]
+ */
+export function buildSerialEntriesFromItems(items = [], modelCodeById = new Map(), fallbackPlant = 'E41 G2') {
+  const entries = [];
+  const seenKeys = new Set();
+
+  for (const item of items) {
+    if (!item || !Array.isArray(item.scanned_serials) || item.scanned_serials.length === 0) continue;
+    const code = (item.model_code || modelCodeById.get(item.model_id) || '').trim();
+    const plant = item.loaded_plant || fallbackPlant;
+
+    for (const rawSn of item.scanned_serials) {
+      const serialNumber = String(rawSn || '').replace(/^[#\-_\s]+/, '').trim().toUpperCase();
+      if (!serialNumber) continue;
+      const uniqueKey = `${code}::${serialNumber}`;
+      if (seenKeys.has(uniqueKey)) continue;
+      seenKeys.add(uniqueKey);
+
+      entries.push({
+        model_id: item.model_id,
+        model_code: code || null,
+        serial_number: serialNumber,
+        unique_key: uniqueKey,
+        loaded_plant: plant,
+      });
+    }
+  }
+
+  return entries;
+}
+
+/**
+ * Checks whether any unique serial box is already active in another non-cancelled truck/dispatch.
+ */
+export async function checkCrossTruckSerialConflicts(adminDb, serialEntries = [], excludeDispatchId = null) {
+  if (!serialEntries || serialEntries.length === 0) return null;
+  const keys = serialEntries.map((s) => s.unique_key);
+
+  const { data: conflicts, error } = await adminDb
+    .from('dispatch_serials')
+    .select(`
+      unique_key,
+      serial_number,
+      dispatch_id,
+      dispatches!inner(id, vehicle_number, destination, dispatch_date, status, remarks)
+    `)
+    .in('unique_key', keys)
+    .eq('is_active', true)
+    .neq('dispatches.status', 'cancelled')
+    .limit(5);
+
+  if (!error && Array.isArray(conflicts)) {
+    for (const c of conflicts) {
+      if (excludeDispatchId && c.dispatch_id === excludeDispatchId) continue;
+      const d = c.dispatches || {};
+      return {
+        serial_number: c.serial_number,
+        unique_key: c.unique_key,
+        dispatch_id: c.dispatch_id,
+        vehicle_number: d.vehicle_number || 'Another Truck',
+        destination: d.destination || '',
+        dispatch_date: d.dispatch_date || '',
+        challan_number: resolveDispatchChallanNumber(d),
+      };
+    }
+    return null;
+  }
+
+  // Fallback check via recent dispatches remarks if dispatch_serials table hasn't been created yet
+  try {
+    const keySet = new Set(keys);
+    const { data: recentDispatches } = await adminDb
+      .from('dispatches')
+      .select('id, vehicle_number, destination, dispatch_date, status, from_location, remarks')
+      .neq('status', 'cancelled')
+      .order('created_at', { ascending: false })
+      .limit(200);
+
+    for (const d of recentDispatches || []) {
+      if (excludeDispatchId && d.id === excludeDispatchId) continue;
+      const existingList = resolveDispatchSerialsList(d);
+      for (const ex of existingList) {
+        if (keySet.has(ex.unique_key)) {
+          return {
+            serial_number: ex.serial_number,
+            unique_key: ex.unique_key,
+            dispatch_id: d.id,
+            vehicle_number: d.vehicle_number || 'Another Truck',
+            destination: d.destination || '',
+            dispatch_date: d.dispatch_date || '',
+            challan_number: resolveDispatchChallanNumber(d),
+          };
+        }
+      }
+    }
+  } catch (e) {}
+
+  return null;
+}
+
+/**
+ * Syncs dispatch_serials rows for a dispatch (replaces active serials cleanly; skips safely if table missing)
+ */
+export async function syncDispatchSerials(adminDb, dispatchId, serialEntries = []) {
+  try {
+    const { error: delErr } = await adminDb
+      .from('dispatch_serials')
+      .delete()
+      .eq('dispatch_id', dispatchId);
+
+    if (delErr && (delErr.code === '42P01' || delErr.message?.includes('does not exist'))) {
+      return { tableMissing: true };
+    }
+
+    if (serialEntries.length === 0) return { success: true };
+
+    const rows = serialEntries.map((entry) => ({
+      dispatch_id: dispatchId,
+      model_id: entry.model_id,
+      model_code: entry.model_code,
+      serial_number: entry.serial_number,
+      unique_key: entry.unique_key,
+      loaded_plant: entry.loaded_plant,
+      is_active: true,
+    }));
+
+    const { error: insErr } = await adminDb.from('dispatch_serials').insert(rows);
+    if (insErr) {
+      if (insErr.code === '42P01' || insErr.message?.includes('does not exist')) {
+        return { tableMissing: true };
+      }
+      return { error: insErr.message };
+    }
+    return { success: true };
+  } catch (e) {
+    return { tableMissing: true };
+  }
+}
+
+export async function releaseDispatchSerials(adminDb, dispatchId) {
+  try {
+    await adminDb
+      .from('dispatch_serials')
+      .update({ is_active: false })
+      .eq('dispatch_id', dispatchId);
+  } catch (e) {}
+}

@@ -273,7 +273,122 @@ export function cleanDispatchRemarks(remarks) {
     .replace(/\[SecondPlant:\s*[^\]]+\]/gi, '')
     .replace(/\[ThirdPlant:\s*[^\]]+\]/gi, '')
     .replace(/\[Loaded_[^:]+:\s*[^\]]+\]/gi, '')
+    .replace(/\[ERP_META:[^\]]+\]/gi, '')
     .trim();
+}
+
+export function parseDispatchErpMeta(remarks) {
+  if (!remarks || typeof remarks !== 'string') return {};
+  const match = remarks.match(/\[ERP_META:([^\]]+)\]/i);
+  if (!match) return {};
+  try {
+    const decoded = decodeURIComponent(match[1]);
+    const parsed = JSON.parse(decoded);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+export function formatDispatchErpMeta(meta = {}) {
+  const clean = {};
+  const keys = [
+    'challan_number',
+    'driver_name',
+    'driver_phone',
+    'transporter_name',
+    'lr_number',
+    'eway_bill_no',
+    'invoice_number',
+    'seal_number',
+    'party_id',
+    'party_gstin',
+    'party_phone',
+    'party_city',
+    'party_address',
+  ];
+  for (const k of keys) {
+    if (meta[k] !== undefined && meta[k] !== null && String(meta[k]).trim() !== '') {
+      clean[k] = String(meta[k]).trim();
+    }
+  }
+  if (Object.keys(clean).length === 0) return '';
+  return `[ERP_META:${encodeURIComponent(JSON.stringify(clean))}]`;
+}
+
+export function resolveDispatchChallanNumber(dispatch) {
+  if (!dispatch) return 'MSA-DC-NEW';
+  if (dispatch.challan_number) return dispatch.challan_number;
+  const meta = parseDispatchErpMeta(dispatch.remarks);
+  if (meta.challan_number) return meta.challan_number;
+  return `MSA-DC-${(dispatch.id || 'NEW').slice(0, 8).toUpperCase()}`;
+}
+
+export function resolveDispatchLogistics(dispatch) {
+  if (!dispatch) return {};
+  const meta = parseDispatchErpMeta(dispatch.remarks);
+  const party = dispatch.parties || {};
+  return {
+    challan_number: resolveDispatchChallanNumber(dispatch),
+    driver_name: dispatch.driver_name || meta.driver_name || '',
+    driver_phone: dispatch.driver_phone || meta.driver_phone || '',
+    transporter_name: dispatch.transporter_name || meta.transporter_name || '',
+    lr_number: dispatch.lr_number || meta.lr_number || '',
+    eway_bill_no: dispatch.eway_bill_no || meta.eway_bill_no || '',
+    invoice_number: dispatch.invoice_number || meta.invoice_number || '',
+    seal_number: dispatch.seal_number || meta.seal_number || '',
+    party_id: dispatch.party_id || meta.party_id || party.id || null,
+    party_gstin: party.gstin || meta.party_gstin || '',
+    party_phone: party.phone || meta.party_phone || '',
+    party_city: party.city || meta.party_city || '',
+    party_address: party.address || meta.party_address || '',
+  };
+}
+
+/**
+ * Extracts verified box serial numbers from relational dispatch_serials or fallback remarks
+ * Returns [{ model_code, serial_number, unique_key, loaded_plant }]
+ */
+export function resolveDispatchSerialsList(dispatch) {
+  if (!dispatch) return [];
+  if (Array.isArray(dispatch.dispatch_serials) && dispatch.dispatch_serials.length > 0) {
+    return dispatch.dispatch_serials
+      .filter((s) => s.is_active !== false)
+      .map((s) => ({
+        model_code: s.model_code || '',
+        serial_number: s.serial_number,
+        unique_key: s.unique_key || `${s.model_code || ''}::${s.serial_number}`,
+        loaded_plant: s.loaded_plant || dispatch.from_location || '',
+      }));
+  }
+
+  const remarks = dispatch.remarks || '';
+  const idx = remarks.indexOf('Verified Box Serials:');
+  if (idx === -1) return [];
+  const block = remarks.slice(idx + 'Verified Box Serials:'.length);
+  const results = [];
+  const lines = block.split('\n');
+  for (const line of lines) {
+    const cleanLine = line.replace(/\[[^\]]+\]/g, '').trim();
+    if (!cleanLine) continue;
+    const colonIdx = cleanLine.indexOf(':');
+    if (colonIdx === -1) continue;
+    const modelCode = cleanLine.slice(0, colonIdx).trim();
+    const serialPart = cleanLine.slice(colonIdx + 1).trim();
+    const serials = serialPart
+      .split(',')
+      .map((s) => s.replace(/^#/, '').trim())
+      .filter(Boolean);
+    for (const sn of serials) {
+      results.push({
+        model_code: modelCode,
+        serial_number: sn,
+        unique_key: `${modelCode}::${sn}`,
+        loaded_plant: dispatch.from_location || '',
+      });
+    }
+  }
+  return results;
 }
 
 export function formatDispatchRemarks(remarks, dispatchType = 'party', coLoadingOpts = null) {

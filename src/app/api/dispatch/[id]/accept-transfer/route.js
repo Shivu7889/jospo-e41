@@ -10,6 +10,7 @@ import {
   formatPlantRemarks,
   isInboundEnabledForPlant,
 } from '@/lib/plants';
+import { invalidateCache } from '@/lib/serverCache';
 
 export const dynamic = 'force-dynamic';
 
@@ -181,6 +182,7 @@ export async function POST(request, { params }) {
     const totalQty = items.reduce((acc, it) => acc + (Number(it.quantity) || 0), 0);
 
     clearStockCache();
+    invalidateCache('dispatch_', 'planning_');
 
     return NextResponse.json(
       {

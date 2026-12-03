@@ -8,6 +8,9 @@ import {
   resolveSecondPlant,
   resolveItemLoadedPlant,
   formatCoLoadingRoute,
+  resolveDispatchChallanNumber,
+  resolveDispatchLogistics,
+  resolveDispatchSerialsList,
 } from '@/lib/dispatch';
 import { getPlantMeta } from '@/lib/plants';
 
@@ -35,7 +38,31 @@ export default function DeliveryChallanModal({ dispatch, onClose }) {
   });
 
   const plantName = dispatch.from_location || 'E41 G2';
-  const challanNo = `MSA-DC-${(dispatch.id || '').slice(0, 8).toUpperCase()}`;
+  const challanNo = resolveDispatchChallanNumber(dispatch);
+  const logistics = resolveDispatchLogistics(dispatch);
+  const verifiedSerials = resolveDispatchSerialsList(dispatch);
+
+  const serialsByModel = verifiedSerials.reduce((acc, s) => {
+    const key = s.model_code || 'UNIT';
+    if (!acc[key]) acc[key] = [];
+    acc[key].push(`#${s.serial_number}`);
+    return acc;
+  }, {});
+
+  // Strip raw Verified Box Serials block from free-text remarks when rendering structured serial box separately
+  const cleanUserNotes = cleanDispatchRemarks(dispatch.remarks || '')
+    .split('Verified Box Serials:')[0]
+    .trim();
+
+  const hasTransportMeta = Boolean(
+    logistics.driver_name ||
+      logistics.driver_phone ||
+      logistics.transporter_name ||
+      logistics.lr_number ||
+      logistics.eway_bill_no ||
+      logistics.invoice_number ||
+      logistics.seal_number
+  );
 
   const handlePrint = () => {
     window.print();
@@ -147,6 +174,14 @@ export default function DeliveryChallanModal({ dispatch, onClose }) {
                 {typeMeta.type === 'local' ? 'Destination Plant / Receiving Unit:' : 'Destination / Consignee:'}
               </p>
               <p className="font-bold text-gray-900">{dispatch.destination || 'N/A'}</p>
+              {(logistics.party_gstin || logistics.party_phone || logistics.party_address) && (
+                <p className="text-[10px] text-gray-700 mt-0.5 leading-snug">
+                  {logistics.party_gstin ? `GSTIN: ${logistics.party_gstin}` : ''}
+                  {logistics.party_gstin && logistics.party_phone ? ' · ' : ''}
+                  {logistics.party_phone ? `Ph: ${logistics.party_phone}` : ''}
+                  {logistics.party_address ? ` · ${logistics.party_address}` : ''}
+                </p>
+              )}
               {isCoLoad && (
                 <>
                   <p className="text-[11px] text-gray-600 mt-1.5">Loading Stop Points:</p>
@@ -159,6 +194,51 @@ export default function DeliveryChallanModal({ dispatch, onClose }) {
               <p className="font-semibold text-gray-900">{dispatch.employees?.name || 'Authorized Staff'}</p>
             </div>
           </div>
+
+          {/* Transport, LR/Bilty & Compliance Details */}
+          {hasTransportMeta && (
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-1.5 pb-3 mb-3 border-b border-gray-300 text-[11px]">
+              {(logistics.driver_name || logistics.driver_phone) && (
+                <div>
+                  <span className="text-gray-600">Driver: </span>
+                  <span className="font-bold text-gray-900">
+                    {logistics.driver_name || '—'}
+                    {logistics.driver_phone ? ` (${logistics.driver_phone})` : ''}
+                  </span>
+                </div>
+              )}
+              {logistics.transporter_name && (
+                <div>
+                  <span className="text-gray-600">Transporter: </span>
+                  <span className="font-bold text-gray-900">{logistics.transporter_name}</span>
+                </div>
+              )}
+              {logistics.lr_number && (
+                <div>
+                  <span className="text-gray-600">LR / Bilty No: </span>
+                  <span className="font-mono font-bold text-gray-900">{logistics.lr_number}</span>
+                </div>
+              )}
+              {logistics.eway_bill_no && (
+                <div>
+                  <span className="text-gray-600">E-Way Bill: </span>
+                  <span className="font-mono font-bold text-gray-900">{logistics.eway_bill_no}</span>
+                </div>
+              )}
+              {logistics.invoice_number && (
+                <div>
+                  <span className="text-gray-600">Invoice / Ref: </span>
+                  <span className="font-mono font-bold text-gray-900">{logistics.invoice_number}</span>
+                </div>
+              )}
+              {logistics.seal_number && (
+                <div>
+                  <span className="text-gray-600">Seal No: </span>
+                  <span className="font-mono font-bold text-gray-900">{logistics.seal_number}</span>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Table of Dispatched Coolers */}
           <div className="mb-4">
@@ -232,10 +312,26 @@ export default function DeliveryChallanModal({ dispatch, onClose }) {
             </div>
           )}
 
+          {/* Verified Box Serial Numbers Summary */}
+          {Object.keys(serialsByModel).length > 0 && (
+            <div className="mb-3 p-2 bg-gray-50 border border-gray-300 rounded text-[10px] print:bg-white print:border-gray-400">
+              <div className="font-bold uppercase text-gray-800 mb-1">
+                Verified Box Serial Numbers ({verifiedSerials.length} boxes):
+              </div>
+              <div className="space-y-0.5 font-mono text-gray-700 leading-relaxed">
+                {Object.entries(serialsByModel).map(([code, sns]) => (
+                  <div key={code}>
+                    <strong className="text-gray-900">{code}:</strong> {sns.join(', ')}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Remarks */}
-          {cleanDispatchRemarks(dispatch.remarks) && (
+          {cleanUserNotes && (
             <div className="mb-4 p-2 bg-gray-50 border border-gray-200 rounded text-[11px] print:bg-white print:border-gray-300">
-              <span className="font-bold">Dispatch Notes / Remarks:</span> {cleanDispatchRemarks(dispatch.remarks)}
+              <span className="font-bold">Dispatch Notes / Remarks:</span> {cleanUserNotes}
             </div>
           )}
 
