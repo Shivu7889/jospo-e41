@@ -353,7 +353,7 @@ export async function POST(request) {
       ...(plan_id ? { plan_id } : {}),
     };
 
-    let { data: dispatchRecord, error: dispatchError } = await supabase
+    let { data: dispatchRecord, error: dispatchError } = await adminDb
       .from('dispatches')
       .insert(insertPayload)
       .select()
@@ -393,7 +393,7 @@ export async function POST(request) {
       if (dispatchError.message?.includes('dispatch_type')) {
         delete insertPayload.dispatch_type;
       }
-      const retryResult = await supabase
+      const retryResult = await adminDb
         .from('dispatches')
         .insert(insertPayload)
         .select()
@@ -415,24 +415,24 @@ export async function POST(request) {
       loaded_by: employeeId,
     }));
 
-    let { error: itemsError } = await supabase
+    let { error: itemsError } = await adminDb
       .from('dispatch_items')
       .insert(lineItems);
 
-    if (itemsError && itemsError.message?.includes('loaded_plant')) {
+    if (itemsError && (itemsError.message?.includes('loaded_plant') || itemsError.code === 'PGRST204')) {
       // Fallback if loaded_plant column not added yet
       const fallbackItems = items.map((it) => ({
         dispatch_id: dispatchRecord.id,
         model_id: it.model_id,
         quantity: Number(it.quantity),
       }));
-      const fbResult = await supabase.from('dispatch_items').insert(fallbackItems);
+      const fbResult = await adminDb.from('dispatch_items').insert(fallbackItems);
       itemsError = fbResult.error;
     }
 
     if (itemsError) {
       // Rollback dispatch header
-      await supabase.from('dispatches').delete().eq('id', dispatchRecord.id);
+      await adminDb.from('dispatches').delete().eq('id', dispatchRecord.id);
       return NextResponse.json({ error: itemsError.message }, { status: 400 });
     }
 
@@ -454,7 +454,7 @@ export async function POST(request) {
     if (auto_confirm) {
       let rpcConfirmed = false;
       try {
-        const { data: rpcData, error: rpcError } = await supabase.rpc('confirm_dispatch', {
+        const { data: rpcData, error: rpcError } = await adminDb.rpc('confirm_dispatch', {
           p_dispatch_id: dispatchRecord.id,
           p_employee_id: employeeId,
         });

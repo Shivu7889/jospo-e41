@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
+import { createAdminSupabase } from '@/lib/supabase-server';
 import { clearStockCache } from '@/app/api/stock/route';
 import { resolveDispatchType, cleanDispatchRemarks } from '@/lib/dispatch';
 import {
@@ -23,13 +24,14 @@ export async function POST(request, { params }) {
     const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'dispatch'] });
     if (auth.error) return auth.error;
     const { supabase, employee } = auth;
+    const adminDb = createAdminSupabase() || supabase;
     const { id } = params;
 
     const body = await request.json().catch(() => ({}));
     const { notes = '' } = body;
 
     // 1. Fetch the dispatch with its line items
-    const { data: dispatch, error: fetchErr } = await supabase
+    const { data: dispatch, error: fetchErr } = await adminDb
       .from('dispatches')
       .select(`
         *,
@@ -123,7 +125,7 @@ export async function POST(request, { params }) {
       updated_at: nowIso,
     };
 
-    let { error: updateErr } = await supabase
+    let { error: updateErr } = await adminDb
       .from('dispatches')
       .update(updatePayload)
       .eq('id', id);
@@ -131,7 +133,7 @@ export async function POST(request, { params }) {
     if (updateErr) {
       console.warn('Direct transfer_status update failed, retrying with fallback fields:', updateErr.message);
       // Fallback: If migration not run yet, update remarks with metadata tags
-      const { error: fallbackErr } = await supabase
+      const { error: fallbackErr } = await adminDb
         .from('dispatches')
         .update({
           remarks: updatedRemarks,
@@ -157,7 +159,7 @@ export async function POST(request, { params }) {
       }`,
     }));
 
-    let { error: stockErr } = await supabase.from('stock_transactions').insert(stockEntries);
+    let { error: stockErr } = await adminDb.from('stock_transactions').insert(stockEntries);
 
     if (stockErr) {
       console.warn('Insert with transfer_in / plant column failed, retrying with fallback:', stockErr.message);
@@ -173,7 +175,7 @@ export async function POST(request, { params }) {
         }`,
       }));
 
-      const { error: fbStockErr } = await supabase.from('stock_transactions').insert(fallbackEntries);
+      const { error: fbStockErr } = await adminDb.from('stock_transactions').insert(fallbackEntries);
       if (fbStockErr) {
         throw fbStockErr;
       }

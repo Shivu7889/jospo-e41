@@ -8,6 +8,7 @@ import {
   resolveDispatchType,
 } from '@/lib/dispatch';
 import { normalizePlant, isOwnerUser } from '@/lib/plants';
+import { createAdminSupabase } from '@/lib/supabase-server';
 import { clearStockCache } from '@/app/api/stock/route';
 import { invalidateCache } from '@/lib/serverCache';
 
@@ -23,6 +24,7 @@ export async function POST(request, { params }) {
     const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'dispatch'] });
     if (auth.error) return auth.error;
     const { supabase, employee } = auth;
+    const adminDb = createAdminSupabase() || supabase;
     const { id } = params;
 
     const body = await request.json().catch(() => ({}));
@@ -49,7 +51,7 @@ export async function POST(request, { params }) {
     }
 
     // 1. Fetch dispatch with existing items
-    const { data: dispatch, error: fetchErr } = await supabase
+    const { data: dispatch, error: fetchErr } = await adminDb
       .from('dispatches')
       .select(`
         *,
@@ -143,9 +145,9 @@ export async function POST(request, { params }) {
     if (previousPlantItems.length > 0) {
       const prevIds = previousPlantItems.map((p) => p.id).filter(Boolean);
       if (prevIds.length > 0) {
-        await supabase.from('dispatch_items').delete().in('id', prevIds);
+        await adminDb.from('dispatch_items').delete().in('id', prevIds);
       } else {
-        await supabase.from('dispatch_items').delete().eq('dispatch_id', id).eq('loaded_plant', loadingPlant);
+        await adminDb.from('dispatch_items').delete().eq('dispatch_id', id).eq('loaded_plant', loadingPlant);
       }
     }
 
@@ -160,13 +162,13 @@ export async function POST(request, { params }) {
           loaded_by: employee.id,
         };
 
-        const { error: itemInsertErr } = await supabase
+        const { error: itemInsertErr } = await adminDb
           .from('dispatch_items')
           .insert(itemPayload);
 
         if (itemInsertErr) {
           console.warn('Direct insert into dispatch_items failed, retrying fallback:', itemInsertErr.message);
-          await supabase.from('dispatch_items').insert({
+          await adminDb.from('dispatch_items').insert({
             dispatch_id: id,
             model_id: item.model_id,
             quantity: Math.abs(Number(item.quantity)),
@@ -177,7 +179,7 @@ export async function POST(request, { params }) {
 
     // 5. Synchronize stock transactions for loadingPlant (Live Plant Inventory Reconciliation)
     // Deleting previous deductions automatically restores stock for any removed or reduced items to loadingPlant
-    await supabase
+    await adminDb
       .from('stock_transactions')
       .delete()
       .eq('reference_id', id)
@@ -198,13 +200,13 @@ export async function POST(request, { params }) {
         }`,
       }));
 
-      const { error: stockErr } = await supabase
+      const { error: stockErr } = await adminDb
         .from('stock_transactions')
         .insert(stockDeductions);
 
       if (stockErr) {
         console.warn('Stock transaction insert failed, retrying fallback:', stockErr.message);
-        await supabase.from('stock_transactions').insert(
+        await adminDb.from('stock_transactions').insert(
           stockDeductions.map((entry) => ({
             ...entry,
             notes: `[Party Dispatch - Co-Load] [Plant: ${loadingPlant}] Loaded (Vehicle: ${dispatch.vehicle_number})`,
@@ -226,16 +228,16 @@ export async function POST(request, { params }) {
         );
         if (priorItem) {
           if (priorItem.quantity <= qtyToUnload) {
-            await supabase.from('dispatch_items').delete().eq('id', priorItem.id);
+            await adminDb.from('dispatch_items').delete().eq('id', priorItem.id);
           } else {
-            await supabase
+            await adminDb
               .from('dispatch_items')
               .update({ quantity: priorItem.quantity - qtyToUnload })
               .eq('id', priorItem.id);
           }
 
           // Credit stock to loadingPlant warehouse
-          await supabase.from('stock_transactions').insert({
+          await adminDb.from('stock_transactions').insert({
             model_id: u.model_id,
             transaction_type: 'transfer_in',
             quantity: qtyToUnload,
@@ -296,7 +298,7 @@ export async function POST(request, { params }) {
       if (effectiveNotes) updatePayload.third_plant_notes = effectiveNotes;
     }
 
-    let { error: updateErr } = await supabase
+    let { error: updateErr } = await adminDb
       .from('dispatches')
       .update(updatePayload)
       .eq('id', id);
@@ -315,7 +317,7 @@ export async function POST(request, { params }) {
         fallbackPayload.second_plant_confirmed_at = nowIso;
         fallbackPayload.second_plant_notes = effectiveNotes;
       }
-      await supabase
+      await adminDb
         .from('dispatches')
         .update(fallbackPayload)
         .eq('id', id);
