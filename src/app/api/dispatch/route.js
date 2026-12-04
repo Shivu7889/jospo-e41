@@ -381,6 +381,7 @@ export async function POST(request) {
       delete insertPayload.is_coloading;
       delete insertPayload.next_loading_plant;
       delete insertPayload.coloading_status;
+      delete insertPayload.dispatch_type;
       delete insertPayload.challan_number;
       delete insertPayload.party_id;
       delete insertPayload.driver_name;
@@ -390,9 +391,6 @@ export async function POST(request) {
       delete insertPayload.eway_bill_no;
       delete insertPayload.invoice_number;
       delete insertPayload.seal_number;
-      if (dispatchError.message?.includes('dispatch_type')) {
-        delete insertPayload.dispatch_type;
-      }
       const retryResult = await adminDb
         .from('dispatches')
         .insert(insertPayload)

@@ -85,8 +85,14 @@ $$ LANGUAGE plpgsql SECURITY DEFINER;
 GRANT EXECUTE ON FUNCTION public.next_dispatch_challan_number() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.next_dispatch_challan_number() TO service_role;
 
--- 3. Add Compliance & Logistics Columns to dispatches
+-- 3. Add Compliance, Multi-Plant & Logistics Columns to dispatches
 ALTER TABLE public.dispatches
+  ADD COLUMN IF NOT EXISTS dispatch_type TEXT DEFAULT 'party',
+  ADD COLUMN IF NOT EXISTS destination_plant TEXT,
+  ADD COLUMN IF NOT EXISTS transfer_status TEXT DEFAULT 'completed',
+  ADD COLUMN IF NOT EXISTS is_coloading BOOLEAN DEFAULT false,
+  ADD COLUMN IF NOT EXISTS next_loading_plant TEXT,
+  ADD COLUMN IF NOT EXISTS coloading_status TEXT DEFAULT 'not_applicable',
   ADD COLUMN IF NOT EXISTS challan_number TEXT,
   ADD COLUMN IF NOT EXISTS party_id UUID REFERENCES public.parties(id) ON DELETE SET NULL,
   ADD COLUMN IF NOT EXISTS driver_name TEXT,
