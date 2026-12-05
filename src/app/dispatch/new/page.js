@@ -69,52 +69,78 @@ function cleanAlphanumeric(str) {
   return (str || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
-function getSignatures(str) {
-  if (!str) return [];
-  const base = cleanAlphanumeric(str);
-  
-  const withoutBrand = base.replace(/^(?:jospo|jopso|jsp|turbocare|turbo|tbc|globeam|glbm|neelkamal|nk)/, '');
-  const withoutIcecool = withoutBrand.replace(/icecool/, '');
-  const baseWithoutIcecool = base.replace(/icecool/, '');
-  
-  const variations = new Set([
-    base,
-    withoutBrand,
-    withoutIcecool,
-    baseWithoutIcecool,
-  ]);
-
-  // Extract size (35, 55, 65, 80, 100)
-  const sizeMatch = base.match(/(\d{2,3})/);
-  if (sizeMatch && sizeMatch[1]) {
-    const sz = sizeMatch[1];
-    if (base.includes('turbo') || base.includes('tbc')) {
-      variations.add('turbocare' + sz);
-      variations.add('tbc' + sz);
-      variations.add('turbo' + sz);
-    }
-    if (base.includes('globeam') || base.includes('glbm')) {
-      variations.add('globeam' + sz);
-      variations.add('glbm' + sz);
-    }
-    if (base.includes('neelkamal') || base.includes('nk')) {
-      variations.add('neelkamal' + sz);
-      variations.add('nk' + sz);
-    }
+// Detect explicit cooler brand so Jospo, Turbocare, Globeam, and Neelkamal never collide
+function detectBrand(str) {
+  if (!str) return null;
+  const lower = String(str).toLowerCase();
+  const base = cleanAlphanumeric(lower);
+  if (lower.includes('turbocare') || /\bturbo\b/.test(lower) || /\btbc\b/.test(lower) || base.startsWith('tbc') || base.startsWith('turbo')) {
+    return 'turbocare';
   }
+  if (lower.includes('globeam') || /\bglbm\b/.test(lower) || base.startsWith('glbm')) {
+    return 'globeam';
+  }
+  if (lower.includes('neelkamal') || /\bnk\b/.test(lower) || base.startsWith('nk')) {
+    return 'neelkamal';
+  }
+  if (lower.includes('jospo') || lower.includes('jopso') || /\bjsp\b/.test(lower) || base.startsWith('jsp') || base.startsWith('jospo') || base.startsWith('jopso')) {
+    return 'jospo';
+  }
+  return null;
+}
+
+function getModelBrand(model) {
+  return detectBrand(`${model?.code || ''} ${model?.name || ''} ${model?.qr_data || ''}`) || 'jospo';
+}
+
+function stripBrandPrefix(base) {
+  return base.replace(/^(?:jospo|jopso|jsp|turbocare|turbo|tbc|globeam|glbm|neelkamal|nk)+/, '');
+}
+
+function expandSpecVariations(str) {
+  const base = cleanAlphanumeric(str);
+  if (!base) return [];
+  const variations = new Set([base]);
 
   for (const item of Array.from(variations)) {
     if (!item) continue;
     variations.add(item.replace(/(\d+)l([a-z]+)/, '$1$2'));
     variations.add(item.replace(/(\d+)(cg|ncg)/, '$1l$2'));
+    variations.add(item.replace(/jopso/g, 'jospo'));
+    variations.add(item.replace(/jospo/g, 'jopso'));
     if (item.startsWith('tbc')) {
       variations.add(item.replace(/^tbc/, 'turbocare'));
     } else if (item.startsWith('turbocare')) {
       variations.add(item.replace(/^turbocare/, 'tbc'));
     }
   }
-
   return Array.from(variations).filter(Boolean);
+}
+
+// Returns { strict: string[], brandless: string[] } without short brand+size shortcuts that swallow serial numbers
+function getSignatures(str) {
+  if (!str) return [];
+  const full = expandSpecVariations(str);
+  const base = cleanAlphanumeric(str);
+  const noBrand = stripBrandPrefix(base);
+  const brandless = noBrand && noBrand !== base ? expandSpecVariations(noBrand) : [];
+  const withoutIcecool = brandless.map((v) => v.replace(/icecool/, '')).filter(Boolean);
+  return Array.from(new Set([...full, ...brandless, ...withoutIcecool]));
+}
+
+function getStrictSignatures(str) {
+  if (!str) return [];
+  const full = expandSpecVariations(str);
+  const base = cleanAlphanumeric(str);
+  const noBrand = stripBrandPrefix(base);
+  // Keep Jospo prefix optional on Jospo codes (e.g. ICECOOL-55-CG-WG vs JOSPO-ICECOOL55CGWG)
+  const brand = detectBrand(str);
+  if (!brand || brand === 'jospo') {
+    const jospoWithPrefix = noBrand ? expandSpecVariations(`jospo${noBrand}`) : [];
+    const noBrandVars = noBrand ? expandSpecVariations(noBrand) : [];
+    return Array.from(new Set([...full, ...jospoWithPrefix, ...noBrandVars]));
+  }
+  return full;
 }
 
 function NewDispatchContent() {
@@ -869,16 +895,49 @@ function NewDispatchContent() {
       ? [...catalog]
       : [...JOSPO_20_ACTIVE_MODELS];
 
-    const findMatchingModel = (modelCandidate) => {
-      const candSigs = getSignatures(modelCandidate);
-      return effectiveCatalog.find((m) => {
-        const mSigs = [
+    const findMatchingModel = (modelCandidate, fallbackBrand = null) => {
+      const candBrand = detectBrand(modelCandidate) || fallbackBrand;
+      const candStrict = getStrictSignatures(modelCandidate);
+      const candAll = getSignatures(modelCandidate);
+
+      let bestModel = null;
+      let bestScore = -1;
+
+      for (const m of effectiveCatalog) {
+        const mBrand = getModelBrand(m);
+        // Strict brand isolation: never cross-match Jospo <-> Turbocare <-> Globeam <-> Neelkamal
+        if (candBrand && mBrand !== candBrand) continue;
+
+        const mStrict = [
+          ...getStrictSignatures(m.code),
+          ...getStrictSignatures(m.name),
+          ...getStrictSignatures(m.qr_data),
+        ];
+        const mAll = [
           ...getSignatures(m.code),
           ...getSignatures(m.name),
           ...getSignatures(m.qr_data),
         ];
-        return candSigs.some((sig) => mSigs.includes(sig));
-      });
+
+        let score = 0;
+        if (candStrict.some((sig) => mStrict.includes(sig))) {
+          score = 100;
+        } else if (candAll.some((sig) => mAll.includes(sig))) {
+          score = 50;
+        } else {
+          continue;
+        }
+
+        if (candBrand && mBrand === candBrand) score += 20;
+        if (!candBrand && mBrand === 'jospo') score += 10;
+
+        if (score > bestScore) {
+          bestScore = score;
+          bestModel = m;
+        }
+      }
+
+      return bestModel;
     };
 
     // 1. Pipe delimited format: JSP|Jospo Icecool 55 CG WG|000001 or JSP|ICECOOL-55-CG-WG|000001
@@ -887,7 +946,7 @@ function NewDispatchContent() {
       if (parts.length >= 2) {
         const serialPart = parts[parts.length - 1];
         const modelPart = parts[parts.length - 2];
-        const matched = findMatchingModel(modelPart);
+        const matched = findMatchingModel(modelPart, detectBrand(parts[0]));
 
         if (matched) {
           const cleanSerial = serialPart.replace(/^[#\-_\s]+/, '').toUpperCase();
@@ -921,16 +980,21 @@ function NewDispatchContent() {
       }
     }
 
-    // 3. Exact match check (Non-unique model-only scan without serial)
-    const inputSigs = getSignatures(clean);
+    const inputBrand = detectBrand(clean);
+
+    // 3. Exact match check (ONLY true full model QRs without trailing serial number)
+    const inputStrictSigs = getStrictSignatures(clean);
     for (const m of effectiveCatalog) {
-      const mSigs = [
-        ...getSignatures(m.code),
-        ...getSignatures(m.qr_data),
-        ...getSignatures(m.name),
+      const mBrand = getModelBrand(m);
+      if (inputBrand && mBrand !== inputBrand) continue;
+
+      const mStrictSigs = [
+        ...getStrictSignatures(m.code),
+        ...getStrictSignatures(m.qr_data),
+        ...getStrictSignatures(m.name),
       ];
 
-      if (inputSigs.some((sig) => mSigs.includes(sig))) {
+      if (inputStrictSigs.some((sig) => mStrictSigs.includes(sig))) {
         return {
           modelCode: m.code,
           matchedModel: m,
@@ -942,46 +1006,76 @@ function NewDispatchContent() {
       }
     }
 
-    // 4. Prefix matching for serialized codes:
-    // e.g. JOSPO-ICECOOL-55-CG-WG-000001, TURBOCARE-ICECOOL-55-NCG-WG-000001, TBC-ICECOOL55NCGWG-000001
-    const sortedCatalog = [...effectiveCatalog].sort((a, b) => b.code.length - a.code.length);
+    // 4. Prefix matching for serialized codes (with strict brand isolation):
+    // e.g. GLOBEAMREGAL35NCGWG000001, GLOBEAM-REGAL-35-NCG-WG-000001, JOSPO-ICECOOL55NCGWG-000001, TBC-ICECOOL55NCGWG-000001
     const normInput = cleanAlphanumeric(clean);
-    const normInputNoBrand = normInput.replace(/^(?:jospo|jopso|jsp|turbocare|turbo|tbc|globeam|glbm|neelkamal|nk)/, '');
+    const normInputNoBrand = stripBrandPrefix(normInput);
 
-    for (const m of sortedCatalog) {
-      const mSigs = [
-        ...getSignatures(m.code),
-        ...getSignatures(m.qr_data),
-        ...getSignatures(m.name),
-      ].sort((a, b) => b.length - a.length);
+    const prefixCandidates = [];
+    for (const m of effectiveCatalog) {
+      const mBrand = getModelBrand(m);
+      if (inputBrand && mBrand !== inputBrand) continue;
 
-      for (const pref of mSigs) {
-        const targetStr = normInput.startsWith(pref)
-          ? normInput
-          : normInputNoBrand.startsWith(pref)
-          ? normInputNoBrand
-          : null;
+      const strictSet = new Set([
+        ...getStrictSignatures(m.code),
+        ...getStrictSignatures(m.qr_data),
+        ...getStrictSignatures(m.name),
+      ]);
+      const allSigs = Array.from(
+        new Set([
+          ...strictSet,
+          ...getSignatures(m.code),
+          ...getSignatures(m.qr_data),
+          ...getSignatures(m.name),
+        ])
+      );
 
-        if (targetStr && targetStr.length > pref.length) {
-          const rawRemainder = targetStr.slice(pref.length);
-          const remainingNorm = rawRemainder.replace(/^(?:sn|box|no|ser|serial)/, '');
-          if (remainingNorm.length >= 1 && /\d/.test(remainingNorm)) {
-            let serialToDisplay = remainingNorm;
-            const matchTrailingDigits = clean.match(/[-_#\s/:]*([A-Za-z0-9]+)$/);
-            if (matchTrailingDigits && matchTrailingDigits[1]) {
-              serialToDisplay = matchTrailingDigits[1].replace(/^(?:sn|box|no|ser|serial)/i, '');
-            }
+      for (const pref of allSigs) {
+        if (!pref || pref.length < 4) continue;
+        const isStrict = strictSet.has(pref);
+        const brandPriority = inputBrand ? (mBrand === inputBrand ? 1 : 0) : mBrand === 'jospo' ? 1 : 0;
+        prefixCandidates.push({
+          model: m,
+          pref,
+          isStrict,
+          brandPriority,
+        });
+      }
+    }
 
-            const cleanSerial = serialToDisplay.replace(/^[#\-_\s:]+/, '').toUpperCase();
-            return {
-              modelCode: m.code,
-              matchedModel: m,
-              uniqueId: `${m.code}::${cleanSerial}`,
-              serialNumber: cleanSerial,
-              isUnique: true,
-              rawQr: clean,
-            };
+    prefixCandidates.sort((a, b) => {
+      if (b.brandPriority !== a.brandPriority) return b.brandPriority - a.brandPriority;
+      if (b.isStrict !== a.isStrict) return (b.isStrict ? 1 : 0) - (a.isStrict ? 1 : 0);
+      return b.pref.length - a.pref.length;
+    });
+
+    for (const cand of prefixCandidates) {
+      const { model: m, pref, isStrict } = cand;
+      const targetStr = normInput.startsWith(pref)
+        ? normInput
+        : !isStrict && normInputNoBrand.startsWith(pref)
+        ? normInputNoBrand
+        : null;
+
+      if (targetStr && targetStr.length > pref.length) {
+        const rawRemainder = targetStr.slice(pref.length);
+        const remainingNorm = rawRemainder.replace(/^(?:sn|box|no|ser|serial)/, '');
+        if (remainingNorm.length >= 1 && /\d/.test(remainingNorm)) {
+          let serialToDisplay = remainingNorm;
+          const matchTrailingDigits = clean.match(/[-_#\s/:]([A-Za-z0-9]+)$/);
+          if (matchTrailingDigits && matchTrailingDigits[1] && /\d/.test(matchTrailingDigits[1])) {
+            serialToDisplay = matchTrailingDigits[1].replace(/^(?:sn|box|no|ser|serial)/i, '');
           }
+
+          const cleanSerial = serialToDisplay.replace(/^[#\-_\s:]+/, '').toUpperCase();
+          return {
+            modelCode: m.code,
+            matchedModel: m,
+            uniqueId: `${m.code}::${cleanSerial}`,
+            serialNumber: cleanSerial,
+            isUnique: true,
+            rawQr: clean,
+          };
         }
       }
     }
