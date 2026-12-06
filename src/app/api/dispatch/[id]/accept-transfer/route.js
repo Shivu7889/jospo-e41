@@ -110,11 +110,16 @@ export async function POST(request, { params }) {
     const originPlant = normalizePlant(dispatch.from_location);
 
     // 4. Update dispatch transfer status to 'received'
-    const updatedRemarks = formatPlantRemarks(dispatch.remarks, {
+    const existingErpMeta = (dispatch.remarks || '').match(/\[ERP_META:[^\]]+\]/i)?.[0] || '';
+    const updatedRemarksBase = formatPlantRemarks(dispatch.remarks, {
       plant: originPlant,
       destinationPlant: resolvedDestPlant,
       transferStatus: 'received',
     });
+    const updatedRemarks =
+      existingErpMeta && !updatedRemarksBase.includes('[ERP_META:')
+        ? `${updatedRemarksBase} ${existingErpMeta}`.trim()
+        : updatedRemarksBase;
 
     let updatePayload = {
       transfer_status: 'received',

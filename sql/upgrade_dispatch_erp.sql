@@ -103,7 +103,9 @@ ALTER TABLE public.dispatches
   ADD COLUMN IF NOT EXISTS invoice_number TEXT,
   ADD COLUMN IF NOT EXISTS seal_number TEXT;
 
-CREATE INDEX IF NOT EXISTS idx_dispatches_challan_number ON public.dispatches(challan_number);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_dispatches_challan_number
+  ON public.dispatches(challan_number)
+  WHERE challan_number IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_dispatches_party_id ON public.dispatches(party_id);
 CREATE INDEX IF NOT EXISTS idx_dispatches_lr_number ON public.dispatches(lr_number);
 

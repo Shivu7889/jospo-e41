@@ -26,23 +26,42 @@ export async function generateNextChallanNumber(adminDb) {
   const fy = getIndianFyCode();
   const prefix = `MSA/${fy}/DC/`;
   try {
-    const { data: latest } = await adminDb
+    const { data: latest, error: colErr } = await adminDb
       .from('dispatches')
       .select('challan_number')
       .like('challan_number', `${prefix}%`)
       .order('created_at', { ascending: false })
-      .limit(20);
+      .limit(50);
 
-    let maxSeq = 0;
-    for (const row of latest || []) {
-      const numPart = parseInt((row.challan_number || '').split('/').pop() || '0', 10);
-      if (!Number.isNaN(numPart) && numPart > maxSeq) maxSeq = numPart;
+    if (!colErr) {
+      let maxSeq = 0;
+      for (const row of latest || []) {
+        const numPart = parseInt((row.challan_number || '').split('/').pop() || '0', 10);
+        if (!Number.isNaN(numPart) && numPart > maxSeq) maxSeq = numPart;
+      }
+      return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
     }
-    return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
+
+    // Fallback when challan_number column is not migrated yet: scan recent remarks metadata
+    const { data: recentRemarksRows } = await adminDb
+      .from('dispatches')
+      .select('remarks')
+      .ilike('remarks', `%${encodeURIComponent(prefix)}%`)
+      .order('created_at', { ascending: false })
+      .limit(50);
+
+    let maxRemarkSeq = 0;
+    for (const row of recentRemarksRows || []) {
+      const ch = resolveDispatchChallanNumber(row);
+      if (ch && ch.startsWith(prefix)) {
+        const numPart = parseInt(ch.split('/').pop() || '0', 10);
+        if (!Number.isNaN(numPart) && numPart > maxRemarkSeq) maxRemarkSeq = numPart;
+      }
+    }
+    return `${prefix}${String(maxRemarkSeq + 1).padStart(4, '0')}`;
   } catch (e) {
-    // Final fallback before challan_number column is migrated
-    const stamp = String(Date.now()).slice(-4);
-    return `${prefix}${stamp}`;
+    const uniqueSuffix = `${String(Date.now()).slice(-5)}${String(Math.floor(Math.random() * 90 + 10))}`;
+    return `${prefix}${uniqueSuffix}`;
   }
 }
 

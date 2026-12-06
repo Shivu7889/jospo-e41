@@ -260,7 +260,8 @@ export async function POST(request, { params }) {
     const secondPlantValue = hasSecondPlant ? dispatch.second_plant : loadingPlant;
     const thirdPlantValue = isThirdPlant ? loadingPlant : (dispatch.third_plant || null);
 
-    const updatedRemarks = formatDispatchRemarks(dispatch.remarks, resolveDispatchType(dispatch), {
+    const existingErpMeta = (dispatch.remarks || '').match(/\[ERP_META:[^\]]+\]/i)?.[0] || '';
+    const updatedRemarksBase = formatDispatchRemarks(dispatch.remarks, resolveDispatchType(dispatch), {
       isCoLoading: true,
       nextLoadingPlant: nextStopPlant,
       status: newStatus,
@@ -269,6 +270,7 @@ export async function POST(request, { params }) {
       loadedPlantTag: safeItems.length > 0 ? loadingPlant : null,
       loadedItemIds: safeItems.map((it) => it.model_id),
     });
+    const updatedRemarks = existingErpMeta ? `${updatedRemarksBase} ${existingErpMeta}`.trim() : updatedRemarksBase;
 
     const effectiveNotes = notes
       ? notes.trim()
