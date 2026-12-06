@@ -13,6 +13,7 @@ import {
   ALL_PLANTS_ID,
   DEFAULT_PLANT_ID,
   getPlantMeta,
+  normalizePlant,
 } from '@/lib/plants';
 
 export default function AdminPage() {
@@ -35,9 +36,18 @@ export default function AdminPage() {
   const [submittingAdjustment, setSubmittingAdjustment] = useState(false);
   const [actionInProgress, setActionInProgress] = useState(null); // id of employee being updated
 
+  const isSpecificPlant = Boolean(activePlant && activePlant !== ALL_PLANTS_ID);
+
   // Plant state for user creation and stock adjustment
-  const [newUserPlant, setNewUserPlant] = useState(DEFAULT_PLANT_ID);
-  const [adjustmentPlant, setAdjustmentPlant] = useState(DEFAULT_PLANT_ID);
+  const [newUserPlant, setNewUserPlant] = useState(isSpecificPlant ? activePlant : DEFAULT_PLANT_ID);
+  const [adjustmentPlant, setAdjustmentPlant] = useState(isSpecificPlant ? activePlant : DEFAULT_PLANT_ID);
+
+  useEffect(() => {
+    if (activePlant && activePlant !== ALL_PLANTS_ID) {
+      setNewUserPlant(activePlant);
+      setAdjustmentPlant(activePlant);
+    }
+  }, [activePlant]);
 
   // Read URL query parameters on initial mount (e.g. /admin?section=users)
   useEffect(() => {
@@ -152,8 +162,9 @@ export default function AdminPage() {
   const fetchRecentAdjustments = useCallback(async (forceRefresh = false) => {
     try {
       setLoadingAdjustments(true);
+      const plantFilterParam = isSpecificPlant ? activePlant : 'ALL';
       const res = await fetch(
-        `/api/stock/ledger?plant=ALL&type=adjustment&page=1&page_size=20${forceRefresh ? '&refresh=true' : ''}`
+        `/api/stock/ledger?plant=${encodeURIComponent(plantFilterParam)}&type=adjustment&page=1&page_size=20${forceRefresh ? '&refresh=true' : ''}`
       );
       const json = await res.json();
       if (!res.ok || !json.success) throw new Error(json.error || 'Failed to load adjustments');
@@ -168,7 +179,7 @@ export default function AdminPage() {
     } finally {
       setLoadingAdjustments(false);
     }
-  }, []);
+  }, [activePlant, isSpecificPlant]);
 
   useEffect(() => {
     fetchEmployees();
@@ -431,15 +442,25 @@ export default function AdminPage() {
     }
   };
 
+  // Filter employees strictly to activePlant when inside a specific plant
+  const visibleEmployees = useMemo(() => {
+    if (!isSpecificPlant) return employees;
+    const targetNorm = normalizePlant(activePlant);
+    return employees.filter((emp) => {
+      if (!emp.plant || emp.plant === ALL_PLANTS_ID) return false;
+      return normalizePlant(emp.plant) === targetNorm;
+    });
+  }, [employees, isSpecificPlant, activePlant]);
+
   // Aggregate Stats
   const stats = useMemo(() => {
-    const totalEmps = employees.length;
-    const activeEmps = employees.filter((e) => e.is_active).length;
+    const totalEmps = visibleEmployees.length;
+    const activeEmps = visibleEmployees.filter((e) => e.is_active).length;
     const totalActiveModels = models.filter((m) => m.is_active).length;
     const totalAdjustmentsCount = recentAdjustments.length;
 
     return { totalEmps, activeEmps, totalActiveModels, totalAdjustmentsCount };
-  }, [employees, models, recentAdjustments]);
+  }, [visibleEmployees, models, recentAdjustments]);
 
   return (
     <AppShell allowedRoles={['admin', 'owner']}>
@@ -597,10 +618,12 @@ export default function AdminPage() {
                 <div className="py-16 text-center">
                   <LoadingSpinner message="Loading employee directory..." size="md" />
                 </div>
-              ) : employees.length === 0 ? (
+              ) : visibleEmployees.length === 0 ? (
                 <div className="py-16 text-center text-xs text-gray-500">
                   <div className="text-3xl mb-2">👥</div>
-                  <p className="font-semibold text-gray-700">No employee records found</p>
+                  <p className="font-semibold text-gray-700">
+                    {isSpecificPlant ? `No employee records found for ${activePlant}` : 'No employee records found'}
+                  </p>
                   <p className="mt-1">Add your first employee profile above.</p>
                 </div>
               ) : (
@@ -629,7 +652,7 @@ export default function AdminPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100 bg-white">
-                      {employees.map((emp) => {
+                      {visibleEmployees.map((emp) => {
                         const isSelf = emp.id === employee?.id;
                         const isEmpOwner = emp.role === 'owner' || emp.is_owner === true;
                         return (

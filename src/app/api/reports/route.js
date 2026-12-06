@@ -92,9 +92,10 @@ export async function GET(request) {
         created_at: row.created_at,
       }));
 
-      const rows = (!plant || plant === ALL_PLANTS_ID)
+      const targetPlant = plant && plant !== ALL_PLANTS_ID ? normalizePlant(plant) : null;
+      const rows = !targetPlant
         ? rawRows
-        : rawRows.filter((r) => r.plant === plant);
+        : rawRows.filter((r) => r.plant === targetPlant);
 
       const totalQuantity = rows.reduce((sum, r) => sum + r.quantity, 0);
 
@@ -184,11 +185,12 @@ export async function GET(request) {
         const originPlant = resolvePlantFromRecord(d);
         const destPlant = resolveDestinationPlant(d);
 
-        if (plant && plant !== ALL_PLANTS_ID) {
+        const targetPlant = plant && plant !== ALL_PLANTS_ID ? normalizePlant(plant) : null;
+        if (targetPlant) {
           // Do not show inward entry (inter-plant transfers arriving at this plant)
-          if (destPlant && destPlant === plant) return;
+          if (destPlant && destPlant === targetPlant) return;
           // Outward dispatch only from this plant
-          if (originPlant !== plant) return;
+          if (originPlant !== targetPlant) return;
         }
 
         const cleanRem = cleanPlantRemarks(d.remarks || '');
@@ -524,8 +526,8 @@ export async function GET(request) {
 
       const [prodMainRes, modelsRes, contractorsRes] = await Promise.all([
         prodQuery,
-        supabase.from('cooler_models').select('id, name, code').order('name'),
-        supabase.from('contractors').select('name').eq('is_active', true),
+        supabase.from('cooler_models').select('id, name, code, manufacturing_plant, description').order('name'),
+        supabase.from('contractors').select('name, plant').eq('is_active', true),
       ]);
 
       let { data, error } = prodMainRes;
@@ -580,9 +582,10 @@ export async function GET(request) {
       });
 
       // Filter by plant first if requested
-      const plantFilteredRows = (!plant || plant === ALL_PLANTS_ID)
+      const targetPlant = plant && plant !== ALL_PLANTS_ID ? normalizePlant(plant) : null;
+      const plantFilteredRows = !targetPlant
         ? allRows
-        : allRows.filter((r) => r.plant === plant);
+        : allRows.filter((r) => r.plant === targetPlant);
 
       const plantThekedarsSet = new Set(
         plantFilteredRows.map((r) => r.thekedar_name).filter(Boolean)
@@ -637,11 +640,17 @@ export async function GET(request) {
         byModel[r.model_code].entry_count += 1;
       });
 
-      const catalogModels = modelsRes?.data || [];
+      const rawCatalogModels = modelsRes?.data || [];
+      const catalogModels = !targetPlant
+        ? rawCatalogModels
+        : rawCatalogModels.filter((m) => resolveModelManufacturingPlant(m) === targetPlant);
 
       const allKnownThekedars = new Set(plantThekedarsSet);
-      allThekedarsSet.forEach((t) => allKnownThekedars.add(t));
+      if (!targetPlant) {
+        allThekedarsSet.forEach((t) => allKnownThekedars.add(t));
+      }
       (contractorsRes?.data || []).forEach((c) => {
+        if (targetPlant && normalizePlant(c.plant) !== targetPlant) return;
         if (c.name && c.name.trim()) allKnownThekedars.add(c.name.trim());
       });
 

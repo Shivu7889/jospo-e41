@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import { exportToExcel } from '@/lib/exportExcel';
 import AppShell from '@/components/AppShell';
@@ -17,6 +17,7 @@ export default function ReportsPage() {
   const { showToast } = useToast();
   const { activePlant, isOwner } = usePlant();
   const isAdmin = employee?.role === 'admin' || employee?.role === 'owner' || isOwner;
+  const reportReqRef = useRef(0);
 
   // Exactly 3 Tabs: 'production' | 'dispatch' | 'monthly_summary'
   const TABS = [
@@ -323,6 +324,7 @@ export default function ReportsPage() {
 
     url += `&plant=${encodeURIComponent(activePlant)}`;
     const swrKey = `jospo_report_swr_${url}`;
+    const reqId = ++reportReqRef.current;
 
     let hasSwr = false;
     if (!forceRefresh && typeof window !== 'undefined') {
@@ -340,11 +342,18 @@ export default function ReportsPage() {
       } catch (e) {}
     }
 
+    if (!hasSwr) {
+      setReportData(null);
+      setThekedarContractorsList([]);
+      setModelsList([]);
+      setLoading(true);
+    }
+
     try {
-      if (!hasSwr) setLoading(true);
       const fetchUrl = forceRefresh ? `${url}&refresh=true` : url;
       const res = await fetch(fetchUrl);
       const json = await res.json();
+      if (reqId !== reportReqRef.current) return;
 
       if (!res.ok) {
         throw new Error(json.error || 'Failed to fetch report');
@@ -369,10 +378,11 @@ export default function ReportsPage() {
         } catch (e) {}
       }
     } catch (err) {
+      if (reqId !== reportReqRef.current) return;
       console.error('Error fetching report:', err);
       showToast(err.message || 'Error generating report', 'error');
     } finally {
-      setLoading(false);
+      if (reqId === reportReqRef.current) setLoading(false);
     }
   }, [
     activeTab,

@@ -41,11 +41,15 @@ export async function GET(request) {
     const forceRefresh = searchParams.get('refresh') === 'true';
 
     const isOwner = isOwnerUser(employee);
-    const isOwnerOrAdmin = isOwner || employee.role === 'admin' || employee.role === 'dispatch';
-    // If user is owner, admin, or dispatch, allow plantParam; otherwise default to employee's assigned plant
-    const targetPlant = isOwnerOrAdmin
+    const canViewAllPlants = isOwner || employee.role === 'admin';
+    const isOwnerOrAdminOrDispatch = canViewAllPlants || employee.role === 'dispatch';
+    // Only owner and admin can view ALL plants consolidated stock; dispatch/production are restricted to specific plants
+    let targetPlant = isOwnerOrAdminOrDispatch
       ? (plantParam ? (plantParam === ALL_PLANTS_ID ? ALL_PLANTS_ID : normalizePlant(plantParam)) : (normalizePlant(employee?.plant) || ALL_PLANTS_ID))
       : normalizePlant(employee?.plant);
+    if (targetPlant === ALL_PLANTS_ID && !canViewAllPlants) {
+      targetPlant = normalizePlant(employee?.plant);
+    }
 
     const cacheKey = `stock_${targetPlant}_${modelIdFilter || 'all'}`;
     if (!forceRefresh) {

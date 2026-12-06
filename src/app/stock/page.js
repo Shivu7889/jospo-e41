@@ -28,6 +28,12 @@ export default function StockPage() {
   const supabase = getSupabase();
   const { activePlant, isOwner, userPlant } = usePlant();
   const isAdmin = employee?.role === 'admin' || isOwner;
+  const [showAllPlantsStock, setShowAllPlantsStock] = useState(false);
+  const effectiveStockPlant = isAdmin && showAllPlantsStock ? ALL_PLANTS_ID : activePlant;
+
+  useEffect(() => {
+    setShowAllPlantsStock(false);
+  }, [activePlant]);
 
   // Inline Stock Adjustment Modal (Admin/Owner only)
   const [adjustTargetItem, setAdjustTargetItem] = useState(null);
@@ -128,10 +134,10 @@ export default function StockPage() {
     return totals;
   }, [stockList]);
 
-  // 1. Fetch Overview & Current Stock (scoped to activePlant)
+  // 1. Fetch Overview & Current Stock (scoped to effectiveStockPlant)
   const fetchStockOverview = useCallback(async (forceRefresh = false) => {
     const reqId = ++overviewReqRef.current;
-    const plantAtReq = activePlant;
+    const plantAtReq = effectiveStockPlant;
     try {
       const res = await fetch(`/api/stock?plant=${encodeURIComponent(plantAtReq)}${forceRefresh ? '&refresh=true' : ''}`);
       const apiData = await res.json();
@@ -158,7 +164,7 @@ export default function StockPage() {
         setLoadingOverview(false);
       }
     }
-  }, [activePlant, showToast]);
+  }, [effectiveStockPlant, showToast]);
 
   // 2. Fetch Stock Ledger via cached server API endpoint (avoids slow direct browser RLS view queries)
   const fetchStockLedger = useCallback(async (forceRefresh = false) => {
@@ -451,7 +457,7 @@ export default function StockPage() {
   // Current Stock Table Columns (Dynamic: Consolidated Matrix or Single Plant)
   const currentStockColumns = useMemo(() => {
     let cols = [];
-    if (activePlant === ALL_PLANTS_ID) {
+    if (effectiveStockPlant === ALL_PLANTS_ID) {
       cols = [
         {
           key: 'model_code',
@@ -678,7 +684,7 @@ export default function StockPage() {
     }
 
     return cols;
-  }, [activePlant, isAdmin]);
+  }, [effectiveStockPlant, isAdmin]);
 
   // Stock Ledger Table Columns
   const ledgerColumns = [
@@ -821,7 +827,22 @@ export default function StockPage() {
             </p>
           </div>
 
-          <div className="flex items-center space-x-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {isAdmin && activePlant !== ALL_PLANTS_ID && (
+              <button
+                type="button"
+                onClick={() => setShowAllPlantsStock((v) => !v)}
+                className={`text-xs py-2 px-3 rounded-lg font-bold inline-flex items-center space-x-1.5 border transition-colors ${
+                  showAllPlantsStock
+                    ? 'bg-purple-600 text-white border-purple-700 shadow-sm'
+                    : 'bg-purple-50 text-purple-800 border-purple-200 hover:bg-purple-100'
+                }`}
+                title="Admin & Owner only: View stock across E41 G2, D4, and C116"
+              >
+                <span>🌐</span>
+                <span>{showAllPlantsStock ? `Back to ${activePlant} Only` : 'All 3 Plants Stock'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -856,21 +877,21 @@ export default function StockPage() {
             value={stats.totalStock}
             icon="📦"
             color="indigo"
-            subtitle={activePlant === ALL_PLANTS_ID ? 'Combined across all 3 plants' : `Total stock at ${activePlant}`}
+            subtitle={effectiveStockPlant === ALL_PLANTS_ID ? 'Combined across all 3 plants' : `Total stock at ${activePlant}`}
           />
           <StatsCard
             title="Today's Production"
             value={stats.todayProduction}
             icon="🏭"
             color="green"
-            subtitle={activePlant === ALL_PLANTS_ID ? 'All plants manufactured today' : `${activePlant} manufactured today`}
+            subtitle={effectiveStockPlant === ALL_PLANTS_ID ? 'All plants manufactured today' : `${activePlant} manufactured today`}
           />
           <StatsCard
             title="Today's Dispatch"
             value={stats.todayDispatch}
             icon="🚚"
             color="yellow"
-            subtitle={activePlant === ALL_PLANTS_ID ? 'All confirmed dispatches' : `${activePlant} confirmed dispatches`}
+            subtitle={effectiveStockPlant === ALL_PLANTS_ID ? 'All confirmed dispatches' : `${activePlant} confirmed dispatches`}
           />
           <StatsCard
             title="Active Models"
@@ -881,8 +902,8 @@ export default function StockPage() {
           />
         </div>
 
-        {/* Multi-Plant Inventory Breakdown (Owner Consolidated View) */}
-        {activePlant === ALL_PLANTS_ID && (
+        {/* Multi-Plant Inventory Breakdown (Admin & Owner Consolidated View) */}
+        {effectiveStockPlant === ALL_PLANTS_ID && isAdmin && (
           <div className="bg-gradient-to-r from-purple-50 via-indigo-50 to-blue-50 border border-indigo-100 rounded-2xl p-4 shadow-xs">
             <div className="flex items-center justify-between pb-3 border-b border-indigo-200/50 mb-3">
               <div className="flex items-center space-x-2">
