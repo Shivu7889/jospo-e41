@@ -558,92 +558,112 @@ export default function RawMaterialPage() {
                   {searchQuery ? `No raw materials match "${searchQuery}".` : 'No raw materials created yet.'}
                 </div>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full divide-y divide-gray-100 text-xs">
-                    <thead>
-                      <tr className="bg-gray-50 text-gray-500 uppercase text-[10px] font-bold">
-                        <th className="px-3 py-2 text-left">Material</th>
-                        <th className="px-3 py-2 text-right">Total In</th>
-                        <th className="px-3 py-2 text-right">Total Used</th>
-                        <th className="px-3 py-2 text-right">Current Stock</th>
-                        <th className="px-3 py-2 text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-100 bg-white">
-                      {filteredMaterials.map((m) => (
-                        <tr key={m.id} className="hover:bg-gray-50/70">
-                          <td className="px-3 py-2.5">
-                            <div className="flex items-center space-x-2 flex-wrap">
-                              <span className="font-bold text-gray-900">{m.name}</span>
-                              {m.is_low_stock && (
-                                <span className="px-1.5 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 text-[10px] font-bold">
-                                  Low
-                                </span>
-                              )}
-                            </div>
-                            <span className="text-[10px] text-gray-400">
-                              Unit: {m.unit} {m.min_stock > 0 ? `• Min Alert: ${m.min_stock} ${m.unit}` : ''}
-                            </span>
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono text-emerald-700 font-semibold whitespace-nowrap">
-                            +{m.total_in.toLocaleString()} {m.unit}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono text-amber-700 font-semibold whitespace-nowrap">
-                            -{m.total_used.toLocaleString()} {m.unit}
-                          </td>
-                          <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                            <span
-                              className={`inline-flex items-center px-2 py-0.5 rounded-full font-mono font-extrabold text-xs border ${
-                                m.current_stock <= 0
-                                  ? 'bg-red-50 text-red-700 border-red-200'
-                                  : m.is_low_stock
-                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                  : 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                              }`}
-                            >
-                              {m.current_stock.toLocaleString()} {m.unit}
-                            </span>
-                          </td>
-                          <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                            <div className="flex items-center justify-end gap-1">
-                              <button
-                                type="button"
-                                onClick={() => handleQuickAction(m.id, 'use_stock')}
-                                className="px-2 py-1 rounded bg-amber-50 text-amber-800 hover:bg-amber-100 border border-amber-200 text-[11px] font-bold"
-                                title="Log usage"
-                              >
-                                - Use
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleQuickAction(m.id, 'add_stock')}
-                                className="px-2 py-1 rounded bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200 text-[11px] font-bold"
-                                title="Add stock"
-                              >
-                                + Add
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => openEditModal(m)}
-                                className="px-2 py-1 rounded bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 text-[11px] font-bold"
-                                title="Edit material"
-                              >
-                                ✏️
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setDeletingTarget({ kind: 'material', item: m })}
-                                className="px-2 py-1 rounded bg-red-50 text-red-700 hover:bg-red-100 border border-red-200 text-[11px] font-bold"
-                                title="Delete material"
-                              >
-                                🗑️
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  {filteredMaterials.map((m) => (
+                    <div
+                      key={m.id}
+                      className={`rounded-xl border p-4 bg-white shadow-xs hover:shadow-sm transition-all flex flex-col justify-between gap-3 ${
+                        m.current_stock <= 0
+                          ? 'border-red-200 bg-red-50/20'
+                          : m.is_low_stock
+                          ? 'border-amber-200 bg-amber-50/20'
+                          : 'border-gray-200'
+                      }`}
+                    >
+                      {/* Top: Material Name + Quantity */}
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <h3 className="text-sm font-bold text-gray-900 truncate" title={m.name}>
+                              {m.name}
+                            </h3>
+                            {m.is_low_stock && (
+                              <span className="px-1.5 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 text-[10px] font-bold">
+                                Low
+                              </span>
+                            )}
+                          </div>
+                          {m.notes && (
+                            <p className="text-[11px] text-gray-400 mt-0.5 truncate" title={m.notes}>
+                              {m.notes}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="text-right flex-shrink-0">
+                          <div
+                            className={`text-xl font-black font-mono leading-tight ${
+                              m.current_stock <= 0
+                                ? 'text-red-600'
+                                : m.is_low_stock
+                                ? 'text-amber-700'
+                                : 'text-emerald-700'
+                            }`}
+                          >
+                            {m.current_stock.toLocaleString()}{' '}
+                            <span className="text-xs font-bold">{m.unit}</span>
+                          </div>
+                          <span className="text-[10px] text-gray-400 font-medium">Available Qty</span>
+                        </div>
+                      </div>
+
+                      {/* Middle: In / Used mini stats */}
+                      <div className="flex items-center justify-between text-[11px] text-gray-500 bg-gray-50 px-2.5 py-1.5 rounded-lg border border-gray-100">
+                        <span>
+                          In: <strong className="text-emerald-700 font-mono">+{m.total_in.toLocaleString()}</strong>
+                        </span>
+                        <span>
+                          Used: <strong className="text-amber-700 font-mono">-{m.total_used.toLocaleString()}</strong>
+                        </span>
+                        {m.min_stock > 0 && (
+                          <span>
+                            Min: <strong className="text-gray-700 font-mono">{m.min_stock}</strong>
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Bottom: Quick Actions */}
+                      <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-gray-100">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleQuickAction(m.id, 'use_stock')}
+                            className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 hover:bg-amber-100 border border-amber-200 text-[11px] font-bold"
+                            title="Log usage"
+                          >
+                            - Use
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleQuickAction(m.id, 'add_stock')}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200 text-[11px] font-bold"
+                            title="Add stock"
+                          >
+                            + Add
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(m)}
+                            className="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 text-[11px] font-bold"
+                            title="Edit material"
+                          >
+                            ✏️
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeletingTarget({ kind: 'material', item: m })}
+                            className="px-2 py-1 rounded-lg bg-red-50 text-red-700 hover:bg-red-100 border border-red-200 text-[11px] font-bold"
+                            title="Delete material"
+                          >
+                            🗑️
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
