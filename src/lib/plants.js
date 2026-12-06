@@ -314,7 +314,10 @@ export function extractRawMaterialUnit(modelOrDesc) {
   const desc = typeof modelOrDesc === 'string' ? modelOrDesc : modelOrDesc?.description;
   if (desc) {
     const match = String(desc).match(/\[Unit:\s*([^\]]+)\]/i);
-    if (match && match[1]) return match[1].trim();
+    if (match && match[1]) {
+      const unit = match[1].trim();
+      return unit.toLowerCase() === 'bundles' ? 'pcs' : unit;
+    }
   }
   return 'kg';
 }

@@ -8,7 +8,7 @@ import StatsCard from '@/components/StatsCard';
 import LoadingSpinner from '@/components/LoadingSpinner';
 import { useToast } from '@/components/Toast';
 
-const UNIT_OPTIONS = ['kg', 'rolls', 'sheets', 'liters', 'pcs', 'bags', 'boxes', 'bundles'];
+const UNIT_OPTIONS = ['pcs', 'kg', 'rolls', 'sheets', 'liters', 'bags', 'boxes'];
 
 function getMaterialImage(material) {
   const text = `${material?.name || ''} ${material?.unit || ''}`.toLowerCase();
