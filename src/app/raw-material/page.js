@@ -12,6 +12,9 @@ const UNIT_OPTIONS = ['kg', 'rolls', 'sheets', 'liters', 'pcs', 'bags', 'boxes',
 
 function getMaterialImage(material) {
   const text = `${material?.name || ''} ${material?.unit || ''}`.toLowerCase();
+  if (/(tank|sr\s*99|reservoir|water)/.test(text)) {
+    return '/images/raw-materials/water-tank.jpg';
+  }
   if (/(glue|gum|adhesive|resin|chemical|liquid|drum|liter)/.test(text)) {
     return '/images/raw-materials/glue-drums.jpg';
   }
@@ -567,169 +570,41 @@ export default function RawMaterialPage() {
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {filteredMaterials.map((m) => {
-                    const maxBase = Math.max(m.total_in || 0, m.current_stock || 0, 1);
-                    const pct = Math.max(0, Math.min(100, Math.round((m.current_stock / maxBase) * 100)));
-                    const statusLabel =
-                      m.current_stock <= 0 ? 'Out of Stock' : m.is_low_stock ? 'Low Stock' : 'In Stock';
-                    const statusBadgeClass =
-                      m.current_stock <= 0
-                        ? 'bg-red-500/90 text-white'
-                        : m.is_low_stock
-                        ? 'bg-amber-500/90 text-white'
-                        : 'bg-emerald-500/90 text-white';
-                    const barClass =
-                      m.current_stock <= 0
-                        ? 'bg-red-500'
-                        : m.is_low_stock
-                        ? 'bg-amber-500'
-                        : 'bg-emerald-500';
+                  {filteredMaterials.map((m) => (
+                    <div
+                      key={m.id}
+                      onClick={() => handleQuickAction(m.id, entryMode)}
+                      className="group cursor-pointer rounded-2xl border border-gray-200 bg-white shadow-sm hover:shadow-md transition-all overflow-hidden"
+                    >
+                      {/* Image */}
+                      <div className="relative h-36 w-full overflow-hidden bg-slate-100">
+                        <img
+                          src={getMaterialImage(m)}
+                          alt={m.name}
+                          className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        />
+                      </div>
 
-                    return (
-                      <div
-                        key={m.id}
-                        className={`group rounded-2xl border bg-white shadow-sm hover:shadow-md transition-all overflow-hidden flex flex-col justify-between ${
-                          m.current_stock <= 0
-                            ? 'border-red-200'
-                            : m.is_low_stock
-                            ? 'border-amber-200'
-                            : 'border-gray-200'
-                        }`}
-                      >
-                        {/* Visual Image Header */}
-                        <div className="relative h-32 w-full overflow-hidden bg-slate-100">
-                          <img
-                            src={getMaterialImage(m)}
-                            alt={m.name}
-                            className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300"
-                          />
-                          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-slate-900/25 to-transparent" />
-
-                          {/* Top Badges */}
-                          <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2">
-                            <span className="px-2 py-0.5 rounded-full bg-white/90 backdrop-blur-xs text-slate-800 text-[10px] font-bold uppercase tracking-wider shadow-xs">
-                              {m.unit}
-                            </span>
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold shadow-xs backdrop-blur-xs ${statusBadgeClass}`}
-                            >
-                              {statusLabel}
-                            </span>
-                          </div>
-
-                          {/* Bottom Title on Image */}
-                          <div className="absolute bottom-2.5 left-3 right-3">
-                            <h3
-                              className="text-base font-extrabold text-white truncate drop-shadow-sm"
-                              title={m.name}
-                            >
-                              {m.name}
-                            </h3>
-                            {m.notes && (
-                              <p className="text-[11px] text-slate-200/90 truncate" title={m.notes}>
-                                {m.notes}
-                              </p>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Card Body */}
-                        <div className="p-4 space-y-3 flex-1 flex flex-col justify-between">
-                          {/* Quantity Hero */}
-                          <div className="space-y-2">
-                            <div className="flex items-baseline justify-between">
-                              <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-400">
-                                Available Stock
-                              </span>
-                              <div
-                                className={`text-2xl font-black font-mono leading-none ${
-                                  m.current_stock <= 0
-                                    ? 'text-red-600'
-                                    : m.is_low_stock
-                                    ? 'text-amber-700'
-                                    : 'text-emerald-700'
-                                }`}
-                              >
-                                {m.current_stock.toLocaleString()}{' '}
-                                <span className="text-xs font-bold text-gray-500">{m.unit}</span>
-                              </div>
-                            </div>
-
-                            {/* Stock Health Bar */}
-                            <div className="h-1.5 w-full rounded-full bg-gray-100 overflow-hidden">
-                              <div
-                                className={`h-full rounded-full transition-all duration-300 ${barClass}`}
-                                style={{ width: `${pct}%` }}
-                              />
-                            </div>
-                          </div>
-
-                          {/* In / Used / Min Metrics */}
-                          <div className="grid grid-cols-3 gap-1.5 text-center bg-gray-50/90 p-2 rounded-xl border border-gray-100 text-[11px]">
-                            <div>
-                              <span className="text-[10px] text-gray-400 block">Total In</span>
-                              <strong className="text-emerald-700 font-mono">
-                                +{m.total_in.toLocaleString()}
-                              </strong>
-                            </div>
-                            <div className="border-x border-gray-200/80">
-                              <span className="text-[10px] text-gray-400 block">Used</span>
-                              <strong className="text-amber-700 font-mono">
-                                -{m.total_used.toLocaleString()}
-                              </strong>
-                            </div>
-                            <div>
-                              <span className="text-[10px] text-gray-400 block">Min Alert</span>
-                              <strong className="text-gray-700 font-mono">
-                                {m.min_stock > 0 ? m.min_stock : '—'}
-                              </strong>
-                            </div>
-                          </div>
-
-                          {/* Action Buttons */}
-                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-gray-100">
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleQuickAction(m.id, 'use_stock')}
-                                className="px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-800 hover:bg-amber-100 border border-amber-200 text-[11px] font-bold transition-colors"
-                                title="Log usage"
-                              >
-                                📉 Use
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleQuickAction(m.id, 'add_stock')}
-                                className="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200 text-[11px] font-bold transition-colors"
-                                title="Add stock"
-                              >
-                                📥 Add
-                              </button>
-                            </div>
-
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => openEditModal(m)}
-                                className="p-1.5 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 text-xs font-bold transition-colors"
-                                title="Edit material"
-                              >
-                                ✏️
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setDeletingTarget({ kind: 'material', item: m })}
-                                className="p-1.5 rounded-lg bg-red-50 text-red-700 hover:bg-red-100 border border-red-200 text-xs font-bold transition-colors"
-                                title="Delete material"
-                              >
-                                🗑️
-                              </button>
-                            </div>
-                          </div>
+                      {/* Name and Quantity */}
+                      <div className="p-4 flex items-center justify-between gap-3">
+                        <h3 className="text-sm font-bold text-gray-900 truncate" title={m.name}>
+                          {m.name}
+                        </h3>
+                        <div
+                          className={`text-lg font-black font-mono whitespace-nowrap ${
+                            m.current_stock <= 0
+                              ? 'text-red-600'
+                              : m.is_low_stock
+                              ? 'text-amber-700'
+                              : 'text-emerald-700'
+                          }`}
+                        >
+                          {m.current_stock.toLocaleString()}{' '}
+                          <span className="text-xs font-bold text-gray-500">{m.unit}</span>
                         </div>
                       </div>
-                    );
-                  })}
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
