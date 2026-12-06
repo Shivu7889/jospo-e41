@@ -358,12 +358,12 @@ export async function PATCH(request) {
   try {
     const auth = await authenticateRequest();
     if (auth.error) return auth.error;
-    const { supabase } = auth;
+    const { supabase, employee } = auth;
     const adminDb = createAdminSupabase();
     const db = adminDb || supabase;
 
     const body = await request.json();
-    const { id, name, unit = 'kg', min_stock = 0, notes = '' } = body;
+    const { id, name, unit = 'pcs', min_stock = 0, notes = '', current_stock } = body;
 
     if (!id || !String(name || '').trim()) {
       return NextResponse.json({ success: false, error: 'Material ID and name are required' }, { status: 400 });
@@ -382,6 +382,41 @@ export async function PATCH(request) {
       .single();
 
     if (error) throw error;
+
+    // If current_stock is provided, adjust stock_transactions so balance matches new quantity
+    if (current_stock !== undefined && current_stock !== null && current_stock !== '') {
+      const targetQty = parseInt(current_stock, 10);
+      if (!Number.isNaN(targetQty)) {
+        const { data: txRows, error: txFetchErr } = await db
+          .from('stock_transactions')
+          .select('quantity')
+          .eq('model_id', id);
+        if (txFetchErr) throw txFetchErr;
+
+        const existingQty = (txRows || []).reduce((sum, t) => sum + (Number(t.quantity) || 0), 0);
+        const diff = targetQty - existingQty;
+
+        if (diff !== 0) {
+          const tag = diff > 0 ? '[RM_IN]' : '[RM_USE]';
+          const adjPayload = {
+            model_id: id,
+            transaction_type: 'adjustment',
+            quantity: diff,
+            plant: 'F37_RM',
+            employee_id: employee.id,
+            notes: `[F37_RM] ${tag} Stock adjusted via edit (${existingQty} → ${targetQty})`,
+          };
+          const adjRes = await db.from('stock_transactions').insert(adjPayload);
+          if (adjRes.error && (adjRes.error.code === 'PGRST204' || adjRes.error.message?.includes('plant'))) {
+            delete adjPayload.plant;
+            const fbAdj = await db.from('stock_transactions').insert(adjPayload);
+            if (fbAdj.error) throw fbAdj.error;
+          } else if (adjRes.error) {
+            throw adjRes.error;
+          }
+        }
+      }
+    }
 
     return NextResponse.json({
       success: true,

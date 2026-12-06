@@ -55,7 +55,8 @@ export default function RawMaterialPage() {
   // Edit Raw Material modal
   const [editingMaterial, setEditingMaterial] = useState(null);
   const [editName, setEditName] = useState('');
-  const [editUnit, setEditUnit] = useState('kg');
+  const [editQuantity, setEditQuantity] = useState('');
+  const [editUnit, setEditUnit] = useState('pcs');
   const [editMinStock, setEditMinStock] = useState('0');
   const [editNotes, setEditNotes] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
@@ -210,7 +211,8 @@ export default function RawMaterialPage() {
   const openEditModal = (mat) => {
     setEditingMaterial(mat);
     setEditName(mat.name || '');
-    setEditUnit(mat.unit || 'kg');
+    setEditQuantity(String(mat.current_stock ?? 0));
+    setEditUnit(mat.unit || 'pcs');
     setEditMinStock(String(mat.min_stock ?? 0));
     setEditNotes(mat.notes || '');
   };
@@ -227,6 +229,7 @@ export default function RawMaterialPage() {
           id: editingMaterial.id,
           name: editName.trim(),
           unit: editUnit,
+          current_stock: editQuantity,
           min_stock: parseInt(editMinStock, 10) || 0,
           notes: editNotes.trim(),
         }),
@@ -583,6 +586,17 @@ export default function RawMaterialPage() {
                           alt={m.name}
                           className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300"
                         />
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openEditModal(m);
+                          }}
+                          className="absolute top-2.5 right-2.5 px-2 py-1 rounded-lg bg-white/90 hover:bg-white text-gray-800 text-xs font-bold shadow-sm border border-gray-200/80 transition-colors"
+                          title="Edit name & quantity"
+                        >
+                          ✏️ Edit
+                        </button>
                       </div>
 
                       {/* Name and Quantity */}
@@ -824,6 +838,17 @@ export default function RawMaterialPage() {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
+                  <label className="label">Current Quantity</label>
+                  <input
+                    type="number"
+                    step="1"
+                    value={editQuantity}
+                    onChange={(e) => setEditQuantity(e.target.value)}
+                    className="input-field text-sm font-bold"
+                    required
+                  />
+                </div>
+                <div>
                   <label className="label">Unit</label>
                   <select
                     value={editUnit}
@@ -837,6 +862,9 @@ export default function RawMaterialPage() {
                     ))}
                   </select>
                 </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="label">Low Stock Alert Level</label>
                   <input
@@ -848,33 +876,45 @@ export default function RawMaterialPage() {
                     className="input-field text-sm"
                   />
                 </div>
+                <div>
+                  <label className="label">Notes</label>
+                  <input
+                    type="text"
+                    value={editNotes}
+                    onChange={(e) => setEditNotes(e.target.value)}
+                    className="input-field text-sm"
+                  />
+                </div>
               </div>
 
-              <div>
-                <label className="label">Notes</label>
-                <input
-                  type="text"
-                  value={editNotes}
-                  onChange={(e) => setEditNotes(e.target.value)}
-                  className="input-field text-sm"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-gray-100">
                 <button
                   type="button"
-                  onClick={() => setEditingMaterial(null)}
-                  className="btn-secondary text-xs py-2 px-4"
+                  onClick={() => {
+                    const target = editingMaterial;
+                    setEditingMaterial(null);
+                    setDeletingTarget({ kind: 'material', item: target });
+                  }}
+                  className="px-3 py-2 rounded-xl bg-red-50 text-red-700 hover:bg-red-100 border border-red-200 text-xs font-bold"
                 >
-                  Cancel
+                  🗑️ Delete
                 </button>
-                <button
-                  type="submit"
-                  disabled={savingEdit}
-                  className="btn-primary text-xs py-2 px-4"
-                >
-                  {savingEdit ? 'Saving...' : 'Save Changes'}
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingMaterial(null)}
+                    className="btn-secondary text-xs py-2 px-4"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingEdit}
+                    className="btn-primary text-xs py-2 px-4"
+                  >
+                    {savingEdit ? 'Saving...' : 'Save Changes'}
+                  </button>
+                </div>
               </div>
             </form>
           </div>
