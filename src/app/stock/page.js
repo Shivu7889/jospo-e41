@@ -122,13 +122,12 @@ export default function StockPage() {
 
   // Plant-wise stock totals for consolidated view
   const plantTotals = useMemo(() => {
-    const totals = { 'E41 G2': 0, 'D4': 0, 'C116': 0, 'F37': 0 };
+    const totals = { 'E41 G2': 0, 'D4': 0, 'C116': 0 };
     stockList.forEach((item) => {
       if (item.plant_breakdown) {
         totals['E41 G2'] += item.plant_breakdown['E41 G2'] || 0;
         totals['D4'] += item.plant_breakdown['D4'] || 0;
         totals['C116'] += item.plant_breakdown['C116'] || 0;
-        totals['F37'] += item.plant_breakdown['F37'] || 0;
       }
     });
     return totals;
@@ -277,6 +276,10 @@ export default function StockPage() {
   // Filter & Sort current stock list by search, availability status, and stock availability
   const filteredStockList = useMemo(() => {
     let list = [...stockList];
+
+    if (normalizePlant(effectiveStockPlant) !== 'F37') {
+      list = list.filter((item) => normalizePlant(item.manufacturing_plant) !== 'F37');
+    }
 
     // 1. Search filter
     const q = stockSearchQuery.toLowerCase().trim();
@@ -525,19 +528,6 @@ export default function StockPage() {
             const qty = Number(row.plant_breakdown?.['C116'] ?? 0);
             return (
               <span className={`font-mono text-xs font-bold ${qty > 0 ? 'text-amber-700' : 'text-gray-400'}`}>
-                {qty.toLocaleString()} <span className="text-[10px] text-gray-400">pcs</span>
-              </span>
-            );
-          },
-        },
-        {
-          key: 'f37_stock',
-          label: '🏭 F37 Honeycomb',
-          align: 'right',
-          render: (_, row) => {
-            const qty = Number(row.plant_breakdown?.['F37'] ?? 0);
-            return (
-              <span className={`font-mono text-xs font-bold ${qty > 0 ? 'text-orange-700' : 'text-gray-400'}`}>
                 {qty.toLocaleString()} <span className="text-[10px] text-gray-400">pcs</span>
               </span>
             );
