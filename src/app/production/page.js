@@ -1512,7 +1512,16 @@ export default function ProductionPage() {
                                 {/* Actions (Always visible without scrolling) */}
                                 <td className="px-3 py-2.5 text-right whitespace-nowrap">
                                   {canModify ? (
-                                    <div className="flex items-center justify-end">
+                                    <div className="flex items-center justify-end gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenEditModal(row)}
+                                        className="px-2 py-1 text-indigo-700 hover:text-indigo-900 hover:bg-indigo-50 rounded transition-colors text-xs font-bold flex items-center space-x-0.5 border border-indigo-200 shadow-sm"
+                                        title="Edit entry (model, quantity, date)"
+                                      >
+                                        <span>✏️</span>
+                                        <span>Edit</span>
+                                      </button>
                                       <button
                                         type="button"
                                         onClick={() => setDeletingEntry(row)}
@@ -1591,15 +1600,26 @@ export default function ProductionPage() {
                                 </span>
 
                                 {canModify ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => setDeletingEntry(row)}
-                                    className="px-2 py-0.5 text-red-600 hover:bg-red-50 rounded border border-red-200 text-xs font-bold flex items-center space-x-0.5"
-                                    title="Delete entry"
-                                  >
-                                    <span>🗑️</span>
-                                    <span>Del</span>
-                                  </button>
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenEditModal(row)}
+                                      className="px-2 py-0.5 text-indigo-700 hover:bg-indigo-50 rounded border border-indigo-200 text-xs font-bold flex items-center space-x-0.5"
+                                      title="Edit entry"
+                                    >
+                                      <span>✏️</span>
+                                      <span>Edit</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setDeletingEntry(row)}
+                                      className="px-2 py-0.5 text-red-600 hover:bg-red-50 rounded border border-red-200 text-xs font-bold flex items-center space-x-0.5"
+                                      title="Delete entry"
+                                    >
+                                      <span>🗑️</span>
+                                      <span>Del</span>
+                                    </button>
+                                  </div>
                                 ) : (
                                   <span className="text-[10px] text-gray-400 bg-gray-50 px-1.5 py-0.5 rounded border">
                                     🔒 Locked
