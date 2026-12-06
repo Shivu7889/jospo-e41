@@ -39,12 +39,6 @@ const NAV_ITEMS = [
     roles: ['owner', 'admin', 'production', 'dispatch'],
   },
   {
-    label: 'F37 Honeycomb',
-    href: '/honeycomb',
-    icon: '🍯',
-    roles: ['owner', 'admin', 'production', 'dispatch'],
-  },
-  {
     label: 'Models',
     href: '/models',
     icon: '⚙️',
@@ -245,7 +239,7 @@ export default function Navbar() {
                               : 'hover:bg-gray-50 text-gray-700'
                           }`}
                         >
-                          <span className="text-lg">🏭</span>
+                          <span className="text-lg">{p.icon || '🏭'}</span>
                           <div>
                             <div className="font-bold">{p.name}</div>
                             <div className="text-[10px] font-normal text-gray-500">{p.description}</div>

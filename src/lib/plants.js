@@ -40,7 +40,21 @@ export const PLANTS = [
     badgeClass: 'bg-amber-50 text-amber-700 border-amber-200',
     description: 'Unit 3 Manufacturing Facility',
   },
+  {
+    id: 'F37',
+    name: 'F37 Honeycomb',
+    code: 'F37',
+    shortName: 'F37',
+    color: 'orange',
+    icon: '🍯',
+    tagColor: 'bg-orange-100 text-orange-800 border-orange-200',
+    badgeClass: 'bg-orange-50 text-orange-700 border-orange-200',
+    description: 'Honeycomb Pad & Raw Material Plant',
+    isHoneycomb: true,
+  },
 ];
+
+export const COOLER_PLANTS = PLANTS.filter((p) => !p.isHoneycomb);
 
 export const ALL_PLANTS_ID = 'ALL';
 export const DEFAULT_PLANT_ID = 'E41 G2';
@@ -60,13 +74,14 @@ export function isInboundEnabledForPlant(plantId) {
 }
 
 /**
- * Normalizes any plant string (e.g. 'Jospo E41', 'E41', 'E41 G2', 'D4', 'C116')
- * into the canonical ID: 'E41 G2', 'D4', 'C116', or 'ALL'.
+ * Normalizes any plant string (e.g. 'Jospo E41', 'E41', 'E41 G2', 'D4', 'C116', 'F37')
+ * into the canonical ID: 'E41 G2', 'D4', 'C116', 'F37', or 'ALL'.
  */
 export function normalizePlant(plantStr) {
   if (!plantStr) return DEFAULT_PLANT_ID;
   const str = String(plantStr).trim().toUpperCase();
   if (str === 'ALL') return ALL_PLANTS_ID;
+  if (str.includes('F37') || str.includes('F-37') || str.includes('HONEYCOMB')) return 'F37';
   if (str.includes('D4')) return 'D4';
   if (str.includes('C116') || str.includes('C-116')) return 'C116';
   if (str.includes('E41') || str.includes('E-41') || str.includes('JOSPO')) return 'E41 G2';
@@ -114,7 +129,7 @@ export function getPlantMeta(plantId) {
  */
 export function getOtherPlants(originPlant) {
   const origin = normalizePlant(originPlant);
-  return PLANTS.filter((p) => p.id !== origin);
+  return COOLER_PLANTS.filter((p) => p.id !== origin);
 }
 
 /**
