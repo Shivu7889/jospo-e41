@@ -1,4 +1,5 @@
 import { normalizePlant } from './plants';
+import { isFeatureDisabled, markFeatureDisabled, isMissingSchemaError } from './serverCache';
 
 const PAGE_SIZE = 1000;
 let rpcUnavailableUntil = 0;
@@ -46,13 +47,7 @@ export async function fetchAggregatedStockByPlant(supabase) {
         });
         return stockMapByPlant;
       }
-      if (
-        rpcErr &&
-        (rpcErr.code === 'PGRST202' ||
-          rpcErr.code === '42883' ||
-          rpcErr.message?.includes('Could not find the function') ||
-          rpcErr.message?.includes('does not exist'))
-      ) {
+      if (isMissingSchemaError(rpcErr)) {
         rpcUnavailableUntil = Date.now() + 5 * 60 * 1000;
       }
     } catch {
@@ -60,12 +55,16 @@ export async function fetchAggregatedStockByPlant(supabase) {
     }
   }
 
-  // 2. Paginated fallback: fetches ALL stock_transactions in 1,000-row pages
+  // 2. Paginated fallback: skips plant column immediately if previously detected missing
+  const skipPlantCol = isFeatureDisabled('stock_tx_plant');
   let res = await fetchAllPaginated(() =>
-    supabase.from('stock_transactions').select('model_id, quantity, plant, notes')
+    supabase
+      .from('stock_transactions')
+      .select(skipPlantCol ? 'model_id, quantity, notes' : 'model_id, quantity, plant, notes')
   );
 
-  if (res.error && (res.error.message?.includes('plant') || res.error.code === 'PGRST204')) {
+  if (res.error && isMissingSchemaError(res.error)) {
+    markFeatureDisabled('stock_tx_plant');
     res = await fetchAllPaginated(() =>
       supabase.from('stock_transactions').select('model_id, quantity, notes')
     );

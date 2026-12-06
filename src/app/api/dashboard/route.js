@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
 import { getTodayIST } from '@/lib/date';
-import { getCached, setCached } from '@/lib/serverCache';
+import { getCached, setCached, isFeatureDisabled, markFeatureDisabled, isMissingSchemaError } from '@/lib/serverCache';
 import { fetchAggregatedStockByPlant } from '@/lib/stockQuery';
 import {
   normalizePlant,
@@ -42,15 +42,19 @@ export async function GET(request) {
 
     const todayStr = getTodayIST();
 
-    // Prepare all 6 queries to execute in ONE parallel batch (cuts dashboard RTT by 75%+)
+    // Prepare all 6 queries to execute in ONE parallel batch (skipping previously missing optional columns)
+    const skipMfgPlant = isFeatureDisabled('models_mfg_plant');
+    const skipProdPlant = isFeatureDisabled('prod_plant');
+    const skipDispDestPlant = isFeatureDisabled('disp_dest_plant');
+
     const modelsPromise = supabase
       .from('cooler_models')
-      .select('id, name, code, description, is_active, manufacturing_plant')
+      .select(skipMfgPlant ? 'id, name, code, description, is_active' : 'id, name, code, description, is_active, manufacturing_plant')
       .eq('is_active', true);
 
     const prodTodayPromise = supabase
       .from('production_entries')
-      .select('quantity, plant, remarks, model_id, cooler_models(name, code)')
+      .select(skipProdPlant ? 'quantity, remarks, model_id, cooler_models(name, code)' : 'quantity, plant, remarks, model_id, cooler_models(name, code)')
       .eq('production_date', todayStr);
 
     const dispTodayPromise = supabase
@@ -69,7 +73,22 @@ export async function GET(request) {
 
     let recentQuery = supabase
       .from('dispatches')
-      .select(`
+      .select(
+        skipDispDestPlant
+          ? `
+        id,
+        vehicle_number,
+        from_location,
+        destination,
+        dispatch_date,
+        status,
+        created_at,
+        dispatch_items (
+          quantity,
+          cooler_models (name, code)
+        )
+      `
+          : `
         id,
         vehicle_number,
         from_location,
@@ -83,7 +102,8 @@ export async function GET(request) {
           quantity,
           cooler_models (name, code)
         )
-      `)
+      `
+      )
       .order('created_at', { ascending: false })
       .limit(5);
     if (targetPlant !== ALL_PLANTS_ID) {
@@ -101,7 +121,8 @@ export async function GET(request) {
 
     // Graceful fallbacks if optional columns (manufacturing_plant / plant / destination_plant) don't exist yet
     let rawModels = modelsRes.data;
-    if (modelsRes.error && (modelsRes.error.code === 'PGRST204' || modelsRes.error.message?.includes('manufacturing_plant'))) {
+    if (modelsRes.error && isMissingSchemaError(modelsRes.error)) {
+      markFeatureDisabled('models_mfg_plant');
       const fb = await supabase
         .from('cooler_models')
         .select('id, name, code, description, is_active')
@@ -110,7 +131,8 @@ export async function GET(request) {
     }
 
     let prodEntries = prodTodayRes.data;
-    if (prodTodayRes.error && (prodTodayRes.error.message?.includes('plant') || prodTodayRes.error.code === 'PGRST204')) {
+    if (prodTodayRes.error && isMissingSchemaError(prodTodayRes.error)) {
+      markFeatureDisabled('prod_plant');
       const fb = await supabase
         .from('production_entries')
         .select('quantity, remarks, model_id, cooler_models(name, code)')
@@ -119,7 +141,8 @@ export async function GET(request) {
     }
 
     let recentData = recentRes.data;
-    if (recentRes.error && (recentRes.error.message?.includes('destination_plant') || recentRes.error.message?.includes('transfer_status'))) {
+    if (recentRes.error && isMissingSchemaError(recentRes.error)) {
+      markFeatureDisabled('disp_dest_plant');
       let fbRecent = supabase
         .from('dispatches')
         .select(`

@@ -45,3 +45,40 @@ export function invalidateCache(...prefixes) {
     }
   }
 }
+
+const disabledFeatures = new Map();
+
+/**
+ * Remember missing optional DB columns/tables/RPCs for 5 minutes so serverless
+ * requests skip failing queries and avoid wasted double round-trips.
+ */
+export function isFeatureDisabled(featureKey) {
+  const until = disabledFeatures.get(featureKey);
+  if (!until) return false;
+  if (Date.now() >= until) {
+    disabledFeatures.delete(featureKey);
+    return false;
+  }
+  return true;
+}
+
+export function markFeatureDisabled(featureKey, ttlMs = 5 * 60 * 1000) {
+  disabledFeatures.set(featureKey, Date.now() + ttlMs);
+}
+
+export function isMissingSchemaError(error) {
+  if (!error) return false;
+  const code = error.code;
+  const msg = String(error.message || '');
+  return (
+    code === 'PGRST204' ||
+    code === 'PGRST202' ||
+    code === 'PGRST200' ||
+    code === '42P01' ||
+    code === '42703' ||
+    code === '42883' ||
+    msg.includes('does not exist') ||
+    msg.includes('schema cache') ||
+    msg.includes('Could not find the function')
+  );
+}

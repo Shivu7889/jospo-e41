@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
 import { getTodayIST } from '@/lib/date';
-import { getCached, setCached, invalidateCache } from '@/lib/serverCache';
+import { getCached, setCached, invalidateCache, isFeatureDisabled, markFeatureDisabled, isMissingSchemaError } from '@/lib/serverCache';
 import { fetchAggregatedStockByPlant } from '@/lib/stockQuery';
 import {
   normalizePlant,
@@ -17,7 +17,7 @@ export const dynamic = 'force-dynamic';
 const STOCK_CACHE_TTL = 20 * 1000;
 
 export function clearStockCache() {
-  invalidateCache('stock_', 'dashboard_', 'reports_', 'dispatch_', 'models_', 'ledger_');
+  invalidateCache('stock_', 'dashboard_', 'reports_', 'ledger_');
 }
 
 /**
@@ -59,10 +59,11 @@ export async function GET(request) {
 
     const todayStr = getTodayIST();
 
-    // 1. Fetch active cooler models (dual-mode: native manufacturing_plant with fallback)
+    // 1. Fetch active cooler models (skip manufacturing_plant if previously detected missing)
+    const skipMfgPlant = isFeatureDisabled('models_mfg_plant');
     let cmQuery = supabase
       .from('cooler_models')
-      .select('id, name, code, description, is_active, manufacturing_plant')
+      .select(skipMfgPlant ? 'id, name, code, description, is_active' : 'id, name, code, description, is_active, manufacturing_plant')
       .eq('is_active', true)
       .order('code', { ascending: true });
 
@@ -72,7 +73,7 @@ export async function GET(request) {
 
     let prodQuery = supabase
       .from('production_entries')
-      .select('quantity, plant, remarks')
+      .select(isFeatureDisabled('prod_plant') ? 'quantity, remarks' : 'quantity, plant, remarks')
       .eq('production_date', todayStr);
 
     let dispQuery = supabase
@@ -90,7 +91,8 @@ export async function GET(request) {
     ]);
 
     let rawModels = modelsResult.data;
-    if (modelsResult.error && (modelsResult.error.code === 'PGRST204' || modelsResult.error.message?.includes('manufacturing_plant'))) {
+    if (modelsResult.error && isMissingSchemaError(modelsResult.error)) {
+      markFeatureDisabled('models_mfg_plant');
       let fbQuery = supabase
         .from('cooler_models')
         .select('id, name, code, description, is_active')

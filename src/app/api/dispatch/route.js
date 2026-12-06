@@ -12,7 +12,7 @@ import {
 import { normalizePlant } from '@/lib/plants';
 import { createAdminSupabase } from '@/lib/supabase-server';
 import { clearStockCache } from '@/app/api/stock/route';
-import { getCached, setCached, invalidateCache } from '@/lib/serverCache';
+import { getCached, setCached, invalidateCache, isFeatureDisabled, markFeatureDisabled, isMissingSchemaError } from '@/lib/serverCache';
 
 export const dynamic = 'force-dynamic';
 const DISPATCH_CACHE_TTL = 10 * 1000;
@@ -135,19 +135,11 @@ export async function GET(request) {
       return q;
     };
 
-    let { data, error } = await buildDispatchQuery(true);
+    const useExtended = !isFeatureDisabled('dispatch_ext');
+    let { data, error } = await buildDispatchQuery(useExtended);
 
-    if (
-      error &&
-      (error.message?.includes('loaded_plant') ||
-        error.message?.includes('parties') ||
-        error.message?.includes('dispatch_serials') ||
-        error.message?.includes('challan_number') ||
-        error.code === 'PGRST204' ||
-        error.code === 'PGRST200' ||
-        error.code === '42P01' ||
-        error.code === '42703')
-    ) {
+    if (useExtended && error && isMissingSchemaError(error)) {
+      markFeatureDisabled('dispatch_ext');
       const fbRes = await buildDispatchQuery(false);
       data = fbRes.data;
       error = fbRes.error;

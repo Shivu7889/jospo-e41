@@ -245,14 +245,14 @@ export default function DispatchListPage() {
     return () => clearTimeout(timer);
   }, [supabase, availableModels.length]);
 
-  // Fetch dispatches via cached server endpoint (limited to recent 150 records + Load More support)
+  // Fetch dispatches via cached server endpoint (limited to recent 40 records + Load More support)
   const fetchDispatches = useCallback(async (isRefresh = false) => {
     try {
       const hasCached = dispatches.length > 0;
       if (isRefresh || hasCached) setRefreshing(true);
       else setLoading(true);
 
-      const res = await fetch(`/api/dispatch?limit=150&offset=0${isRefresh ? '&refresh=true' : ''}`);
+      const res = await fetch(`/api/dispatch?limit=40&offset=0${isRefresh ? '&refresh=true' : ''}`);
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Failed to load dispatches');
 
@@ -277,7 +277,7 @@ export default function DispatchListPage() {
     if (loadingMore || !hasMoreDispatches) return;
     try {
       setLoadingMore(true);
-      const res = await fetch(`/api/dispatch?limit=150&offset=${dispatches.length}`);
+      const res = await fetch(`/api/dispatch?limit=60&offset=${dispatches.length}`);
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Failed to load older dispatches');
       const nextRows = json.data || [];
