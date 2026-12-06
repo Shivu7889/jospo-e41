@@ -7,6 +7,7 @@ import {
   extractPadsPerSilli,
   isModelManufacturableAtPlant,
   isModelVisibleInPlantStock,
+  isRawMaterialModel,
   DEFAULT_PLANT_ID,
   ALL_PLANTS_ID,
 } from '@/lib/plants';
@@ -100,8 +101,8 @@ export async function GET(request) {
         : (aggregatedStock.total || {});
     }
 
-    // 3. Attach normalized manufacturing_plant and plant-specific stock
-    let modelsWithStock = (models || []).map((m) => {
+    // 3. Exclude raw materials and attach normalized manufacturing_plant & plant-specific stock
+    let modelsWithStock = (models || []).filter((m) => !isRawMaterialModel(m)).map((m) => {
       const resolvedPlant = resolveModelManufacturingPlant(m);
       return {
         ...m,

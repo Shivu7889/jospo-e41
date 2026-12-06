@@ -19,6 +19,12 @@ export default function PlanningPage() {
   const { showToast } = useToast();
   const { activePlant, isOwner } = usePlant();
 
+  useEffect(() => {
+    if (normalizePlant(activePlant) === 'F37') {
+      router.replace('/raw-material');
+    }
+  }, [activePlant, router]);
+
   const userRole = String(employee?.role || '').toLowerCase().trim();
   const isOwnerOrAdmin = isOwner || userRole === 'owner' || userRole === 'admin' || userRole === 'dispatch' || employee?.is_owner === true;
 

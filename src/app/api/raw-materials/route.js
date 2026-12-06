@@ -1,0 +1,441 @@
+import { NextResponse } from 'next/server';
+import { authenticateRequest } from '@/lib/auth';
+import { createAdminSupabase } from '@/lib/supabase-server';
+import { getTodayIST } from '@/lib/date';
+import {
+  isRawMaterialModel,
+  extractRawMaterialUnit,
+  extractRawMaterialMinStock,
+} from '@/lib/plants';
+
+export const dynamic = 'force-dynamic';
+
+function buildRawMaterialDescription(unit = 'kg', minStock = 0, notes = '') {
+  const cleanUnit = String(unit || 'kg').replace(/[\[\]]/g, '').trim() || 'kg';
+  const cleanMin = Math.max(0, parseInt(minStock, 10) || 0);
+  const cleanNotes = String(notes || '')
+    .replace(/\[(?:MfgPlant|Plant|RawMaterial|Unit|MinStock):[^\]]*\]/gi, '')
+    .replace(/\[RawMaterial\]/gi, '')
+    .trim();
+  const tags = `[MfgPlant: F37_RM] [RawMaterial] [Unit: ${cleanUnit}] [MinStock: ${cleanMin}]`;
+  return cleanNotes ? `${tags} ${cleanNotes}` : tags;
+}
+
+function cleanRawMaterialNotes(desc = '') {
+  return String(desc || '')
+    .replace(/\[(?:MfgPlant|Plant|RawMaterial|Unit|MinStock):[^\]]*\]/gi, '')
+    .replace(/\[RawMaterial\]/gi, '')
+    .trim();
+}
+
+function cleanTransactionNote(note = '') {
+  return String(note || '')
+    .replace(/\[F37_RM\]/gi, '')
+    .replace(/\[RM_IN\]/gi, '')
+    .replace(/\[RM_USE\]/gi, '')
+    .replace(/\[Plant:[^\]]*\]/gi, '')
+    .trim();
+}
+
+export async function GET() {
+  try {
+    const auth = await authenticateRequest();
+    if (auth.error) return auth.error;
+    const { supabase } = auth;
+    const adminDb = createAdminSupabase();
+    const db = adminDb || supabase;
+
+    // 1. Fetch active cooler_models and filter to F37 Raw Materials
+    const { data: rawModels, error: modelErr } = await db
+      .from('cooler_models')
+      .select('id, name, code, description, is_active, created_at, updated_at, manufacturing_plant')
+      .eq('is_active', true)
+      .order('name', { ascending: true });
+
+    let modelList = rawModels;
+    if (modelErr && (modelErr.code === 'PGRST204' || modelErr.message?.includes('manufacturing_plant'))) {
+      const fb = await db
+        .from('cooler_models')
+        .select('id, name, code, description, is_active, created_at, updated_at')
+        .eq('is_active', true)
+        .order('name', { ascending: true });
+      if (fb.error) throw fb.error;
+      modelList = fb.data;
+    } else if (modelErr) {
+      throw modelErr;
+    }
+
+    const rawMaterials = (modelList || []).filter((m) => isRawMaterialModel(m));
+    const rmIds = rawMaterials.map((m) => m.id);
+
+    if (rmIds.length === 0) {
+      return NextResponse.json({
+        success: true,
+        materials: [],
+        logs: [],
+        summary: {
+          total_materials: 0,
+          low_stock_count: 0,
+          today_in: 0,
+          today_used: 0,
+        },
+      });
+    }
+
+    // 2. Fetch all stock_transactions for these raw materials
+    const { data: txRows, error: txErr } = await db
+      .from('stock_transactions')
+      .select('id, model_id, transaction_type, quantity, notes, created_at, employee_id, employees(name)')
+      .in('model_id', rmIds)
+      .order('created_at', { ascending: false })
+      .limit(1000);
+
+    if (txErr) throw txErr;
+
+    const todayStr = getTodayIST();
+    const statsById = {};
+    rmIds.forEach((id) => {
+      statsById[id] = {
+        current_stock: 0,
+        total_in: 0,
+        total_used: 0,
+        today_in: 0,
+        today_used: 0,
+      };
+    });
+
+    const materialMap = {};
+    rawMaterials.forEach((m) => {
+      materialMap[m.id] = m;
+    });
+
+    let totalTodayIn = 0;
+    let totalTodayUsed = 0;
+    const logs = [];
+
+    (txRows || []).forEach((tx) => {
+      const qty = Number(tx.quantity) || 0;
+      const st = statsById[tx.model_id];
+      if (!st) return;
+
+      st.current_stock += qty;
+      const isToday = tx.created_at
+        ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date(tx.created_at)) === todayStr
+        : false;
+
+      if (qty >= 0) {
+        st.total_in += qty;
+        if (isToday) {
+          st.today_in += qty;
+          totalTodayIn += qty;
+        }
+      } else {
+        const usedAbs = Math.abs(qty);
+        st.total_used += usedAbs;
+        if (isToday) {
+          st.today_used += usedAbs;
+          totalTodayUsed += usedAbs;
+        }
+      }
+
+      const mat = materialMap[tx.model_id];
+      logs.push({
+        id: tx.id,
+        material_id: tx.model_id,
+        material_name: mat?.name || 'Material',
+        material_code: mat?.code || '',
+        unit: extractRawMaterialUnit(mat),
+        type: qty < 0 ? 'used' : 'in',
+        quantity: Math.abs(qty),
+        raw_quantity: qty,
+        notes: cleanTransactionNote(tx.notes),
+        employee_name: tx.employees?.name || 'Staff',
+        created_at: tx.created_at,
+      });
+    });
+
+    const enrichedMaterials = rawMaterials.map((m) => {
+      const st = statsById[m.id] || {
+        current_stock: 0,
+        total_in: 0,
+        total_used: 0,
+        today_in: 0,
+        today_used: 0,
+      };
+      const minStock = extractRawMaterialMinStock(m);
+      return {
+        id: m.id,
+        name: m.name,
+        code: m.code,
+        unit: extractRawMaterialUnit(m),
+        min_stock: minStock,
+        notes: cleanRawMaterialNotes(m.description),
+        current_stock: st.current_stock,
+        total_in: st.total_in,
+        total_used: st.total_used,
+        today_in: st.today_in,
+        today_used: st.today_used,
+        is_low_stock: st.current_stock <= minStock,
+        created_at: m.created_at,
+      };
+    });
+
+    const lowStockCount = enrichedMaterials.filter((m) => m.is_low_stock).length;
+
+    return NextResponse.json({
+      success: true,
+      materials: enrichedMaterials,
+      logs: logs.slice(0, 100),
+      summary: {
+        total_materials: enrichedMaterials.length,
+        low_stock_count: lowStockCount,
+        today_in: totalTodayIn,
+        today_used: totalTodayUsed,
+      },
+    });
+  } catch (error) {
+    console.error('API /api/raw-materials GET error:', error);
+    return NextResponse.json(
+      { success: false, error: error.message || 'Failed to fetch raw materials' },
+      { status: 500 }
+    );
+  }
+}
+
+export async function POST(request) {
+  try {
+    const auth = await authenticateRequest();
+    if (auth.error) return auth.error;
+    const { supabase, employee } = auth;
+    const adminDb = createAdminSupabase();
+    const db = adminDb || supabase;
+
+    const body = await request.json();
+    const { action } = body;
+
+    if (action === 'create_material') {
+      const { name, unit = 'kg', opening_stock = 0, min_stock = 0, notes = '' } = body;
+      const cleanName = String(name || '').trim();
+      if (!cleanName) {
+        return NextResponse.json({ success: false, error: 'Raw material name is required' }, { status: 400 });
+      }
+
+      const uniqueSuffix = Date.now().toString(36).toUpperCase().slice(-6);
+      const code = `RM-${uniqueSuffix}`;
+      const qrData = `JOSPO-RM-${uniqueSuffix}`;
+      const description = buildRawMaterialDescription(unit, min_stock, notes);
+
+      let newMat = null;
+      const insertWithPlant = await db
+        .from('cooler_models')
+        .insert({
+          name: cleanName,
+          code,
+          description,
+          qr_data: qrData,
+          manufacturing_plant: 'F37_RM',
+          is_active: true,
+        })
+        .select('id, name, code, description')
+        .single();
+
+      if (
+        insertWithPlant.error &&
+        (insertWithPlant.error.code === 'PGRST204' ||
+          insertWithPlant.error.message?.includes('manufacturing_plant'))
+      ) {
+        const fbInsert = await db
+          .from('cooler_models')
+          .insert({
+            name: cleanName,
+            code,
+            description,
+            qr_data: qrData,
+            is_active: true,
+          })
+          .select('id, name, code, description')
+          .single();
+        if (fbInsert.error) throw fbInsert.error;
+        newMat = fbInsert.data;
+      } else if (insertWithPlant.error) {
+        throw insertWithPlant.error;
+      } else {
+        newMat = insertWithPlant.data;
+      }
+
+      const openingQty = parseInt(opening_stock, 10);
+      if (!Number.isNaN(openingQty) && openingQty > 0) {
+        const txPayload = {
+          model_id: newMat.id,
+          transaction_type: 'adjustment',
+          quantity: openingQty,
+          plant: 'F37_RM',
+          employee_id: employee.id,
+          notes: `[F37_RM] [RM_IN] Opening stock for ${cleanName}`,
+        };
+        const txRes = await db.from('stock_transactions').insert(txPayload);
+        if (txRes.error && (txRes.error.code === 'PGRST204' || txRes.error.message?.includes('plant'))) {
+          delete txPayload.plant;
+          const fbTx = await db.from('stock_transactions').insert(txPayload);
+          if (fbTx.error) throw fbTx.error;
+        } else if (txRes.error) {
+          throw txRes.error;
+        }
+      }
+
+      return NextResponse.json(
+        {
+          success: true,
+          message: `Raw material "${cleanName}" created successfully`,
+          material: newMat,
+        },
+        { status: 201 }
+      );
+    }
+
+    if (action === 'use_stock' || action === 'add_stock') {
+      const isUse = action === 'use_stock';
+      const rawEntries = Array.isArray(body.entries)
+        ? body.entries
+        : [{ material_id: body.material_id, quantity: body.quantity }];
+      const userNote = String(body.notes || '').trim();
+
+      const validEntries = rawEntries
+        .map((e) => ({
+          material_id: e.material_id,
+          quantity: parseInt(e.quantity, 10),
+        }))
+        .filter((e) => e.material_id && !Number.isNaN(e.quantity) && e.quantity > 0);
+
+      if (validEntries.length === 0) {
+        return NextResponse.json(
+          { success: false, error: 'Please select a raw material and enter a valid whole-number quantity > 0' },
+          { status: 400 }
+        );
+      }
+
+      const tag = isUse ? '[RM_USE]' : '[RM_IN]';
+      const defaultNote = isUse ? 'Raw material used in production' : 'Raw material stock added';
+      const finalNotes = `[F37_RM] ${tag} ${userNote || defaultNote}`.trim();
+
+      const txPayloads = validEntries.map((e) => ({
+        model_id: e.material_id,
+        transaction_type: 'adjustment',
+        quantity: isUse ? -Math.abs(e.quantity) : Math.abs(e.quantity),
+        plant: 'F37_RM',
+        employee_id: employee.id,
+        notes: finalNotes,
+      }));
+
+      const insertRes = await db.from('stock_transactions').insert(txPayloads).select('id');
+      if (insertRes.error && (insertRes.error.code === 'PGRST204' || insertRes.error.message?.includes('plant'))) {
+        const fbPayloads = txPayloads.map(({ plant: _p, ...rest }) => rest);
+        const fbRes = await db.from('stock_transactions').insert(fbPayloads).select('id');
+        if (fbRes.error) throw fbRes.error;
+      } else if (insertRes.error) {
+        throw insertRes.error;
+      }
+
+      return NextResponse.json({
+        success: true,
+        message: isUse
+          ? `Recorded usage for ${validEntries.length} raw material(s)`
+          : `Added stock for ${validEntries.length} raw material(s)`,
+      });
+    }
+
+    return NextResponse.json({ success: false, error: 'Invalid action' }, { status: 400 });
+  } catch (error) {
+    console.error('API /api/raw-materials POST error:', error);
+    return NextResponse.json(
+      { success: false, error: error.message || 'Failed to save raw material entry' },
+      { status: 500 }
+    );
+  }
+}
+
+export async function PATCH(request) {
+  try {
+    const auth = await authenticateRequest();
+    if (auth.error) return auth.error;
+    const { supabase } = auth;
+    const adminDb = createAdminSupabase();
+    const db = adminDb || supabase;
+
+    const body = await request.json();
+    const { id, name, unit = 'kg', min_stock = 0, notes = '' } = body;
+
+    if (!id || !String(name || '').trim()) {
+      return NextResponse.json({ success: false, error: 'Material ID and name are required' }, { status: 400 });
+    }
+
+    const description = buildRawMaterialDescription(unit, min_stock, notes);
+    const { data, error } = await db
+      .from('cooler_models')
+      .update({
+        name: String(name).trim(),
+        description,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', id)
+      .select('id, name, code, description')
+      .single();
+
+    if (error) throw error;
+
+    return NextResponse.json({
+      success: true,
+      message: `Updated "${data.name}" successfully`,
+      material: data,
+    });
+  } catch (error) {
+    console.error('API /api/raw-materials PATCH error:', error);
+    return NextResponse.json(
+      { success: false, error: error.message || 'Failed to update raw material' },
+      { status: 500 }
+    );
+  }
+}
+
+export async function DELETE(request) {
+  try {
+    const auth = await authenticateRequest();
+    if (auth.error) return auth.error;
+    const { supabase } = auth;
+    const adminDb = createAdminSupabase();
+    const db = adminDb || supabase;
+
+    const { searchParams } = new URL(request.url);
+    const logId = searchParams.get('log_id');
+    const id = searchParams.get('id');
+
+    if (logId) {
+      const { error } = await db.from('stock_transactions').delete().eq('id', logId);
+      if (error) throw error;
+      return NextResponse.json({
+        success: true,
+        message: 'Log entry deleted and stock balance updated',
+      });
+    }
+
+    if (id) {
+      const { error } = await db
+        .from('cooler_models')
+        .update({ is_active: false, updated_at: new Date().toISOString() })
+        .eq('id', id);
+      if (error) throw error;
+      return NextResponse.json({
+        success: true,
+        message: 'Raw material removed',
+      });
+    }
+
+    return NextResponse.json({ success: false, error: 'Missing id or log_id' }, { status: 400 });
+  } catch (error) {
+    console.error('API /api/raw-materials DELETE error:', error);
+    return NextResponse.json(
+      { success: false, error: error.message || 'Failed to delete raw material' },
+      { status: 500 }
+    );
+  }
+}

@@ -298,6 +298,43 @@ export function resolveModelManufacturingPlant(model, defaultPlant = DEFAULT_PLA
 }
 
 /**
+ * Check if a model record represents an F37 Raw Material item (stored in cooler_models with [RawMaterial] tag)
+ */
+export function isRawMaterialModel(model) {
+  if (!model) return false;
+  if (String(model.manufacturing_plant || '').toUpperCase() === 'F37_RM') return true;
+  if (typeof model.description === 'string' && /\[RawMaterial\]/i.test(model.description)) return true;
+  return false;
+}
+
+/**
+ * Extract unit of measurement for an F37 Raw Material (e.g. 'kg', 'rolls', 'pcs')
+ */
+export function extractRawMaterialUnit(modelOrDesc) {
+  const desc = typeof modelOrDesc === 'string' ? modelOrDesc : modelOrDesc?.description;
+  if (desc) {
+    const match = String(desc).match(/\[Unit:\s*([^\]]+)\]/i);
+    if (match && match[1]) return match[1].trim();
+  }
+  return 'kg';
+}
+
+/**
+ * Extract minimum alert stock level for an F37 Raw Material
+ */
+export function extractRawMaterialMinStock(modelOrDesc) {
+  const desc = typeof modelOrDesc === 'string' ? modelOrDesc : modelOrDesc?.description;
+  if (desc) {
+    const match = String(desc).match(/\[MinStock:\s*([0-9]+)\]/i);
+    if (match && match[1]) {
+      const n = parseInt(match[1], 10);
+      if (!Number.isNaN(n) && n >= 0) return n;
+    }
+  }
+  return 0;
+}
+
+/**
  * Check if a plant is allowed to manufacture / add production for this model.
  * - E41 G2: only manufactures E41 G2 models.
  * - C116: only manufactures C116 models.
@@ -305,6 +342,7 @@ export function resolveModelManufacturingPlant(model, defaultPlant = DEFAULT_PLA
  * - ALL / Owner: permitted based on active plant selection.
  */
 export function isModelManufacturableAtPlant(model, plant) {
+  if (isRawMaterialModel(model)) return false;
   const mfgPlant = resolveModelManufacturingPlant(model);
   if (!plant || plant === ALL_PLANTS_ID) {
     // F37 (Honeycomb Pads) is completely independent and excluded from consolidated All-3-Plants view
@@ -322,6 +360,7 @@ export function isModelManufacturableAtPlant(model, plant) {
  * - ALL (Owner): cooler models across E41 G2, D4, C116 (excludes F37).
  */
 export function isModelVisibleInPlantStock(model, plant, plantStock = 0) {
+  if (isRawMaterialModel(model)) return false;
   const norm = normalizePlant(plant);
   const mfgPlant = resolveModelManufacturingPlant(model);
   if (mfgPlant === 'F37' || norm === 'F37') {

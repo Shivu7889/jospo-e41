@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePlant } from '@/contexts/PlantContext';
-import { PLANTS, ALL_PLANTS_ID } from '@/lib/plants';
+import { PLANTS, ALL_PLANTS_ID, normalizePlant } from '@/lib/plants';
 
 const NAV_ITEMS = [
   {
@@ -68,11 +68,20 @@ export default function Navbar() {
   const [loggingOut, setLoggingOut] = useState(false);
 
   const userRole = employee?.role || 'production';
+  const isF37 = normalizePlant(activePlant) === 'F37';
 
-  // Filter navigation links based on user role (Owner has access to all)
-  const visibleNavItems = NAV_ITEMS.filter((item) =>
-    isOwner || item.roles.includes(userRole)
-  );
+  // For F37 Honeycomb Plant, replace Planning with Raw Material; filter by user role
+  const visibleNavItems = NAV_ITEMS.map((item) => {
+    if (isF37 && item.href === '/planning') {
+      return {
+        label: 'Raw Material',
+        href: '/raw-material',
+        icon: '🧱',
+        roles: ['owner', 'admin', 'production', 'dispatch'],
+      };
+    }
+    return item;
+  }).filter((item) => isOwner || item.roles.includes(userRole));
 
   const handleSignOut = async () => {
     try {

@@ -9,6 +9,7 @@ import {
   isModelVisibleInPlantStock,
   resolveModelManufacturingPlant,
   extractPadsPerSilli,
+  isRawMaterialModel,
   ALL_PLANTS_ID,
 } from '@/lib/plants';
 
@@ -217,7 +218,7 @@ export async function GET(request) {
     // F37 is completely independent: show its total stock in plantBreakdown['F37'] without adding it to totalStock
     if (plantBreakdown) {
       (rawModels || []).forEach((m) => {
-        if (resolveModelManufacturingPlant(m) === 'F37') {
+        if (!isRawMaterialModel(m) && resolveModelManufacturingPlant(m) === 'F37') {
           plantBreakdown['F37'] += stockMapByPlant['F37']?.[m.id] || 0;
         }
       });

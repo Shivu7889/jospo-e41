@@ -55,6 +55,7 @@ export async function GET(request) {
     } else {
       query = query.neq('plant', 'F37');
     }
+    query = query.neq('plant', 'F37_RM');
     if (modelCode) {
       query = query.eq('model_code', modelCode);
     }
@@ -96,6 +97,7 @@ export async function GET(request) {
       } else {
         fbQuery = fbQuery.neq('plant', 'F37');
       }
+      fbQuery = fbQuery.neq('plant', 'F37_RM');
       if (txType) {
         fbQuery = fbQuery.eq('transaction_type', txType);
       }
