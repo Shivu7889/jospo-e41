@@ -18,6 +18,7 @@ import {
   getPlantMeta,
   isModelManufacturableAtPlant,
   resolveModelManufacturingPlant,
+  extractPadsPerSilli,
 } from '@/lib/plants';
 
 export default function ProductionPage() {
@@ -693,10 +694,16 @@ export default function ProductionPage() {
   // Calculate total quantity across all valid rows
   const totalQuantity = useMemo(() => {
     return rows.reduce((sum, r) => {
-      const q = parseInt(r.quantity, 10);
-      return sum + (!isNaN(q) && q > 0 ? q : 0);
+      const q = parseFloat(r.quantity);
+      if (isNaN(q) || q <= 0) return sum;
+      if (isF37) {
+        const m = models.find((item) => item.id === r.model_id);
+        const rate = extractPadsPerSilli(m);
+        return sum + Math.round(q * rate);
+      }
+      return sum + Math.round(q);
     }, 0);
-  }, [rows]);
+  }, [rows, isF37, models]);
 
   // Form submission
   const handleSubmitProduction = async (e) => {
@@ -709,20 +716,30 @@ export default function ProductionPage() {
     }
 
     const validEntries = [];
+    const silliNotes = [];
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
       if (!row.model_id) {
         showToast(`Please choose a model for Row #${i + 1}`, 'warning');
         return;
       }
-      const qty = parseInt(row.quantity, 10);
-      if (isNaN(qty) || qty <= 0) {
-        showToast(`Quantity for Row #${i + 1} must be a number greater than 0`, 'warning');
+      const rawQty = parseFloat(row.quantity);
+      if (isNaN(rawQty) || rawQty <= 0) {
+        showToast(`${isF37 ? 'Silli quantity' : 'Quantity'} for Row #${i + 1} must be greater than 0`, 'warning');
         return;
       }
+
+      let finalQty = Math.round(rawQty);
+      if (isF37) {
+        const m = models.find((item) => item.id === row.model_id);
+        const rate = extractPadsPerSilli(m);
+        finalQty = Math.round(rawQty * rate);
+        silliNotes.push(`${m?.name || 'Silli'}: ${rawQty} silli × ${rate} = ${finalQty} pads`);
+      }
+
       validEntries.push({
         model_id: row.model_id,
-        quantity: qty,
+        quantity: finalQty,
       });
     }
 
@@ -737,6 +754,10 @@ export default function ProductionPage() {
       return;
     }
 
+    const combinedRemarks = isF37 && silliNotes.length > 0
+      ? [remarks.trim(), `[Silli: ${silliNotes.join('; ')}]`].filter(Boolean).join(' ')
+      : (remarks.trim() || null);
+
     try {
       setSubmitting(true);
       const res = await fetch('/api/production', {
@@ -749,7 +770,7 @@ export default function ProductionPage() {
           thekedar_name: finalThekedar,
           plant: normalizePlant(activePlant !== ALL_PLANTS_ID ? activePlant : entryPlant),
           manpower: !isF37 && manpower !== '' && !isNaN(Number(manpower)) ? parseInt(manpower, 10) : null,
-          remarks: remarks.trim() || null,
+          remarks: combinedRemarks,
         }),
       });
 
@@ -1092,11 +1113,21 @@ export default function ProductionPage() {
                     </div>
                   )}
 
-                  {rows.map((row, index) => (
+                  {rows.map((row, index) => {
+                    const selectedRowModel = isF37 ? models.find((m) => m.id === row.model_id) : null;
+                    const rowPadsRate = isF37 ? extractPadsPerSilli(selectedRowModel) : 1;
+                    const rowSilliNum = parseFloat(row.quantity);
+                    const rowActualPads =
+                      isF37 && !isNaN(rowSilliNum) && rowSilliNum > 0
+                        ? Math.round(rowSilliNum * rowPadsRate)
+                        : 0;
+
+                    return (
                     <div
                       key={row.id}
-                      className="flex items-center gap-2 p-3 bg-gray-50/70 rounded-xl border border-gray-200"
+                      className="p-3 bg-gray-50/70 rounded-xl border border-gray-200 space-y-1.5"
                     >
+                    <div className="flex items-center gap-2">
                       {/* Searchable Model Dropdown */}
                       <div className="flex-1 min-w-0">
                         <SearchableSelect
@@ -1104,26 +1135,26 @@ export default function ProductionPage() {
                           value={row.model_id}
                           onChange={(val) => handleRowChange(row.id, 'model_id', val)}
                           onAddNew={(search) => handleOpenAddModelModal(row.id, search)}
-                          addNewLabel="Add New Model"
+                          addNewLabel={isF37 ? 'Add Silli Model' : 'Add New Model'}
                           disabled={loadingModels}
                           placeholder={
                             loadingModels
                               ? 'Loading models...'
                               : manufacturableModels.length === 0
                               ? `No models for ${entryPlant} - Click to Add`
-                              : `-- Select ${entryPlant} Model (${manufacturableModels.length} available) --`
+                              : `-- Select ${isF37 ? 'Silli' : entryPlant} Model (${manufacturableModels.length} available) --`
                           }
                           required
                         />
                       </div>
 
-                      {/* Quantity input */}
+                      {/* Quantity / Silli input */}
                       <div className="w-24 flex-shrink-0">
                         <input
                           type="number"
-                          min="1"
-                          step="1"
-                          placeholder="Qty"
+                          min={isF37 ? '0.5' : '1'}
+                          step={isF37 ? '0.5' : '1'}
+                          placeholder={isF37 ? 'Silli' : 'Qty'}
                           value={row.quantity}
                           onChange={(e) =>
                             handleRowChange(row.id, 'quantity', e.target.value)
@@ -1153,7 +1184,21 @@ export default function ProductionPage() {
                         </svg>
                       </button>
                     </div>
-                  ))}
+                    {isF37 && selectedRowModel && (
+                      <div className="flex items-center justify-between text-[11px] px-1">
+                        <span className="text-gray-500">
+                          Rate: <strong className="font-mono text-gray-800">{rowPadsRate} pads / silli</strong>
+                        </span>
+                        {rowActualPads > 0 && (
+                          <span className="font-mono font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                            Actual Output: +{rowActualPads.toLocaleString()} pads
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    </div>
+                    );
+                  })}
 
                   {/* Add Another Model Button */}
                   <button

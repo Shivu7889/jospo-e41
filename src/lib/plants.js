@@ -238,20 +238,46 @@ export function resolveTransferStatus(dispatch) {
 }
 
 /**
- * Clean model description of [MfgPlant: ...] tags
+ * Clean model description of [MfgPlant: ...] and [PadsPerSilli: ...] tags
  */
 export function cleanModelDescription(desc) {
   if (!desc) return '';
-  return desc.replace(/\[(?:MfgPlant|Plant):\s*[^\]]+\]/gi, '').trim();
+  return desc
+    .replace(/\[(?:MfgPlant|Plant):\s*[^\]]+\]/gi, '')
+    .replace(/\[PadsPerSilli:\s*[^\]]+\]/gi, '')
+    .trim();
 }
 
 /**
- * Format model description with fallback [MfgPlant: ...] tag
+ * Extract pads_per_silli for F37 Honeycomb models (defaults to 1 if not configured)
  */
-export function formatModelDescription(desc, plant) {
+export function extractPadsPerSilli(modelOrDesc) {
+  if (modelOrDesc && typeof modelOrDesc === 'object' && modelOrDesc.pads_per_silli !== undefined && modelOrDesc.pads_per_silli !== null) {
+    const n = Number(modelOrDesc.pads_per_silli);
+    if (!Number.isNaN(n) && n > 0) return n;
+  }
+  const desc = typeof modelOrDesc === 'string' ? modelOrDesc : modelOrDesc?.description;
+  if (desc) {
+    const match = String(desc).match(/\[PadsPerSilli:\s*([0-9]+(?:\.[0-9]+)?)\]/i);
+    if (match && match[1]) {
+      const n = Number(match[1]);
+      if (!Number.isNaN(n) && n > 0) return n;
+    }
+  }
+  return 1;
+}
+
+/**
+ * Format model description with fallback [MfgPlant: ...] and optional [PadsPerSilli: ...] tags
+ */
+export function formatModelDescription(desc, plant, padsPerSilli = null) {
   const clean = cleanModelDescription(desc);
-  const tag = `[MfgPlant: ${normalizePlant(plant)}]`;
-  return clean ? `${tag} ${clean}` : tag;
+  const tags = [`[MfgPlant: ${normalizePlant(plant)}]`];
+  if (padsPerSilli !== null && padsPerSilli !== undefined && Number(padsPerSilli) > 0) {
+    tags.push(`[PadsPerSilli: ${Number(padsPerSilli)}]`);
+  }
+  const tagStr = tags.join(' ');
+  return clean ? `${tagStr} ${clean}` : tagStr;
 }
 
 /**

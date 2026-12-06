@@ -8,7 +8,7 @@ import QRGenerator from '@/components/QRGenerator';
 import BatchQRPrintModal from '@/components/BatchQRPrintModal';
 import { useToast } from '@/components/Toast';
 import { usePlant } from '@/contexts/PlantContext';
-import { ALL_PLANTS_ID, getPlantMeta } from '@/lib/plants';
+import { ALL_PLANTS_ID, getPlantMeta, extractPadsPerSilli } from '@/lib/plants';
 
 export default function ModelsPage() {
   const { showToast } = useToast();
@@ -21,6 +21,7 @@ export default function ModelsPage() {
   const [code, setCode] = useState('');
   const [description, setDescription] = useState('');
   const [qrData, setQrData] = useState('');
+  const [padsPerSilli, setPadsPerSilli] = useState('1');
   const [manufacturingPlant, setManufacturingPlant] = useState(activePlant || 'E41 G2');
   const [codeManuallyEdited, setCodeManuallyEdited] = useState(false);
   const [qrManuallyEdited, setQrManuallyEdited] = useState(false);
@@ -52,6 +53,7 @@ export default function ModelsPage() {
   const [editDescription, setEditDescription] = useState('');
   const [editQrData, setEditQrData] = useState('');
   const [editManufacturingPlant, setEditManufacturingPlant] = useState('E41 G2');
+  const [editPadsPerSilli, setEditPadsPerSilli] = useState('1');
   const [savingEdit, setSavingEdit] = useState(false);
 
   // Delete Model Modal State
@@ -176,6 +178,7 @@ export default function ModelsPage() {
     try {
       setSubmitting(true);
       const targetPlant = isOwnerConsolidated ? manufacturingPlant : (activePlant || 'E41 G2');
+      const parsedPads = targetPlant === 'F37' ? Math.max(1, Number(padsPerSilli) || 1) : undefined;
       const res = await fetch('/api/models', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -185,6 +188,7 @@ export default function ModelsPage() {
           description: description.trim() || null,
           qr_data: qrData.trim(),
           manufacturing_plant: targetPlant,
+          ...(parsedPads ? { pads_per_silli: parsedPads } : {}),
         }),
       });
 
@@ -209,6 +213,7 @@ export default function ModelsPage() {
       setCode('');
       setDescription('');
       setQrData('');
+      setPadsPerSilli('1');
       setManufacturingPlant(activePlant || 'E41 G2');
       setCodeManuallyEdited(false);
       setQrManuallyEdited(false);
@@ -295,6 +300,7 @@ export default function ModelsPage() {
     setEditDescription(model.description || '');
     setEditQrData(model.qr_data || '');
     setEditManufacturingPlant(model.manufacturing_plant || activePlant || 'E41 G2');
+    setEditPadsPerSilli(String(extractPadsPerSilli(model)));
   };
 
   // Submit Model Edit
@@ -319,6 +325,7 @@ export default function ModelsPage() {
       const targetEditPlant = isOwnerConsolidated
         ? editManufacturingPlant
         : (editingModel.manufacturing_plant || activePlant || 'E41 G2');
+      const parsedPads = targetEditPlant === 'F37' ? Math.max(1, Number(editPadsPerSilli) || 1) : undefined;
       const res = await fetchWithRetry('/api/models', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -329,6 +336,7 @@ export default function ModelsPage() {
           description: editDescription.trim() || null,
           qr_data: editQrData.trim() || null,
           manufacturing_plant: targetEditPlant,
+          ...(parsedPads ? { pads_per_silli: parsedPads } : {}),
         }),
       });
 
@@ -450,6 +458,20 @@ export default function ModelsPage() {
             {val}
           </span>
         ),
+      });
+    } else {
+      cols.push({
+        key: 'pads_per_silli',
+        label: 'Pads / Silli',
+        align: 'center',
+        render: (_, row) => {
+          const rate = extractPadsPerSilli(row);
+          return (
+            <span className="font-mono text-xs font-bold text-orange-800 bg-orange-50 px-2.5 py-1 rounded-full border border-orange-200">
+              {rate} pads / silli
+            </span>
+          );
+        },
       });
     }
 
@@ -648,7 +670,7 @@ export default function ModelsPage() {
           </div>
 
           <form onSubmit={handleCreateModel} className="space-y-4">
-            <div className={`grid grid-cols-1 ${isF37 ? 'md:grid-cols-2' : 'md:grid-cols-2 lg:grid-cols-5'} gap-4`}>
+            <div className={`grid grid-cols-1 ${isF37 ? 'md:grid-cols-3' : 'md:grid-cols-2 lg:grid-cols-5'} gap-4`}>
               {/* Model Name */}
               <div>
                 <label className="label">
@@ -666,6 +688,28 @@ export default function ModelsPage() {
                   {isF37 ? 'Enter Silli model name' : 'Official product display name'}
                 </span>
               </div>
+
+              {/* Pads Per Silli (F37 Honeycomb) */}
+              {(isF37 || manufacturingPlant === 'F37') && (
+                <div>
+                  <label className="label">
+                    Pads Per Silli <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    placeholder="e.g. 12"
+                    value={padsPerSilli}
+                    onChange={(e) => setPadsPerSilli(e.target.value)}
+                    className="input-field font-mono font-bold"
+                    required
+                  />
+                  <span className="text-[11px] text-gray-400 mt-1 block">
+                    1 silli = how many pads?
+                  </span>
+                </div>
+              )}
 
               {/* Model Code (Hidden for F37) */}
               {!isF37 && (
@@ -1055,6 +1099,28 @@ export default function ModelsPage() {
                     required
                   />
                 </div>
+
+                {/* Pads Per Silli (F37 Honeycomb) */}
+                {(isF37 || editManufacturingPlant === 'F37') && (
+                  <div>
+                    <label className="text-xs font-bold text-gray-700 block mb-1">
+                      Pads Per Silli <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={editPadsPerSilli}
+                      onChange={(e) => setEditPadsPerSilli(e.target.value)}
+                      placeholder="e.g. 12"
+                      className="input-field text-sm font-mono font-bold bg-white"
+                      required
+                    />
+                    <span className="text-[10px] text-gray-400 mt-0.5 block">
+                      Number of pads produced from 1 silli of this model
+                    </span>
+                  </div>
+                )}
 
                 {/* Model Code & QR Data (Hidden for F37) */}
                 {!(isF37 || editManufacturingPlant === 'F37') && (

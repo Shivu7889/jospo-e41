@@ -4,6 +4,7 @@ import {
   normalizePlant,
   resolveModelManufacturingPlant,
   formatModelDescription,
+  extractPadsPerSilli,
   isModelManufacturableAtPlant,
   isModelVisibleInPlantStock,
   DEFAULT_PLANT_ID,
@@ -105,6 +106,7 @@ export async function GET(request) {
       return {
         ...m,
         manufacturing_plant: resolvedPlant,
+        pads_per_silli: extractPadsPerSilli(m),
         current_stock: stockMap[m.id] ?? 0,
       };
     });
@@ -168,7 +170,7 @@ export async function POST(request) {
     const { supabase } = auth;
 
     const body = await request.json();
-    const { name, code, description, qr_data, manufacturing_plant } = body;
+    const { name, code, description, qr_data, manufacturing_plant, pads_per_silli } = body;
 
     const trimmedName = typeof name === 'string' ? name.trim() : '';
     const trimmedCode = typeof code === 'string' ? code.trim().toUpperCase() : '';
@@ -181,7 +183,11 @@ export async function POST(request) {
 
     const userPlant = auth.employee?.plant ? normalizePlant(auth.employee.plant) : null;
     const assignedPlant = normalizePlant(manufacturing_plant || userPlant || DEFAULT_PLANT_ID);
-    const formattedDesc = formatModelDescription(description || '', assignedPlant);
+    const parsedPadsPerSilli =
+      pads_per_silli !== undefined && pads_per_silli !== null && Number(pads_per_silli) > 0
+        ? Number(pads_per_silli)
+        : null;
+    const formattedDesc = formatModelDescription(description || '', assignedPlant, parsedPadsPerSilli);
 
     if (!trimmedName) {
       return NextResponse.json(
@@ -281,6 +287,7 @@ export async function POST(request) {
         model: {
           ...newModel,
           manufacturing_plant: assignedPlant,
+          pads_per_silli: extractPadsPerSilli(newModel),
           current_stock: 0,
         },
       },
@@ -309,7 +316,7 @@ export async function PATCH(request) {
     const adminDb = createAdminSupabase() || supabase;
 
     const body = await request.json();
-    const { id, is_active, name, description, code, qr_data, manufacturing_plant } = body;
+    const { id, is_active, name, description, code, qr_data, manufacturing_plant, pads_per_silli } = body;
 
     if (!id) {
       return NextResponse.json(
@@ -364,10 +371,17 @@ export async function PATCH(request) {
       updatePayload.manufacturing_plant = assignedPlant;
     }
 
-    if (typeof description !== 'undefined' || assignedPlant) {
+    const parsedPadsPerSilli =
+      pads_per_silli !== undefined && pads_per_silli !== null && Number(pads_per_silli) > 0
+        ? Number(pads_per_silli)
+        : null;
+
+    if (typeof description !== 'undefined' || assignedPlant || parsedPadsPerSilli !== null) {
       const baseDesc = typeof description !== 'undefined' ? description : '';
       if (assignedPlant) {
-        updatePayload.description = formatModelDescription(baseDesc, assignedPlant);
+        updatePayload.description = formatModelDescription(baseDesc, assignedPlant, parsedPadsPerSilli);
+      } else if (parsedPadsPerSilli !== null) {
+        updatePayload.description = formatModelDescription(baseDesc, DEFAULT_PLANT_ID, parsedPadsPerSilli);
       } else if (typeof description !== 'undefined') {
         updatePayload.description = description ? description.trim() : null;
       }
@@ -404,6 +418,7 @@ export async function PATCH(request) {
       model: {
         ...updatedModel,
         manufacturing_plant: resolveModelManufacturingPlant(updatedModel),
+        pads_per_silli: extractPadsPerSilli(updatedModel),
       },
     });
   } catch (error) {
