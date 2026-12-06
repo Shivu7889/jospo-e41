@@ -420,7 +420,7 @@ function NewDispatchContent() {
 
       // 3. Fallback to direct supabase query strictly scoped by plant
       if (loadedModels.length === 0 && supabase) {
-        if (plantToLoad === 'C116' || plantToLoad === 'F37') {
+        if (plantToLoad === 'C116') {
           // Only load models belonging to this independent plant
           const { data: plantModels } = await supabase
             .from('cooler_models')
@@ -2487,7 +2487,7 @@ function NewDispatchContent() {
                   type="button"
                   onClick={() => {
                     setDispatchType('party');
-                    if (['E41 G2', 'D4', 'C116', 'F37'].includes(destination)) {
+                    if (['E41 G2', 'D4', 'C116'].includes(destination)) {
                       setDestination('');
                     }
                   }}
@@ -2521,7 +2521,7 @@ function NewDispatchContent() {
                   type="button"
                   onClick={() => {
                     setDispatchType('local');
-                    if (!destination || destination === 'Party' || !['E41 G2', 'D4', 'C116', 'F37'].includes(destination)) {
+                    if (!destination || destination === 'Party' || !['E41 G2', 'D4', 'C116'].includes(destination)) {
                       const defaultDest = (fromLocation === 'E41 G2' || fromLocation === 'C116') ? 'D4' : (getOtherPlants(fromLocation)[0]?.id || 'E41 G2');
                       setDestination(defaultDest);
                     }

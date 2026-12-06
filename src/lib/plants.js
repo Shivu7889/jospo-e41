@@ -40,17 +40,6 @@ export const PLANTS = [
     badgeClass: 'bg-amber-50 text-amber-700 border-amber-200',
     description: 'Unit 3 Manufacturing Facility',
   },
-  {
-    id: 'F37',
-    name: 'F37 Honeycomb',
-    code: 'F37',
-    shortName: 'F37',
-    color: 'orange',
-    icon: '🏭',
-    tagColor: 'bg-orange-100 text-orange-800 border-orange-200',
-    badgeClass: 'bg-orange-50 text-orange-700 border-orange-200',
-    description: 'Honeycomb Manufacturing Facility',
-  },
 ];
 
 export const ALL_PLANTS_ID = 'ALL';
@@ -71,14 +60,13 @@ export function isInboundEnabledForPlant(plantId) {
 }
 
 /**
- * Normalizes any plant string (e.g. 'Jospo E41', 'E41', 'E41 G2', 'D4', 'C116', 'F37')
- * into the canonical ID: 'E41 G2', 'D4', 'C116', 'F37', or 'ALL'.
+ * Normalizes any plant string (e.g. 'Jospo E41', 'E41', 'E41 G2', 'D4', 'C116')
+ * into the canonical ID: 'E41 G2', 'D4', 'C116', or 'ALL'.
  */
 export function normalizePlant(plantStr) {
   if (!plantStr) return DEFAULT_PLANT_ID;
   const str = String(plantStr).trim().toUpperCase();
   if (str === 'ALL') return ALL_PLANTS_ID;
-  if (str.includes('F37') || str.includes('F-37') || str.includes('HONEYCOMB')) return 'F37';
   if (str.includes('D4')) return 'D4';
   if (str.includes('C116') || str.includes('C-116')) return 'C116';
   if (str.includes('E41') || str.includes('E-41') || str.includes('JOSPO')) return 'E41 G2';
@@ -194,7 +182,7 @@ export function resolveDestinationPlant(dispatch) {
   // Try matching destination text
   if (!candidate && dispatch?.destination) {
     const norm = normalizePlant(dispatch.destination);
-    if (['E41 G2', 'D4', 'C116', 'F37'].includes(norm)) {
+    if (['E41 G2', 'D4', 'C116'].includes(norm)) {
       candidate = norm;
     }
   }

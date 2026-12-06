@@ -65,7 +65,7 @@ export async function GET(request) {
       const dest = (d.destination || '').trim();
       if (!dest) return;
       const upper = dest.toUpperCase();
-      if (upper === 'E41 G2' || upper === 'D4' || upper === 'C116' || upper === 'F37') return;
+      if (upper === 'E41 G2' || upper === 'D4' || upper === 'C116') return;
       const norm = normalizePartyName(dest);
       if (!seenNorm.has(norm)) {
         seenNorm.add(norm);

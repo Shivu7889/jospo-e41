@@ -30,7 +30,7 @@ export async function fetchAllPaginated(buildQuery) {
  * RPC unavailability for 5 minutes to avoid wasted 404 round-trips.
  */
 export async function fetchAggregatedStockByPlant(supabase) {
-  const stockMapByPlant = { 'E41 G2': {}, 'D4': {}, 'C116': {}, 'F37': {}, total: {} };
+  const stockMapByPlant = { 'E41 G2': {}, 'D4': {}, 'C116': {}, total: {} };
 
   // 1. Fast path: PostgreSQL GROUP BY RPC (returns ~30-90 summary rows instead of all ledger rows)
   if (Date.now() > rpcUnavailableUntil) {

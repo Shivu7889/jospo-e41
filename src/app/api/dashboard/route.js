@@ -173,21 +173,19 @@ export async function GET(request) {
     });
 
     let totalStock = 0;
-    const plantBreakdown = targetPlant === ALL_PLANTS_ID ? { 'E41 G2': 0, 'D4': 0, 'C116': 0, 'F37': 0 } : null;
+    const plantBreakdown = targetPlant === ALL_PLANTS_ID ? { 'E41 G2': 0, 'D4': 0, 'C116': 0 } : null;
     const negativeStockModels = [];
 
     visibleModels.forEach((m) => {
       const e41Qty = stockMapByPlant['E41 G2'][m.id] || 0;
       const d4Qty = stockMapByPlant['D4'][m.id] || 0;
       const c116Qty = stockMapByPlant['C116'][m.id] || 0;
-      const f37Qty = stockMapByPlant['F37']?.[m.id] || 0;
       const totalQty = stockMapByPlant.total[m.id] || 0;
 
       let effectiveQty = totalQty;
       if (targetPlant === 'E41 G2') effectiveQty = e41Qty;
       else if (targetPlant === 'D4') effectiveQty = d4Qty;
       else if (targetPlant === 'C116') effectiveQty = c116Qty;
-      else if (targetPlant === 'F37') effectiveQty = f37Qty;
 
       totalStock += effectiveQty;
       if (effectiveQty < 0) {
@@ -203,7 +201,6 @@ export async function GET(request) {
         plantBreakdown['E41 G2'] += e41Qty;
         plantBreakdown['D4'] += d4Qty;
         plantBreakdown['C116'] += c116Qty;
-        plantBreakdown['F37'] += f37Qty;
       }
     });
 
