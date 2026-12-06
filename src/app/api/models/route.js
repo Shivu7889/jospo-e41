@@ -306,6 +306,7 @@ export async function PATCH(request) {
     const auth = await authenticateRequest({ allowedRoles: ['admin', 'owner', 'production'] });
     if (auth.error) return auth.error;
     const { supabase } = auth;
+    const adminDb = createAdminSupabase() || supabase;
 
     const body = await request.json();
     const { id, is_active, name, description, code, qr_data, manufacturing_plant } = body;
@@ -327,38 +328,35 @@ export async function PATCH(request) {
     if (typeof name === 'string' && name.trim()) {
       updatePayload.name = name.trim();
     }
-    if (typeof code === 'string' && code.trim()) {
-      const cleanCode = code.trim().toUpperCase();
-      const { data: existingCode } = await supabase
-        .from('cooler_models')
-        .select('id')
-        .eq('code', cleanCode)
-        .neq('id', id)
-        .maybeSingle();
-      if (existingCode) {
-        return NextResponse.json(
-          { success: false, error: `Model code "${cleanCode}" is already in use.` },
-          { status: 400 }
-        );
-      }
-      updatePayload.code = cleanCode;
+
+    const cleanCode = typeof code === 'string' && code.trim() ? code.trim().toUpperCase() : null;
+    const cleanQR = typeof qr_data === 'string' && qr_data.trim() ? qr_data.trim() : null;
+
+    // Parallel uniqueness checks (1 round-trip instead of 2)
+    const [codeCheck, qrCheck] = await Promise.all([
+      cleanCode
+        ? adminDb.from('cooler_models').select('id').eq('code', cleanCode).neq('id', id).maybeSingle()
+        : Promise.resolve({ data: null }),
+      cleanQR
+        ? adminDb.from('cooler_models').select('id').eq('qr_data', cleanQR).neq('id', id).maybeSingle()
+        : Promise.resolve({ data: null }),
+    ]);
+
+    if (codeCheck.data) {
+      return NextResponse.json(
+        { success: false, error: `Model code "${cleanCode}" is already in use.` },
+        { status: 400 }
+      );
     }
-    if (typeof qr_data === 'string' && qr_data.trim()) {
-      const cleanQR = qr_data.trim();
-      const { data: existingQR } = await supabase
-        .from('cooler_models')
-        .select('id')
-        .eq('qr_data', cleanQR)
-        .neq('id', id)
-        .maybeSingle();
-      if (existingQR) {
-        return NextResponse.json(
-          { success: false, error: `QR data "${cleanQR}" is already assigned to another model.` },
-          { status: 400 }
-        );
-      }
-      updatePayload.qr_data = cleanQR;
+    if (qrCheck.data) {
+      return NextResponse.json(
+        { success: false, error: `QR data "${cleanQR}" is already assigned to another model.` },
+        { status: 400 }
+      );
     }
+
+    if (cleanCode) updatePayload.code = cleanCode;
+    if (cleanQR) updatePayload.qr_data = cleanQR;
 
     let assignedPlant = null;
     if (typeof manufacturing_plant === 'string' && manufacturing_plant.trim()) {
@@ -376,7 +374,7 @@ export async function PATCH(request) {
     }
 
     let updatedModel = null;
-    let updateRes = await supabase
+    let updateRes = await adminDb
       .from('cooler_models')
       .update(updatePayload)
       .eq('id', id)
@@ -385,7 +383,7 @@ export async function PATCH(request) {
 
     if (updateRes.error && (updateRes.error.code === 'PGRST204' || updateRes.error.message?.includes('manufacturing_plant'))) {
       delete updatePayload.manufacturing_plant;
-      const fallbackUpdate = await supabase
+      const fallbackUpdate = await adminDb
         .from('cooler_models')
         .update(updatePayload)
         .eq('id', id)
@@ -456,30 +454,25 @@ export async function DELETE(request) {
       );
     }
 
-    // 1. Fetch the model to delete
-    const { data: model, error: fetchErr } = await adminDb
-      .from('cooler_models')
-      .select('id, name, code')
-      .eq('id', id)
-      .maybeSingle();
+    // 1. Fetch model & referencing foreign key counts in parallel (1 round-trip)
+    const [modelRes, prodRes, dispRes, stockRes] = await Promise.all([
+      adminDb.from('cooler_models').select('id, name, code').eq('id', id).maybeSingle(),
+      adminDb.from('production_entries').select('id', { count: 'exact', head: true }).eq('model_id', id),
+      adminDb.from('dispatch_items').select('id', { count: 'exact', head: true }).eq('model_id', id),
+      adminDb.from('stock_transactions').select('id', { count: 'exact', head: true }).eq('model_id', id),
+    ]);
 
-    if (fetchErr) {
-      throw fetchErr;
+    if (modelRes.error) {
+      throw modelRes.error;
     }
 
+    const model = modelRes.data;
     if (!model) {
       return NextResponse.json(
         { success: false, error: 'Cooler model not found or already deleted.' },
         { status: 404 }
       );
     }
-
-    // 2. Check for referencing foreign key records
-    const [prodRes, dispRes, stockRes] = await Promise.all([
-      adminDb.from('production_entries').select('id', { count: 'exact', head: true }).eq('model_id', id),
-      adminDb.from('dispatch_items').select('id', { count: 'exact', head: true }).eq('model_id', id),
-      adminDb.from('stock_transactions').select('id', { count: 'exact', head: true }).eq('model_id', id),
-    ]);
 
     const prodCount = prodRes.count || 0;
     const dispCount = dispRes.count || 0;
@@ -502,34 +495,18 @@ export async function DELETE(request) {
       );
     }
 
-    // 3. If force is true and records exist, delete dependent records in reverse dependency order
+    // 2. If force is true and records exist, delete dependent records in parallel
     if (totalRecords > 0 && force) {
-      if (stockCount > 0) {
-        const { error: stockDelErr } = await adminDb
-          .from('stock_transactions')
-          .delete()
-          .eq('model_id', id);
-        if (stockDelErr) throw stockDelErr;
-      }
-
-      if (dispCount > 0) {
-        const { error: dispDelErr } = await adminDb
-          .from('dispatch_items')
-          .delete()
-          .eq('model_id', id);
-        if (dispDelErr) throw dispDelErr;
-      }
-
-      if (prodCount > 0) {
-        const { error: prodDelErr } = await adminDb
-          .from('production_entries')
-          .delete()
-          .eq('model_id', id);
-        if (prodDelErr) throw prodDelErr;
-      }
+      const delTasks = [];
+      if (stockCount > 0) delTasks.push(adminDb.from('stock_transactions').delete().eq('model_id', id));
+      if (dispCount > 0) delTasks.push(adminDb.from('dispatch_items').delete().eq('model_id', id));
+      if (prodCount > 0) delTasks.push(adminDb.from('production_entries').delete().eq('model_id', id));
+      const delResults = await Promise.all(delTasks);
+      const firstErr = delResults.find((r) => r.error)?.error;
+      if (firstErr) throw firstErr;
     }
 
-    // 4. Delete the cooler model
+    // 3. Delete the cooler model
     const { error: delErr } = await adminDb
       .from('cooler_models')
       .delete()

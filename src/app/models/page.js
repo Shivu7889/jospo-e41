@@ -229,13 +229,23 @@ export default function ModelsPage() {
     setDeleteConfirmInfo(null);
   };
 
+  const fetchWithRetry = async (url, options) => {
+    try {
+      return await fetch(url, options);
+    } catch (err) {
+      // Retry once on transient network / cold-lambda connection drop
+      await new Promise((r) => setTimeout(r, 350));
+      return await fetch(url, options);
+    }
+  };
+
   // Confirm Model Deletion (supports force delete for linked records)
   const handleConfirmDelete = async (force = false) => {
     if (!deletingModel) return;
 
     try {
       setIsDeleting(true);
-      const res = await fetch('/api/models', {
+      const res = await fetchWithRetry('/api/models', {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -255,16 +265,23 @@ export default function ModelsPage() {
 
       showToast(`Model "${deletingModel.code}" deleted successfully.`, 'success');
 
-      // Optimistically remove model immediately from the list
-      setModels((prev) => prev.filter((m) => m.id !== deletingModel.id));
+      // Optimistically remove model immediately from the list & cache
+      const deletedId = deletingModel.id;
+      setModels((prev) => {
+        const next = prev.filter((m) => m.id !== deletedId);
+        try {
+          if (typeof window !== 'undefined') {
+            sessionStorage.setItem(`jospo_cached_models_page_${activePlant}_${filterActiveOnly}`, JSON.stringify(next));
+          }
+        } catch (e) {}
+        return next;
+      });
       setDeletingModel(null);
       setDeleteConfirmInfo(null);
-
-      // Silently refresh models to sync state
-      fetchModels(true);
     } catch (err) {
       console.error('Delete model error:', err);
-      showToast(err.message || 'Failed to delete model', 'error');
+      const msg = err.message === 'Failed to fetch' ? 'Network timeout while deleting. Please try again.' : (err.message || 'Failed to delete model');
+      showToast(msg, 'error');
     } finally {
       setIsDeleting(false);
     }
@@ -302,7 +319,7 @@ export default function ModelsPage() {
       const targetEditPlant = isOwnerConsolidated
         ? editManufacturingPlant
         : (editingModel.manufacturing_plant || activePlant || 'E41 G2');
-      const res = await fetch('/api/models', {
+      const res = await fetchWithRetry('/api/models', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -321,8 +338,8 @@ export default function ModelsPage() {
       }
 
       showToast(`Model "${trimmedCode}" updated successfully`, 'success');
-      setModels((prev) =>
-        prev.map((m) =>
+      setModels((prev) => {
+        const next = prev.map((m) =>
           m.id === editingModel.id
             ? {
                 ...m,
@@ -331,12 +348,19 @@ export default function ModelsPage() {
                 current_stock: m.current_stock, // Preserve calculated stock
               }
             : m
-        )
-      );
+        );
+        try {
+          if (typeof window !== 'undefined') {
+            sessionStorage.setItem(`jospo_cached_models_page_${activePlant}_${filterActiveOnly}`, JSON.stringify(next));
+          }
+        } catch (e) {}
+        return next;
+      });
       setEditingModel(null);
     } catch (err) {
       console.error('Save model edit error:', err);
-      showToast(err.message || 'Error updating model', 'error');
+      const msg = err.message === 'Failed to fetch' ? 'Network timeout while saving. Please try again.' : (err.message || 'Error updating model');
+      showToast(msg, 'error');
     } finally {
       setSavingEdit(false);
     }
