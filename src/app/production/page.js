@@ -1391,48 +1391,50 @@ export default function ProductionPage() {
                     key={category.thekedar}
                     className="rounded-xl border border-gray-200 bg-white shadow-sm overflow-hidden"
                   >
-                    {/* Thekedar Category Header */}
-                    <div className="bg-gradient-to-r from-amber-500/10 via-amber-100/40 to-transparent p-3 sm:px-4 sm:py-3 border-b border-amber-200/70 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                      <div className="flex items-center space-x-2.5">
-                        <div className="w-8 h-8 rounded-lg bg-amber-100 text-amber-800 flex items-center justify-center text-base font-bold shadow-sm border border-amber-200">
-                          👷
-                        </div>
-                        <div>
-                          <div className="flex items-center space-x-2.5 flex-wrap gap-y-1">
-                            <h3 className="text-sm font-extrabold text-amber-950 flex items-center space-x-2">
-                              <span>{category.thekedar}</span>
-                              <span className="text-[10px] bg-amber-100 text-amber-900 font-bold px-2 py-0.5 rounded-full border border-amber-300">
-                                {category.entries.length} {category.entries.length === 1 ? 'model' : 'models'}
-                              </span>
-                            </h3>
+                    {/* Thekedar Category Header (Hidden for F37) */}
+                    {!isF37 && (
+                      <div className="bg-gradient-to-r from-amber-500/10 via-amber-100/40 to-transparent p-3 sm:px-4 sm:py-3 border-b border-amber-200/70 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                        <div className="flex items-center space-x-2.5">
+                          <div className="w-8 h-8 rounded-lg bg-amber-100 text-amber-800 flex items-center justify-center text-base font-bold shadow-sm border border-amber-200">
+                            👷
+                          </div>
+                          <div>
+                            <div className="flex items-center space-x-2.5 flex-wrap gap-y-1">
+                              <h3 className="text-sm font-extrabold text-amber-950 flex items-center space-x-2">
+                                <span>{category.thekedar}</span>
+                                <span className="text-[10px] bg-amber-100 text-amber-900 font-bold px-2 py-0.5 rounded-full border border-amber-300">
+                                  {category.entries.length} {category.entries.length === 1 ? 'model' : 'models'}
+                                </span>
+                              </h3>
 
-                            {/* The ONE Edit button at the name of each Thekedar */}
-                            <button
-                              type="button"
-                              onClick={() => handleOpenThekedarBatchEdit(category)}
-                              className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-sm transition-colors border border-amber-700/20 active:scale-95"
-                              title={`Edit production sheet for ${category.thekedar} (change quantities, remove or add models)`}
-                            >
-                              <span>✏️</span>
-                              <span>Edit Sheet</span>
-                            </button>
+                              {/* The ONE Edit button at the name of each Thekedar */}
+                              <button
+                                type="button"
+                                onClick={() => handleOpenThekedarBatchEdit(category)}
+                                className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-sm transition-colors border border-amber-700/20 active:scale-95"
+                                title={`Edit production sheet for ${category.thekedar} (change quantities, remove or add models)`}
+                              >
+                                <span>✏️</span>
+                                <span>Edit Sheet</span>
+                              </button>
+                            </div>
                           </div>
                         </div>
-                      </div>
 
-                      <div className="flex items-center space-x-2 text-xs">
-                        {category.manpower && (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-lg text-xs font-semibold bg-white text-indigo-800 border border-indigo-200 shadow-sm">
-                            👥 {category.manpower} {category.manpower === 1 ? 'worker' : 'workers'}
+                        <div className="flex items-center space-x-2 text-xs">
+                          {category.manpower && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-lg text-xs font-semibold bg-white text-indigo-800 border border-indigo-200 shadow-sm">
+                              👥 {category.manpower} {category.manpower === 1 ? 'worker' : 'workers'}
+                            </span>
+                          )}
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg text-xs font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200 shadow-sm">
+                            +{category.totalUnits.toLocaleString()} units
                           </span>
-                        )}
-                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg text-xs font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200 shadow-sm">
-                          +{category.totalUnits.toLocaleString()} units
-                        </span>
+                        </div>
                       </div>
-                    </div>
+                    )}
 
-                    {/* Desktop & Tablet Table for this Thekedar */}
+                    {/* Desktop & Tablet Table */}
                     <div className="hidden sm:block">
                       <table className="w-full divide-y divide-gray-100 text-xs">
                         <thead>
@@ -1441,17 +1443,19 @@ export default function ProductionPage() {
                             {activePlant === ALL_PLANTS_ID && (
                               <th scope="col" className="px-3 py-2 text-left w-24">Plant</th>
                             )}
-                            <th scope="col" className="px-3 py-2 text-left">Cooler Model</th>
-                            <th scope="col" className="px-3 py-2 text-center w-24">Manpower</th>
-                            <th scope="col" className="px-3 py-2 text-right w-24">Quantity</th>
-                            <th scope="col" className="px-3 py-2 text-right w-28">Actions</th>
+                            <th scope="col" className="px-3 py-2 text-left">{isF37 ? 'Silli Model' : 'Cooler Model'}</th>
+                            {!isF37 && (
+                              <th scope="col" className="px-3 py-2 text-center w-24">Manpower</th>
+                            )}
+                            <th scope="col" className="px-3 py-2 text-right w-24">{isF37 ? 'Pads' : 'Quantity'}</th>
+                            <th scope="col" className="px-3 py-2 text-right w-32">Actions</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-100 bg-white">
                           {category.entries.map((row, idx) => {
                             const isToday = isEntryFromToday(row);
                             const isAuthor = !row.employee_id || row.employee_id === employee?.id;
-                            const canModify = isAdmin || (isToday && isAuthor);
+                            const canModify = isAdmin || (isToday && isAuthor) || isF37;
 
                             return (
                               <tr key={row.id || idx} className="hover:bg-gray-50/60 transition-colors">
@@ -1491,16 +1495,18 @@ export default function ProductionPage() {
                                   )}
                                 </td>
 
-                                {/* Manpower */}
-                                <td className="px-3 py-2.5 text-center whitespace-nowrap">
-                                  {row.manpower ? (
-                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-indigo-50 text-indigo-700 border border-indigo-200">
-                                      👥 {row.manpower}
-                                    </span>
-                                  ) : (
-                                    <span className="text-gray-300 text-xs">—</span>
-                                  )}
-                                </td>
+                                {/* Manpower (Hidden for F37) */}
+                                {!isF37 && (
+                                  <td className="px-3 py-2.5 text-center whitespace-nowrap">
+                                    {row.manpower ? (
+                                      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                        👥 {row.manpower}
+                                      </span>
+                                    ) : (
+                                      <span className="text-gray-300 text-xs">—</span>
+                                    )}
+                                  </td>
+                                )}
 
                                 {/* Quantity */}
                                 <td className="px-3 py-2.5 text-right whitespace-nowrap">
@@ -1513,15 +1519,17 @@ export default function ProductionPage() {
                                 <td className="px-3 py-2.5 text-right whitespace-nowrap">
                                   {canModify ? (
                                     <div className="flex items-center justify-end gap-1.5">
-                                      <button
-                                        type="button"
-                                        onClick={() => handleOpenEditModal(row)}
-                                        className="px-2 py-1 text-indigo-700 hover:text-indigo-900 hover:bg-indigo-50 rounded transition-colors text-xs font-bold flex items-center space-x-0.5 border border-indigo-200 shadow-sm"
-                                        title="Edit entry (model, quantity, date)"
-                                      >
-                                        <span>✏️</span>
-                                        <span>Edit</span>
-                                      </button>
+                                      {isF37 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleOpenEditModal(row)}
+                                          className="px-2 py-1 text-indigo-700 hover:text-indigo-900 hover:bg-indigo-50 rounded transition-colors text-xs font-bold flex items-center space-x-0.5 border border-indigo-200 shadow-sm"
+                                          title="Edit entry (model, quantity, date)"
+                                        >
+                                          <span>✏️</span>
+                                          <span>Edit</span>
+                                        </button>
+                                      )}
                                       <button
                                         type="button"
                                         onClick={() => setDeletingEntry(row)}
@@ -1549,12 +1557,12 @@ export default function ProductionPage() {
                       </table>
                     </div>
 
-                    {/* Mobile Cards for this Thekedar */}
+                    {/* Mobile Cards */}
                     <div className="block sm:hidden divide-y divide-gray-100">
                       {category.entries.map((row, idx) => {
                         const isToday = isEntryFromToday(row);
                         const isAuthor = !row.employee_id || row.employee_id === employee?.id;
-                        const canModify = isAdmin || (isToday && isAuthor);
+                        const canModify = isAdmin || (isToday && isAuthor) || isF37;
 
                         return (
                           <div key={row.id || idx} className="p-3 hover:bg-gray-50/60 transition-colors space-y-2">
@@ -1580,7 +1588,7 @@ export default function ProductionPage() {
                                       </span>
                                     </>
                                   )}
-                                  {row.manpower && (
+                                  {!isF37 && row.manpower && (
                                     <>
                                       <span>•</span>
                                       <span className="text-indigo-700 font-medium">👥 {row.manpower} workers</span>
@@ -1596,20 +1604,22 @@ export default function ProductionPage() {
 
                               <div className="flex flex-col items-end space-y-1.5 flex-shrink-0">
                                 <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
-                                  +{Number(row.quantity).toLocaleString()} units
+                                  +{Number(row.quantity).toLocaleString()} {isF37 ? 'pads' : 'units'}
                                 </span>
 
                                 {canModify ? (
                                   <div className="flex items-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleOpenEditModal(row)}
-                                      className="px-2 py-0.5 text-indigo-700 hover:bg-indigo-50 rounded border border-indigo-200 text-xs font-bold flex items-center space-x-0.5"
-                                      title="Edit entry"
-                                    >
-                                      <span>✏️</span>
-                                      <span>Edit</span>
-                                    </button>
+                                    {isF37 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenEditModal(row)}
+                                        className="px-2 py-0.5 text-indigo-700 hover:bg-indigo-50 rounded border border-indigo-200 text-xs font-bold flex items-center space-x-0.5"
+                                        title="Edit entry"
+                                      >
+                                        <span>✏️</span>
+                                        <span>Edit</span>
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       onClick={() => setDeletingEntry(row)}
@@ -1788,10 +1798,10 @@ export default function ProductionPage() {
                 </div>
 
                 {/* Quantity & Manpower */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className={`grid grid-cols-1 ${isF37 ? '' : 'sm:grid-cols-2'} gap-3`}>
                   <div>
                     <label className="text-xs font-bold text-gray-700 block mb-1">
-                      Quantity (Units Manufactured) <span className="text-red-500">*</span>
+                      {isF37 ? 'Actual Pads Quantity' : 'Quantity (Units Manufactured)'} <span className="text-red-500">*</span>
                     </label>
                     <input
                       type="number"
@@ -1804,27 +1814,29 @@ export default function ProductionPage() {
                       required
                     />
                   </div>
-                  <div>
-                    <label className="text-xs font-bold text-gray-700 block mb-1">
-                      👥 Manpower (Workers)
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      step="1"
-                      value={editManpower}
-                      onChange={(e) => setEditManpower(e.target.value)}
-                      className="input-field text-sm font-bold font-mono bg-white"
-                      placeholder="e.g. 8"
-                    />
-                  </div>
+                  {!isF37 && (
+                    <div>
+                      <label className="text-xs font-bold text-gray-700 block mb-1">
+                        👥 Manpower (Workers)
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        value={editManpower}
+                        onChange={(e) => setEditManpower(e.target.value)}
+                        className="input-field text-sm font-bold font-mono bg-white"
+                        placeholder="e.g. 8"
+                      />
+                    </div>
+                  )}
                 </div>
                 <span className="text-[11px] text-gray-400 -mt-2 block">
                   Current stock balance will automatically adjust to reflect the new count.
                 </span>
 
                 {/* Production Date & Thekedar (Contractor) */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className={`grid grid-cols-1 ${isF37 ? '' : 'sm:grid-cols-2'} gap-3`}>
                   <div>
                     <label className="text-xs font-bold text-gray-700 block mb-1">
                       📅 Production Date <span className="text-red-500">*</span>
@@ -1837,27 +1849,29 @@ export default function ProductionPage() {
                       required
                     />
                   </div>
-                  <div>
-                    <label className="text-xs font-bold text-gray-700 block mb-1">
-                      Thekedar (Assembly Contractor) <span className="text-red-500">*</span>
-                    </label>
-                    <select
-                      value={editThekedar}
-                      onChange={(e) => setEditThekedar(e.target.value)}
-                      className="input-field text-xs bg-white font-semibold text-gray-900"
-                      required
-                    >
-                      <option value="">-- Select Thekedar --</option>
-                      {thekedars.map((t) => (
-                        <option key={t} value={t}>
-                          👷 {t}
-                        </option>
-                      ))}
-                      {!thekedars.includes(editThekedar) && editThekedar && (
-                        <option value={editThekedar}>👷 {editThekedar}</option>
-                      )}
-                    </select>
-                  </div>
+                  {!isF37 && (
+                    <div>
+                      <label className="text-xs font-bold text-gray-700 block mb-1">
+                        Thekedar (Assembly Contractor) <span className="text-red-500">*</span>
+                      </label>
+                      <select
+                        value={editThekedar}
+                        onChange={(e) => setEditThekedar(e.target.value)}
+                        className="input-field text-xs bg-white font-semibold text-gray-900"
+                        required
+                      >
+                        <option value="">-- Select Thekedar --</option>
+                        {thekedars.map((t) => (
+                          <option key={t} value={t}>
+                            👷 {t}
+                          </option>
+                        ))}
+                        {!thekedars.includes(editThekedar) && editThekedar && (
+                          <option value={editThekedar}>👷 {editThekedar}</option>
+                        )}
+                      </select>
+                    </div>
+                  )}
                 </div>
 
                 {/* Remarks */}
@@ -1874,32 +1888,34 @@ export default function ProductionPage() {
                   />
                 </div>
 
-                {/* Missed another model hint & quick button */}
-                <div className="p-3 bg-amber-50/80 rounded-xl border border-amber-200 text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-                  <div>
-                    <p className="font-bold text-amber-950 flex items-center space-x-1">
-                      <span>💡</span>
-                      <span>Missed adding another model for {editThekedar || 'this Thekedar'}?</span>
-                    </p>
-                    <p className="text-[11px] text-amber-800 mt-0.5">
-                      You can add any additional cooler models manufactured by this Thekedar.
-                    </p>
+                {/* Missed another model hint & quick button (Hidden for F37) */}
+                {!isF37 && (
+                  <div className="p-3 bg-amber-50/80 rounded-xl border border-amber-200 text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                    <div>
+                      <p className="font-bold text-amber-950 flex items-center space-x-1">
+                        <span>💡</span>
+                        <span>Missed adding another model for {editThekedar || 'this Thekedar'}?</span>
+                      </p>
+                      <p className="text-[11px] text-amber-800 mt-0.5">
+                        You can add any additional cooler models manufactured by this Thekedar.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const th = editThekedar;
+                        const mp = editManpower;
+                        const pl = editingEntry?.plant || entryPlant;
+                        setEditingEntry(null);
+                        handleOpenAddMissedModal(th, mp, pl);
+                      }}
+                      className="inline-flex items-center justify-center space-x-1 px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-sm transition-colors whitespace-nowrap active:scale-95"
+                    >
+                      <span>➕</span>
+                      <span>Add Missed Model</span>
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const th = editThekedar;
-                      const mp = editManpower;
-                      const pl = editingEntry?.plant || entryPlant;
-                      setEditingEntry(null);
-                      handleOpenAddMissedModal(th, mp, pl);
-                    }}
-                    className="inline-flex items-center justify-center space-x-1 px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-sm transition-colors whitespace-nowrap active:scale-95"
-                  >
-                    <span>➕</span>
-                    <span>Add Missed Model</span>
-                  </button>
-                </div>
+                )}
 
                 <div className="flex items-center justify-end space-x-2 pt-3 border-t border-gray-100">
                   <button
