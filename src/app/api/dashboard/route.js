@@ -7,6 +7,7 @@ import {
   normalizePlant,
   isOwnerUser,
   isModelVisibleInPlantStock,
+  extractPadsPerSilli,
   ALL_PLANTS_ID,
 } from '@/lib/plants';
 
@@ -208,7 +209,13 @@ export async function GET(request) {
     });
 
     // 2. Calculate Today's Production & Grouped Table
+    const modelById = {};
+    (modelsRes.data || []).forEach((m) => {
+      modelById[m.id] = m;
+    });
+
     let totalProductionToday = 0;
+    let totalSilliToday = 0;
     const prodGrouped = {};
     (prodEntries || []).forEach((row) => {
       let p = normalizePlant(row.plant);
@@ -219,16 +226,24 @@ export async function GET(request) {
       if (targetPlant === ALL_PLANTS_ID || p === targetPlant) {
         const qty = Number(row.quantity) || 0;
         totalProductionToday += qty;
+        const modelMeta = modelById[row.model_id];
+        const padsPerSilli = p === 'F37' ? extractPadsPerSilli(modelMeta) : 1;
+        const silliQty = p === 'F37' ? Number((qty / padsPerSilli).toFixed(2)) : 0;
+        totalSilliToday += silliQty;
+
         const code = row.cooler_models?.code || 'Unknown';
         if (!prodGrouped[code]) {
           prodGrouped[code] = {
             model_name: row.cooler_models?.name || code,
             model_code: code,
             total_quantity: 0,
+            total_silli: 0,
+            pads_per_silli: padsPerSilli,
             entry_count: 0,
           };
         }
         prodGrouped[code].total_quantity += qty;
+        prodGrouped[code].total_silli = Number(((prodGrouped[code].total_silli || 0) + silliQty).toFixed(2));
         prodGrouped[code].entry_count += 1;
       }
     });
@@ -259,6 +274,7 @@ export async function GET(request) {
       target_plant: targetPlant,
       stats: {
         total_production_today: totalProductionToday,
+        total_silli_today: Number(totalSilliToday.toFixed(2)),
         total_dispatch_today: totalDispatchToday,
         total_stock: Math.max(0, totalStock),
         pending_dispatches: pendingRes.count || 0,

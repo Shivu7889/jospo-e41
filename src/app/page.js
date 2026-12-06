@@ -166,10 +166,12 @@ export default function DashboardPage() {
     }
   };
 
+  const isF37 = normalizePlant(activePlant) === 'F37';
+
   const productionColumns = [
     {
       key: 'model_name',
-      label: 'Cooler Model',
+      label: isF37 ? 'Silli Model' : 'Cooler Model',
       render: (val, row) => (
         <div className="flex flex-col">
           <span className="font-semibold text-gray-900">{val || 'Unnamed Model'}</span>
@@ -177,6 +179,20 @@ export default function DashboardPage() {
         </div>
       ),
     },
+    ...(isF37
+      ? [
+          {
+            key: 'total_silli',
+            label: 'Silli',
+            align: 'center',
+            render: (val) => (
+              <span className="text-xs font-bold text-amber-800 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200">
+                {(val || 0).toLocaleString()} silli
+              </span>
+            ),
+          },
+        ]
+      : []),
     {
       key: 'entry_count',
       label: 'Batches',
@@ -189,11 +205,11 @@ export default function DashboardPage() {
     },
     {
       key: 'total_quantity',
-      label: 'Qty Produced',
+      label: isF37 ? 'Pads Produced' : 'Qty Produced',
       align: 'right',
       render: (val) => (
         <span className="text-sm font-bold text-primary-700 bg-primary-50 px-2.5 py-1 rounded-md border border-primary-100">
-          +{(val || 0).toLocaleString()}
+          +{(val || 0).toLocaleString()}{isF37 ? ' pads' : ''}
         </span>
       ),
     },
@@ -442,7 +458,11 @@ export default function DashboardPage() {
                 value={stats.total_production_today}
                 icon="🏭"
                 color="blue"
-                subtitle="Coolers assembled"
+                subtitle={
+                  isF37
+                    ? `${(stats.total_silli_today || 0).toLocaleString()} silli • Pads produced`
+                    : 'Coolers assembled'
+                }
               />
               <StatsCard
                 title="Dispatch Today"
@@ -507,19 +527,32 @@ export default function DashboardPage() {
                 </div>
 
                 {todayProduction.length > 0 && (
-                  <div className="mt-4 pt-3 border-t border-gray-100 flex items-center justify-between text-xs text-gray-600 font-medium">
+                  <div className="mt-4 pt-3 border-t border-gray-100 flex items-center justify-between flex-wrap gap-2 text-xs text-gray-600 font-medium">
                     <span>
                       Total Models: <strong className="text-gray-900">{todayProduction.length}</strong>
                     </span>
-                    <span>
-                      Total Assembled:{' '}
-                      <strong className="text-primary-700 font-bold">
-                        {todayProduction
-                          .reduce((sum, item) => sum + (item.total_quantity || 0), 0)
-                          .toLocaleString()}{' '}
-                        units
-                      </strong>
-                    </span>
+                    <div className="flex items-center space-x-3">
+                      {isF37 && (
+                        <span>
+                          Total Silli:{' '}
+                          <strong className="text-amber-700 font-bold">
+                            {todayProduction
+                              .reduce((sum, item) => sum + (item.total_silli || 0), 0)
+                              .toLocaleString()}{' '}
+                            silli
+                          </strong>
+                        </span>
+                      )}
+                      <span>
+                        {isF37 ? 'Total Pads:' : 'Total Assembled:'}{' '}
+                        <strong className="text-primary-700 font-bold">
+                          {todayProduction
+                            .reduce((sum, item) => sum + (item.total_quantity || 0), 0)
+                            .toLocaleString()}{' '}
+                          {isF37 ? 'pads' : 'units'}
+                        </strong>
+                      </span>
+                    </div>
                   </div>
                 )}
               </div>

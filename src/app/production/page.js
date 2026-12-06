@@ -921,8 +921,8 @@ export default function ProductionPage() {
               href="/reports?tab=production"
               className="bg-white hover:bg-gray-50 text-gray-700 font-semibold px-3 py-2 rounded-xl border border-gray-200 shadow-sm flex items-center space-x-1.5 transition-colors text-xs"
             >
-              <span>👷</span>
-              <span>Thekedar Reports & Settlements</span>
+              <span>{isF37 ? '📊' : '👷'}</span>
+              <span>{isF37 ? 'Production Reports' : 'Thekedar Reports & Settlements'}</span>
               <span className="text-gray-400">→</span>
             </Link>
 
@@ -1337,7 +1337,7 @@ export default function ProductionPage() {
                 )}
 
                 <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                  {logTotalUnits.toLocaleString()} units produced
+                  {logTotalUnits.toLocaleString()} {isF37 ? 'pads' : 'units'} produced
                 </span>
 
                 <button
@@ -1435,20 +1435,20 @@ export default function ProductionPage() {
                     )}
 
                     {/* Desktop & Tablet Table */}
-                    <div className="hidden sm:block">
-                      <table className="w-full divide-y divide-gray-100 text-xs">
+                    <div className="hidden sm:block overflow-x-auto">
+                      <table className="w-full table-fixed divide-y divide-gray-100 text-xs">
                         <thead>
                           <tr className="bg-gray-50/80 text-gray-500 font-semibold uppercase tracking-wider text-[10px]">
                             <th scope="col" className="px-3 py-2 text-left w-20">Time</th>
                             {activePlant === ALL_PLANTS_ID && (
-                              <th scope="col" className="px-3 py-2 text-left w-24">Plant</th>
+                              <th scope="col" className="px-3 py-2 text-left w-20">Plant</th>
                             )}
                             <th scope="col" className="px-3 py-2 text-left">{isF37 ? 'Silli Model' : 'Cooler Model'}</th>
                             {!isF37 && (
-                              <th scope="col" className="px-3 py-2 text-center w-24">Manpower</th>
+                              <th scope="col" className="px-3 py-2 text-center w-20">Manpower</th>
                             )}
-                            <th scope="col" className="px-3 py-2 text-right w-24">{isF37 ? 'Pads' : 'Quantity'}</th>
-                            <th scope="col" className="px-3 py-2 text-right w-32">Actions</th>
+                            <th scope="col" className="px-3 py-2 text-right w-24">{isF37 ? 'Pads / Silli' : 'Quantity'}</th>
+                            <th scope="col" className="px-3 py-2 text-right w-36">Actions</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-100 bg-white">
@@ -1456,6 +1456,12 @@ export default function ProductionPage() {
                             const isToday = isEntryFromToday(row);
                             const isAuthor = !row.employee_id || row.employee_id === employee?.id;
                             const canModify = isAdmin || (isToday && isAuthor) || isF37;
+                            const matchedModel = isF37 ? models.find((m) => m.id === row.model_id) : null;
+                            const rowRate = isF37 ? extractPadsPerSilli(matchedModel) : 1;
+                            const rowSilliCount = isF37 ? Number((Number(row.quantity || 0) / rowRate).toFixed(2)) : 0;
+                            const cleanNote = row.remarks
+                              ? row.remarks.replace(/\[Silli:[^\]]*\]/gi, '').trim()
+                              : '';
 
                             return (
                               <tr key={row.id || idx} className="hover:bg-gray-50/60 transition-colors">
@@ -1464,7 +1470,7 @@ export default function ProductionPage() {
                                   <span className="font-mono text-gray-700 font-bold block">
                                     {formatTime(row.created_at)}
                                   </span>
-                                  <span className="text-[10px] text-gray-400 block truncate max-w-[80px]" title={row.employee_name}>
+                                  <span className="text-[10px] text-gray-400 block truncate" title={row.employee_name}>
                                     {row.employee_name || 'Staff'}
                                   </span>
                                 </td>
@@ -1478,19 +1484,21 @@ export default function ProductionPage() {
                                   </td>
                                 )}
 
-                                {/* Cooler Model & Remarks */}
-                                <td className="px-3 py-2.5 min-w-0">
-                                  <div className="flex items-center space-x-1.5 flex-wrap gap-y-0.5">
-                                    <span className="font-mono font-bold text-xs text-primary-700 bg-primary-50 px-1.5 py-0.5 rounded border border-primary-100">
-                                      {row.model_code}
-                                    </span>
-                                    <span className="text-xs font-semibold text-gray-900 truncate max-w-[180px] xl:max-w-sm">
+                                {/* Cooler / Silli Model & Remarks */}
+                                <td className="px-3 py-2.5 overflow-hidden">
+                                  <div className="flex items-center space-x-1.5 min-w-0">
+                                    {!isF37 && (
+                                      <span className="font-mono font-bold text-xs text-primary-700 bg-primary-50 px-1.5 py-0.5 rounded border border-primary-100 flex-shrink-0">
+                                        {row.model_code}
+                                      </span>
+                                    )}
+                                    <span className="text-xs font-semibold text-gray-900 truncate" title={row.model_name}>
                                       {row.model_name}
                                     </span>
                                   </div>
-                                  {row.remarks && (
-                                    <p className="text-[10px] text-gray-400 mt-0.5 italic truncate max-w-[220px] xl:max-w-md">
-                                      Note: {row.remarks}
+                                  {cleanNote && (
+                                    <p className="text-[10px] text-gray-400 mt-0.5 italic truncate" title={cleanNote}>
+                                      Note: {cleanNote}
                                     </p>
                                   )}
                                 </td>
@@ -1510,12 +1518,19 @@ export default function ProductionPage() {
 
                                 {/* Quantity */}
                                 <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                    +{Number(row.quantity).toLocaleString()}
-                                  </span>
+                                  <div className="flex flex-col items-end gap-0.5">
+                                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                      +{Number(row.quantity).toLocaleString()} {isF37 ? 'pads' : ''}
+                                    </span>
+                                    {isF37 && (
+                                      <span className="text-[10px] font-bold text-amber-800 bg-amber-50 px-1.5 py-0.2 rounded border border-amber-200">
+                                        {rowSilliCount} silli
+                                      </span>
+                                    )}
+                                  </div>
                                 </td>
 
-                                {/* Actions (Always visible without scrolling) */}
+                                {/* Actions (Always visible without clipping) */}
                                 <td className="px-3 py-2.5 text-right whitespace-nowrap">
                                   {canModify ? (
                                     <div className="flex items-center justify-end gap-1.5">
@@ -1523,7 +1538,7 @@ export default function ProductionPage() {
                                         <button
                                           type="button"
                                           onClick={() => handleOpenEditModal(row)}
-                                          className="px-2 py-1 text-indigo-700 hover:text-indigo-900 hover:bg-indigo-50 rounded transition-colors text-xs font-bold flex items-center space-x-0.5 border border-indigo-200 shadow-sm"
+                                          className="px-2 py-1 bg-indigo-50 text-indigo-700 hover:text-indigo-900 hover:bg-indigo-100 rounded transition-colors text-xs font-bold inline-flex items-center space-x-1 border border-indigo-200 shadow-sm"
                                           title="Edit entry (model, quantity, date)"
                                         >
                                           <span>✏️</span>
@@ -1533,11 +1548,11 @@ export default function ProductionPage() {
                                       <button
                                         type="button"
                                         onClick={() => setDeletingEntry(row)}
-                                        className="px-2 py-1 text-red-600 hover:text-red-800 hover:bg-red-50 rounded transition-colors text-xs font-bold flex items-center space-x-0.5 border border-red-200 shadow-sm"
+                                        className="px-2 py-1 bg-red-50 text-red-700 hover:text-red-900 hover:bg-red-100 rounded transition-colors text-xs font-bold inline-flex items-center space-x-1 border border-red-200 shadow-sm"
                                         title="Delete entry and deduct from stock"
                                       >
                                         <span>🗑️</span>
-                                        <span>Del</span>
+                                        <span>Delete</span>
                                       </button>
                                     </div>
                                   ) : (
@@ -1563,15 +1578,23 @@ export default function ProductionPage() {
                         const isToday = isEntryFromToday(row);
                         const isAuthor = !row.employee_id || row.employee_id === employee?.id;
                         const canModify = isAdmin || (isToday && isAuthor) || isF37;
+                        const matchedModel = isF37 ? models.find((m) => m.id === row.model_id) : null;
+                        const rowRate = isF37 ? extractPadsPerSilli(matchedModel) : 1;
+                        const rowSilliCount = isF37 ? Number((Number(row.quantity || 0) / rowRate).toFixed(2)) : 0;
+                        const cleanNote = row.remarks
+                          ? row.remarks.replace(/\[Silli:[^\]]*\]/gi, '').trim()
+                          : '';
 
                         return (
                           <div key={row.id || idx} className="p-3 hover:bg-gray-50/60 transition-colors space-y-2">
                             <div className="flex items-start justify-between gap-2">
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center space-x-1.5 flex-wrap gap-y-1">
-                                  <span className="font-mono font-bold text-xs text-primary-700 bg-primary-50 px-1.5 py-0.5 rounded border border-primary-100">
-                                    {row.model_code}
-                                  </span>
+                                  {!isF37 && (
+                                    <span className="font-mono font-bold text-xs text-primary-700 bg-primary-50 px-1.5 py-0.5 rounded border border-primary-100">
+                                      {row.model_code}
+                                    </span>
+                                  )}
                                   <span className="text-xs font-semibold text-gray-900 truncate">
                                     {row.model_name}
                                   </span>
@@ -1594,10 +1617,16 @@ export default function ProductionPage() {
                                       <span className="text-indigo-700 font-medium">👥 {row.manpower} workers</span>
                                     </>
                                   )}
+                                  {isF37 && (
+                                    <>
+                                      <span>•</span>
+                                      <span className="text-amber-800 font-bold">{rowSilliCount} silli</span>
+                                    </>
+                                  )}
                                 </div>
-                                {row.remarks && (
+                                {cleanNote && (
                                   <p className="text-[10px] text-gray-400 mt-1 italic truncate">
-                                    Note: {row.remarks}
+                                    Note: {cleanNote}
                                   </p>
                                 )}
                               </div>
@@ -1613,7 +1642,7 @@ export default function ProductionPage() {
                                       <button
                                         type="button"
                                         onClick={() => handleOpenEditModal(row)}
-                                        className="px-2 py-0.5 text-indigo-700 hover:bg-indigo-50 rounded border border-indigo-200 text-xs font-bold flex items-center space-x-0.5"
+                                        className="px-2 py-0.5 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 rounded border border-indigo-200 text-xs font-bold flex items-center space-x-1"
                                         title="Edit entry"
                                       >
                                         <span>✏️</span>
@@ -1623,11 +1652,11 @@ export default function ProductionPage() {
                                     <button
                                       type="button"
                                       onClick={() => setDeletingEntry(row)}
-                                      className="px-2 py-0.5 text-red-600 hover:bg-red-50 rounded border border-red-200 text-xs font-bold flex items-center space-x-0.5"
+                                      className="px-2 py-0.5 bg-red-50 text-red-700 hover:bg-red-100 rounded border border-red-200 text-xs font-bold flex items-center space-x-1"
                                       title="Delete entry"
                                     >
                                       <span>🗑️</span>
-                                      <span>Del</span>
+                                      <span>Delete</span>
                                     </button>
                                   </div>
                                 ) : (
