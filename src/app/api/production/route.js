@@ -673,6 +673,7 @@ export async function PUT(request) {
         const updatePayload = {
           model_id: item.model_id,
           quantity: q,
+          production_date: targetDate,
           remarks: combinedRemarks || null,
           contractor_name: thekedarName,
           plant: targetPlant,
@@ -815,7 +816,7 @@ export async function PATCH(request) {
     const isProduction = employee.role === 'production';
 
     const body = await request.json();
-    const { id, ids, contractor_name, model_id, quantity, remarks, manpower } = body;
+    const { id, ids, contractor_name, model_id, quantity, production_date, remarks, manpower } = body;
 
     // CASE A: Admin Batch Contractor Update
     if (ids && Array.isArray(ids) && ids.length > 0) {
@@ -973,6 +974,17 @@ export async function PATCH(request) {
         updatePayload.contractor_name = clean;
         newContractor = clean;
       }
+    }
+
+    if (production_date !== undefined && production_date !== null && String(production_date).trim() !== '') {
+      const cleanDate = String(production_date).trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+        return NextResponse.json(
+          { success: false, error: 'Invalid production date format. Expected YYYY-MM-DD.' },
+          { status: 400 }
+        );
+      }
+      updatePayload.production_date = cleanDate;
     }
 
     if (manpower !== undefined) {

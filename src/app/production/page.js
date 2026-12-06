@@ -78,6 +78,7 @@ export default function ProductionPage() {
   const [editingEntry, setEditingEntry] = useState(null);
   const [editModelId, setEditModelId] = useState('');
   const [editQuantity, setEditQuantity] = useState('');
+  const [editProductionDate, setEditProductionDate] = useState('');
   const [editThekedar, setEditThekedar] = useState('');
   const [editManpower, setEditManpower] = useState('');
   const [editRemarks, setEditRemarks] = useState('');
@@ -331,6 +332,7 @@ export default function ProductionPage() {
     setEditingEntry(row);
     setEditModelId(row.model_id || '');
     setEditQuantity(row.quantity || '');
+    setEditProductionDate(row.production_date || productionDate || getTodayIST());
     setEditThekedar(row.contractor_name || row.thekedar_name || (thekedars[0] || ''));
     setEditManpower(row.manpower || '');
     setEditRemarks(row.display_remarks || row.remarks || '');
@@ -350,6 +352,10 @@ export default function ProductionPage() {
       showToast('Please select a cooler model', 'warning');
       return;
     }
+    if (!editProductionDate) {
+      showToast('Please select a production date', 'warning');
+      return;
+    }
 
     try {
       setSavingEdit(true);
@@ -360,6 +366,7 @@ export default function ProductionPage() {
           id: editingEntry.id,
           model_id: editModelId,
           quantity: qty,
+          production_date: editProductionDate,
           contractor_name: (editThekedar || '').trim(),
           manpower: editManpower !== '' && !isNaN(Number(editManpower)) ? parseInt(editManpower, 10) : null,
           remarks: (editRemarks || '').trim(),
@@ -1716,27 +1723,41 @@ export default function ProductionPage() {
                   Current stock balance will automatically adjust to reflect the new count.
                 </span>
 
-                {/* Thekedar (Contractor) */}
-                <div>
-                  <label className="text-xs font-bold text-gray-700 block mb-1">
-                    Thekedar (Assembly Contractor) <span className="text-red-500">*</span>
-                  </label>
-                  <select
-                    value={editThekedar}
-                    onChange={(e) => setEditThekedar(e.target.value)}
-                    className="input-field text-xs bg-white font-semibold text-gray-900"
-                    required
-                  >
-                    <option value="">-- Select Thekedar --</option>
-                    {thekedars.map((t) => (
-                      <option key={t} value={t}>
-                        👷 {t}
-                      </option>
-                    ))}
-                    {!thekedars.includes(editThekedar) && editThekedar && (
-                      <option value={editThekedar}>👷 {editThekedar}</option>
-                    )}
-                  </select>
+                {/* Production Date & Thekedar (Contractor) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs font-bold text-gray-700 block mb-1">
+                      📅 Production Date <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="date"
+                      value={editProductionDate}
+                      onChange={(e) => setEditProductionDate(e.target.value)}
+                      className="input-field text-xs bg-white font-semibold text-gray-900"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-bold text-gray-700 block mb-1">
+                      Thekedar (Assembly Contractor) <span className="text-red-500">*</span>
+                    </label>
+                    <select
+                      value={editThekedar}
+                      onChange={(e) => setEditThekedar(e.target.value)}
+                      className="input-field text-xs bg-white font-semibold text-gray-900"
+                      required
+                    >
+                      <option value="">-- Select Thekedar --</option>
+                      {thekedars.map((t) => (
+                        <option key={t} value={t}>
+                          👷 {t}
+                        </option>
+                      ))}
+                      {!thekedars.includes(editThekedar) && editThekedar && (
+                        <option value={editThekedar}>👷 {editThekedar}</option>
+                      )}
+                    </select>
+                  </div>
                 </div>
 
                 {/* Remarks */}
@@ -2083,8 +2104,22 @@ export default function ProductionPage() {
 
               {/* Scrollable Form Content */}
               <form onSubmit={handleSaveThekedarSheet} className="space-y-4 overflow-y-auto pr-1 flex-1">
-                {/* Meta details: Manpower & Shift Remarks */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-amber-50/50 rounded-xl border border-amber-200/70">
+                {/* Meta details: Production Date, Manpower & Shift Remarks */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 bg-amber-50/50 rounded-xl border border-amber-200/70">
+                  <div>
+                    <label className="text-xs font-bold text-gray-700 block mb-1">
+                      📅 Production Date
+                    </label>
+                    <input
+                      type="date"
+                      value={thekedarSheetEdit.date || ''}
+                      onChange={(e) =>
+                        setThekedarSheetEdit((prev) => ({ ...prev, date: e.target.value }))
+                      }
+                      className="input-field text-xs bg-white font-semibold"
+                      required
+                    />
+                  </div>
                   <div>
                     <label className="text-xs font-bold text-gray-700 block mb-1">
                       👥 Manpower (Workers)
