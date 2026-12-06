@@ -124,10 +124,12 @@ export default function ProductionPage() {
   const [loadingLog, setLoadingLog] = useState(true);
 
   const logReqRef = useRef(0);
+  const modelsReqRef = useRef(0);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
     let hasProdLogCache = false;
+    let hasModelsCache = false;
     try {
       const targetPl = activePlant !== ALL_PLANTS_ID ? activePlant : entryPlant;
       const cachedThekedars = sessionStorage.getItem(`jospo_cached_thekedars_${targetPl}`);
@@ -141,6 +143,7 @@ export default function ProductionPage() {
         if (Array.isArray(parsed) && parsed.length > 0) {
           setModels(parsed);
           setLoadingModels(false);
+          hasModelsCache = true;
         }
       }
       const cachedLog = sessionStorage.getItem(`jospo_cached_prod_log_${activePlant}`);
@@ -154,6 +157,10 @@ export default function ProductionPage() {
       }
     } catch (e) {}
 
+    if (!hasModelsCache) {
+      setModels([]);
+      setLoadingModels(true);
+    }
     if (!hasProdLogCache) {
       setLogEntries([]);
       setLoadingLog(true);
@@ -162,11 +169,13 @@ export default function ProductionPage() {
 
   // Fetch active cooler models for the dropdown (including manufacturing plant)
   const fetchModels = useCallback(async () => {
+    const reqId = ++modelsReqRef.current;
     const plantAtReq = activePlant;
     try {
       const plantParam = plantAtReq && plantAtReq !== ALL_PLANTS_ID ? `&for_plant=${encodeURIComponent(plantAtReq)}&view=production` : '&view=production';
       const res = await fetch(`/api/models?active_only=true${plantParam}`);
       const data = await res.json();
+      if (reqId !== modelsReqRef.current) return;
       if (res.ok && data.success) {
         setModels(data.models || []);
         if (typeof window !== 'undefined' && data.models) {
@@ -178,10 +187,13 @@ export default function ProductionPage() {
         throw new Error(data.error || 'Failed to load models');
       }
     } catch (err) {
+      if (reqId !== modelsReqRef.current) return;
       console.error('Error fetching models:', err);
       showToast('Could not load cooler models list', 'error');
     } finally {
-      setLoadingModels(false);
+      if (reqId === modelsReqRef.current) {
+        setLoadingModels(false);
+      }
     }
   }, [activePlant, showToast]);
 

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, useId, useMemo } from 'react';
+import { useState, useEffect, useCallback, useId, useMemo, useRef } from 'react';
 import AppShell from '@/components/AppShell';
 import LoadingSpinner from '@/components/LoadingSpinner';
 import DataTable from '@/components/DataTable';
@@ -8,7 +8,7 @@ import QRGenerator from '@/components/QRGenerator';
 import BatchQRPrintModal from '@/components/BatchQRPrintModal';
 import { useToast } from '@/components/Toast';
 import { usePlant } from '@/contexts/PlantContext';
-import { ALL_PLANTS_ID, getPlantMeta, extractPadsPerSilli } from '@/lib/plants';
+import { ALL_PLANTS_ID, getPlantMeta, extractPadsPerSilli, normalizePlant, resolveModelManufacturingPlant } from '@/lib/plants';
 
 export default function ModelsPage() {
   const { showToast } = useToast();
@@ -109,10 +109,14 @@ export default function ModelsPage() {
     setQrManuallyEdited(true);
   };
 
+  const modelsReqRef = useRef(0);
+
   // Fetch models from API (with SWR sessionStorage preview)
   const fetchModels = useCallback(async (silent = false) => {
-    const plantParam = isOwnerConsolidated ? '' : `&for_plant=${encodeURIComponent(activePlant)}`;
-    const swrKey = `jospo_cached_models_page_${activePlant}_${filterActiveOnly}`;
+    const reqId = ++modelsReqRef.current;
+    const plantAtReq = activePlant;
+    const plantParam = isOwnerConsolidated ? '' : `&for_plant=${encodeURIComponent(plantAtReq)}`;
+    const swrKey = `jospo_cached_models_page_${plantAtReq}_${filterActiveOnly}`;
     let hasSwr = false;
 
     if (!silent && typeof window !== 'undefined') {
@@ -129,11 +133,16 @@ export default function ModelsPage() {
       } catch (e) {}
     }
 
+    if (!silent && !hasSwr) {
+      setModels([]);
+      setLoading(true);
+    }
+
     try {
-      if (!silent && !hasSwr) setLoading(true);
       const url = `/api/models?active_only=${filterActiveOnly}${plantParam}${silent ? '&refresh=true' : ''}`;
       const res = await fetch(url);
       const data = await res.json();
+      if (reqId !== modelsReqRef.current) return;
 
       if (!res.ok || !data.success) {
         throw new Error(data.error || 'Failed to load cooler models');
@@ -147,10 +156,11 @@ export default function ModelsPage() {
         } catch (e) {}
       }
     } catch (err) {
+      if (reqId !== modelsReqRef.current) return;
       console.error('Error fetching models:', err);
       showToast(err.message || 'Error loading models', 'error');
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && reqId === modelsReqRef.current) setLoading(false);
     }
   }, [filterActiveOnly, isOwnerConsolidated, activePlant, showToast]);
 
@@ -376,7 +386,11 @@ export default function ModelsPage() {
 
   // Filtered models for search & plant filter
   const filteredModels = useMemo(() => {
+    const targetNorm = !isOwnerConsolidated && activePlant ? normalizePlant(activePlant) : null;
     return models.filter((m) => {
+      if (targetNorm && resolveModelManufacturingPlant(m) !== targetNorm) {
+        return false;
+      }
       if (isOwnerConsolidated && plantFilter !== 'ALL' && (m.manufacturing_plant || 'E41 G2') !== plantFilter) {
         return false;
       }
@@ -388,7 +402,7 @@ export default function ModelsPage() {
         m.qr_data?.toLowerCase().includes(q)
       );
     });
-  }, [models, isOwnerConsolidated, plantFilter, searchQuery]);
+  }, [models, isOwnerConsolidated, plantFilter, searchQuery, activePlant]);
 
   // Table Columns
   const tableColumns = useMemo(() => {
