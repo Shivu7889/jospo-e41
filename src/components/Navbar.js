@@ -39,6 +39,12 @@ const NAV_ITEMS = [
     roles: ['owner', 'admin', 'production', 'dispatch'],
   },
   {
+    label: 'F37 Honeycomb',
+    href: '/honeycomb',
+    icon: '🍯',
+    roles: ['owner', 'admin', 'production', 'dispatch'],
+  },
+  {
     label: 'Models',
     href: '/models',
     icon: '⚙️',
