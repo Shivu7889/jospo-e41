@@ -1,12 +1,20 @@
 import { NextResponse } from 'next/server';
 
+function attachSecurityHeaders(response) {
+  response.headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive, nosnippet');
+  response.headers.set('X-Content-Type-Options', 'nosniff');
+  response.headers.set('X-Frame-Options', 'DENY');
+  response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  return response;
+}
+
 export async function middleware(request) {
   const { pathname } = request.nextUrl;
 
   // 1. FAST PATH: API routes handle their own auth & role validation via authenticateRequest()
   // Bypassing middleware remote getUser() saves 300-600ms network round-trip on EVERY API call!
   if (pathname.startsWith('/api')) {
-    return NextResponse.next({ request });
+    return attachSecurityHeaders(NextResponse.next({ request }));
   }
 
   // 2. FAST COOKIE CHECK: Check if Supabase session cookie exists
@@ -22,16 +30,16 @@ export async function middleware(request) {
     if (returnUrl && returnUrl !== '/') {
       url.searchParams.set('next', returnUrl);
     }
-    return NextResponse.redirect(url);
+    return attachSecurityHeaders(NextResponse.redirect(url));
   }
 
   // 4. Return immediately for authenticated users or /login
   // Client-side AppShell and server-side authenticateRequest() perform full JWT verification
-  return NextResponse.next({ request });
+  return attachSecurityHeaders(NextResponse.next({ request }));
 }
 
 export const config = {
   matcher: [
-    '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|zip|pdf|html)$).*)',
+    '/((?!_next/static|_next/image|favicon.ico|robots\\.txt|manifest\\.json|sw\\.js|.*\\.(?:svg|png|jpg|jpeg|gif|webp|zip|pdf|html)$).*)',
   ],
 };
