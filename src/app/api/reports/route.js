@@ -253,7 +253,7 @@ export async function GET(request) {
       const targetPlant = plant && plant !== ALL_PLANTS_ID ? normalizePlant(plant) : null;
 
       // Fetch production & confirmed dispatches in parallel (paginated to prevent 1000-row limit)
-      const [prodRes, dispRes] = await Promise.all([
+      let [prodRes, dispRes] = await Promise.all([
         fetchAllPaginated(() =>
           supabase
             .from('production_entries')
@@ -281,6 +281,32 @@ export async function GET(request) {
             .lte('dispatch_date', endDate)
         ),
       ]);
+
+      if (
+        dispRes.error &&
+        (dispRes.error.message?.includes('dispatch_type') ||
+          dispRes.error.message?.includes('destination_plant') ||
+          dispRes.error.code === '42703' ||
+          dispRes.error.code === 'PGRST204')
+      ) {
+        dispRes = await fetchAllPaginated(() =>
+          supabase
+            .from('dispatches')
+            .select(`
+              dispatch_date,
+              status,
+              from_location,
+              destination,
+              remarks,
+              dispatch_items (
+                quantity
+              )
+            `)
+            .eq('status', 'confirmed')
+            .gte('dispatch_date', startDate)
+            .lte('dispatch_date', endDate)
+        );
+      }
 
       if (prodRes.error) {
         return NextResponse.json({ error: prodRes.error.message }, { status: 400 });
