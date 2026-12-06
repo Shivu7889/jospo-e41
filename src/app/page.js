@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { getSupabase } from '@/lib/supabase';
 import { getTodayIST } from '@/lib/date';
@@ -40,24 +40,44 @@ export default function DashboardPage() {
 
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
+  const requestSeqRef = useRef(0);
 
+  // Hydrate plant-scoped snapshot OR clear old plant data immediately on plant switch
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    const cacheKey = `jospo_dashboard_cache_${activePlant}`;
     try {
-      const raw = sessionStorage.getItem('jospo_dashboard_cache');
+      const raw = sessionStorage.getItem(cacheKey);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed?.stats) setStats(parsed.stats);
-        if (parsed?.plantBreakdown) setPlantBreakdown(parsed.plantBreakdown);
-        if (Array.isArray(parsed?.todayProduction)) setTodayProduction(parsed.todayProduction);
-        if (Array.isArray(parsed?.recentDispatches)) setRecentDispatches(parsed.recentDispatches);
-        if (Array.isArray(parsed?.negativeStockModels)) setNegativeStockModels(parsed.negativeStockModels);
+        setPlantBreakdown(parsed?.plantBreakdown || null);
+        setTodayProduction(Array.isArray(parsed?.todayProduction) ? parsed.todayProduction : []);
+        setRecentDispatches(Array.isArray(parsed?.recentDispatches) ? parsed.recentDispatches : []);
+        setNegativeStockModels(Array.isArray(parsed?.negativeStockModels) ? parsed.negativeStockModels : []);
         setLoading(false);
+        return;
       }
     } catch (e) {}
-  }, []);
+
+    // No cached snapshot for the newly selected plant: clear old plant data immediately
+    setStats({
+      total_production_today: 0,
+      total_dispatch_today: 0,
+      total_stock: 0,
+      pending_dispatches: 0,
+      total_models: 0,
+    });
+    setPlantBreakdown(null);
+    setTodayProduction([]);
+    setRecentDispatches([]);
+    setNegativeStockModels([]);
+    setLoading(true);
+  }, [activePlant]);
 
   const fetchDashboardData = useCallback(async (isRefresh = false) => {
+    const reqId = ++requestSeqRef.current;
+    const plantAtRequest = activePlant;
     try {
       if (isRefresh) {
         setRefreshing(true);
@@ -65,9 +85,11 @@ export default function DashboardPage() {
       setError(null);
 
       const res = await fetch(
-        `/api/dashboard?plant=${encodeURIComponent(activePlant)}${isRefresh ? '&refresh=true' : ''}`
+        `/api/dashboard?plant=${encodeURIComponent(plantAtRequest)}${isRefresh ? '&refresh=true' : ''}`
       );
       const data = await res.json();
+
+      if (reqId !== requestSeqRef.current) return;
 
       if (!res.ok || !data.success) {
         throw new Error(data.error || 'Could not load dashboard data');
@@ -91,11 +113,11 @@ export default function DashboardPage() {
       setRecentDispatches(fetchedRecent);
       setNegativeStockModels(fetchedNeg);
 
-      // Cache snapshot to sessionStorage for instant subsequent renders
+      // Cache snapshot per plant in sessionStorage for instant switching
       if (typeof window !== 'undefined') {
         try {
           sessionStorage.setItem(
-            'jospo_dashboard_cache',
+            `jospo_dashboard_cache_${plantAtRequest}`,
             JSON.stringify({
               stats: fetchedStats,
               plantBreakdown: fetchedBreakdown,
@@ -107,11 +129,14 @@ export default function DashboardPage() {
         } catch (e) {}
       }
     } catch (err) {
+      if (reqId !== requestSeqRef.current) return;
       console.error('Failed to load dashboard data:', err);
       setError(err.message || 'Could not load dashboard data');
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (reqId === requestSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [activePlant]);
 

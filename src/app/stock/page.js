@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import AppShell from '@/components/AppShell';
 import StatsCard from '@/components/StatsCard';
 import DataTable from '@/components/DataTable';
@@ -70,33 +70,49 @@ export default function StockPage() {
 
   // Active models for dropdown
   const [availableModels, setAvailableModels] = useState([]);
+  const overviewReqRef = useRef(0);
+  const ledgerReqRef = useRef(0);
 
-  // Hydrate SWR snapshots post-hydration on client mount
+  // Hydrate plant-scoped SWR snapshots OR clear old plant state immediately on switch
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    let hasOverviewCache = false;
+    let hasLedgerCache = false;
     try {
-      const cachedStats = sessionStorage.getItem('jospo_cached_stock_stats');
+      const cachedStats = sessionStorage.getItem(`jospo_cached_stock_stats_${activePlant}`);
       if (cachedStats) setStats(JSON.parse(cachedStats));
-      const cachedList = sessionStorage.getItem('jospo_cached_stock_list');
+      const cachedList = sessionStorage.getItem(`jospo_cached_stock_list_${activePlant}`);
       if (cachedList) {
         const parsed = JSON.parse(cachedList);
-        if (Array.isArray(parsed) && parsed.length > 0) {
+        if (Array.isArray(parsed)) {
           setStockList(parsed);
           setAvailableModels(parsed);
           setLoadingOverview(false);
+          hasOverviewCache = true;
         }
       }
-      const cachedLedger = sessionStorage.getItem('jospo_cached_stock_ledger');
+      const cachedLedger = sessionStorage.getItem(`jospo_cached_stock_ledger_${activePlant}`);
       if (cachedLedger) {
         const parsed = JSON.parse(cachedLedger);
-        if (Array.isArray(parsed?.entries) && parsed.entries.length > 0) {
+        if (Array.isArray(parsed?.entries)) {
           setLedgerEntries(parsed.entries);
           if (typeof parsed.total === 'number') setTotalLedgerCount(parsed.total);
           setLoadingLedger(false);
+          hasLedgerCache = true;
         }
       }
     } catch (e) {}
-  }, []);
+
+    if (!hasOverviewCache) {
+      setStockList([]);
+      setStats({ totalUnitsInStock: 0, totalModels: 0, todayProduction: 0, todayDispatch: 0, lowStockCount: 0, outOfStockCount: 0 });
+      setLoadingOverview(true);
+    }
+    if (!hasLedgerCache) {
+      setLedgerEntries([]);
+      setLoadingLedger(true);
+    }
+  }, [activePlant]);
 
   // Plant-wise stock totals for consolidated view
   const plantTotals = useMemo(() => {
@@ -113,37 +129,43 @@ export default function StockPage() {
 
   // 1. Fetch Overview & Current Stock (scoped to activePlant)
   const fetchStockOverview = useCallback(async (forceRefresh = false) => {
+    const reqId = ++overviewReqRef.current;
+    const plantAtReq = activePlant;
     try {
-      const res = await fetch(`/api/stock?plant=${encodeURIComponent(activePlant)}${forceRefresh ? '&refresh=true' : ''}`);
+      const res = await fetch(`/api/stock?plant=${encodeURIComponent(plantAtReq)}${forceRefresh ? '&refresh=true' : ''}`);
       const apiData = await res.json();
+      if (reqId !== overviewReqRef.current) return;
       if (apiData.success) {
         setStockList(apiData.currentStock || []);
         setStats(apiData.stats || {});
         setAvailableModels(apiData.currentStock || []);
         if (typeof window !== 'undefined') {
           try {
-            sessionStorage.setItem('jospo_cached_stock_list', JSON.stringify(apiData.currentStock || []));
-            sessionStorage.setItem('jospo_cached_stock_stats', JSON.stringify(apiData.stats || {}));
+            sessionStorage.setItem(`jospo_cached_stock_list_${plantAtReq}`, JSON.stringify(apiData.currentStock || []));
+            sessionStorage.setItem(`jospo_cached_stock_stats_${plantAtReq}`, JSON.stringify(apiData.stats || {}));
           } catch (e) {}
         }
         return;
       }
       throw new Error(apiData.error || 'Failed to fetch stock data');
     } catch (err) {
+      if (reqId !== overviewReqRef.current) return;
       console.error('Error fetching stock overview:', err);
       showToast('Could not load current stock data', 'error');
     } finally {
-      setLoadingOverview(false);
+      if (reqId === overviewReqRef.current) {
+        setLoadingOverview(false);
+      }
     }
   }, [activePlant, showToast]);
 
   // 2. Fetch Stock Ledger via cached server API endpoint (avoids slow direct browser RLS view queries)
   const fetchStockLedger = useCallback(async (forceRefresh = false) => {
+    const reqId = ++ledgerReqRef.current;
+    const plantAtReq = activePlant || ALL_PLANTS_ID;
     try {
-      if (ledgerEntries.length === 0) setLoadingLedger(true);
-
       const params = new URLSearchParams({
-        plant: activePlant || ALL_PLANTS_ID,
+        plant: plantAtReq,
         page: String(page),
         page_size: String(pageSize),
       });
@@ -155,6 +177,7 @@ export default function StockPage() {
 
       const res = await fetch(`/api/stock/ledger?${params.toString()}`);
       const json = await res.json();
+      if (reqId !== ledgerReqRef.current) return;
 
       if (!res.ok || !json.success) {
         throw new Error(json.error || 'Failed to fetch stock ledger');
@@ -166,14 +189,17 @@ export default function StockPage() {
       setTotalLedgerCount(resolvedTotal);
       if (typeof window !== 'undefined' && page === 1 && !selectedModel && !selectedType && !startDate && !endDate) {
         try {
-          sessionStorage.setItem('jospo_cached_stock_ledger', JSON.stringify({ entries: rows, total: resolvedTotal }));
+          sessionStorage.setItem(`jospo_cached_stock_ledger_${plantAtReq}`, JSON.stringify({ entries: rows, total: resolvedTotal }));
         } catch (e) {}
       }
     } catch (err) {
+      if (reqId !== ledgerReqRef.current) return;
       console.error('Error fetching ledger:', err);
       showToast('Could not load stock transaction ledger', 'error');
     } finally {
-      setLoadingLedger(false);
+      if (reqId === ledgerReqRef.current) {
+        setLoadingLedger(false);
+      }
     }
   }, [activePlant, selectedModel, selectedType, startDate, endDate, page, pageSize, showToast]);
 

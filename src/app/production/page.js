@@ -122,15 +122,19 @@ export default function ProductionPage() {
   const [logEntries, setLogEntries] = useState([]);
   const [loadingLog, setLoadingLog] = useState(true);
 
+  const logReqRef = useRef(0);
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    let hasProdLogCache = false;
     try {
-      const cachedThekedars = sessionStorage.getItem('jospo_cached_thekedars');
+      const targetPl = activePlant !== ALL_PLANTS_ID ? activePlant : entryPlant;
+      const cachedThekedars = sessionStorage.getItem(`jospo_cached_thekedars_${targetPl}`);
       if (cachedThekedars) {
         const parsed = JSON.parse(cachedThekedars);
         if (Array.isArray(parsed) && parsed.length > 0) setThekedars(parsed);
       }
-      const cachedModels = sessionStorage.getItem('jospo_cached_models');
+      const cachedModels = sessionStorage.getItem(`jospo_cached_models_${activePlant}`);
       if (cachedModels) {
         const parsed = JSON.parse(cachedModels);
         if (Array.isArray(parsed) && parsed.length > 0) {
@@ -138,28 +142,35 @@ export default function ProductionPage() {
           setLoadingModels(false);
         }
       }
-      const cachedLog = sessionStorage.getItem('jospo_cached_prod_log');
+      const cachedLog = sessionStorage.getItem(`jospo_cached_prod_log_${activePlant}`);
       if (cachedLog) {
         const parsed = JSON.parse(cachedLog);
         if (parsed && parsed.date === getTodayIST() && Array.isArray(parsed.entries)) {
           setLogEntries(parsed.entries);
           setLoadingLog(false);
+          hasProdLogCache = true;
         }
       }
     } catch (e) {}
-  }, []);
+
+    if (!hasProdLogCache) {
+      setLogEntries([]);
+      setLoadingLog(true);
+    }
+  }, [activePlant]);
 
   // Fetch active cooler models for the dropdown (including manufacturing plant)
   const fetchModels = useCallback(async () => {
+    const plantAtReq = activePlant;
     try {
-      const plantParam = activePlant && activePlant !== ALL_PLANTS_ID ? `&for_plant=${encodeURIComponent(activePlant)}&view=production` : '&view=production';
+      const plantParam = plantAtReq && plantAtReq !== ALL_PLANTS_ID ? `&for_plant=${encodeURIComponent(plantAtReq)}&view=production` : '&view=production';
       const res = await fetch(`/api/models?active_only=true${plantParam}`);
       const data = await res.json();
       if (res.ok && data.success) {
         setModels(data.models || []);
         if (typeof window !== 'undefined' && data.models) {
           try {
-            sessionStorage.setItem('jospo_cached_models', JSON.stringify(data.models));
+            sessionStorage.setItem(`jospo_cached_models_${plantAtReq}`, JSON.stringify(data.models));
           } catch (e) {}
         }
       } else {
@@ -197,8 +208,9 @@ export default function ProductionPage() {
 
   // Fetch contractor list from /api/contractors for the current plant
   const fetchThekedars = useCallback(async () => {
+    const plantAtReq = targetThekedarPlant;
     try {
-      const plantParam = targetThekedarPlant ? `?plant=${encodeURIComponent(targetThekedarPlant)}` : '';
+      const plantParam = plantAtReq ? `?plant=${encodeURIComponent(plantAtReq)}` : '';
       const res = await fetch(`/api/contractors${plantParam}`);
       const data = await res.json();
       if (res.ok && data.contractors && Array.isArray(data.contractors)) {
@@ -206,7 +218,7 @@ export default function ProductionPage() {
         setSelectedThekedar((curr) => (curr && data.contractors.includes(curr) ? curr : (data.contractors[0] || '')));
         if (typeof window !== 'undefined') {
           try {
-            sessionStorage.setItem('jospo_cached_thekedars', JSON.stringify(data.contractors));
+            sessionStorage.setItem(`jospo_cached_thekedars_${plantAtReq}`, JSON.stringify(data.contractors));
           } catch (e) {}
         }
       }
@@ -217,13 +229,16 @@ export default function ProductionPage() {
 
   // Fetch production log for the selected/today date and plant
   const fetchTodayLog = useCallback(async (targetDate = productionDate) => {
+    const reqId = ++logReqRef.current;
+    const plantAtReq = activePlant;
     const queryDate = targetDate || getTodayStr();
     try {
       const hasCached = logEntries.length > 0 && queryDate === getTodayIST();
       if (!hasCached) setLoadingLog(true);
-      const plantParam = activePlant && activePlant !== ALL_PLANTS_ID ? `&plant=${encodeURIComponent(activePlant)}` : '';
+      const plantParam = plantAtReq && plantAtReq !== ALL_PLANTS_ID ? `&plant=${encodeURIComponent(plantAtReq)}` : '';
       const res = await fetch(`/api/production?date=${encodeURIComponent(queryDate)}${plantParam}`);
       const data = await res.json();
+      if (reqId !== logReqRef.current) return;
 
       if (!res.ok || !data.success) {
         throw new Error(data.error || 'Failed to fetch production entries');
@@ -233,7 +248,7 @@ export default function ProductionPage() {
       setLogEntries(entries);
       if (typeof window !== 'undefined' && queryDate === getTodayIST()) {
         try {
-          sessionStorage.setItem('jospo_cached_prod_log', JSON.stringify({ date: queryDate, entries }));
+          sessionStorage.setItem(`jospo_cached_prod_log_${plantAtReq}`, JSON.stringify({ date: queryDate, entries }));
         } catch (e) {}
       }
 
@@ -241,10 +256,13 @@ export default function ProductionPage() {
         setThekedars((prev) => Array.from(new Set([...prev, ...data.contractors])).filter(Boolean));
       }
     } catch (err) {
+      if (reqId !== logReqRef.current) return;
       console.error('Error fetching production log:', err);
       showToast('Could not refresh production log', 'error');
     } finally {
-      setLoadingLog(false);
+      if (reqId === logReqRef.current) {
+        setLoadingLog(false);
+      }
     }
   }, [productionDate, activePlant, showToast, logEntries.length]);
 
