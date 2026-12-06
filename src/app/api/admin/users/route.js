@@ -314,7 +314,7 @@ export async function PATCH(request) {
     if (typeof is_active === 'boolean') updateFields.is_active = is_active;
     if (role && ['owner', 'admin', 'production', 'dispatch'].includes(role)) updateFields.role = role;
     if (name && name.trim()) updateFields.name = name.trim();
-    if (plant && ['E41 G2', 'D4', 'C116', 'ALL'].includes(plant)) updateFields.plant = plant;
+    if (plant && ['E41 G2', 'D4', 'C116', 'F37', 'ALL'].includes(plant)) updateFields.plant = plant;
 
     let { data, error } = await supabase
       .from('employees')

@@ -22,7 +22,7 @@ export function resolveDispatchType(dispatch) {
     if (dt === 'party') return 'party';
   }
   // Check if destination is another internal manufacturing plant
-  if (destNorm && ['E41 G2', 'D4', 'C116'].includes(destNorm)) {
+  if (destNorm && ['E41 G2', 'D4', 'C116', 'F37'].includes(destNorm)) {
     return 'local';
   }
   if (dispatch?.remarks?.includes('[Type: Local]')) {

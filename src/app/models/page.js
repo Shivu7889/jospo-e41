@@ -395,6 +395,7 @@ export default function ModelsPage() {
           const p = val || row.manufacturing_plant || 'E41 G2';
           const isD4 = p === 'D4';
           const isC116 = p === 'C116';
+          const isF37 = p === 'F37';
           return (
             <span
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold border ${
@@ -402,6 +403,8 @@ export default function ModelsPage() {
                   ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                   : isC116
                   ? 'bg-amber-50 text-amber-800 border-amber-200'
+                  : isF37
+                  ? 'bg-orange-50 text-orange-800 border-orange-200'
                   : 'bg-indigo-50 text-indigo-800 border-indigo-200'
               }`}
             >
@@ -651,6 +654,7 @@ export default function ModelsPage() {
                     <option value="E41 G2">🏭 E41 G2 Plant</option>
                     <option value="C116">🏭 C116 Plant</option>
                     <option value="D4">🏭 D4 Plant</option>
+                    <option value="F37">🏭 F37 Honeycomb Plant</option>
                   </select>
                   <span className="text-[11px] text-gray-400 mt-1 block">
                     Plant that manufactures this model
@@ -782,6 +786,7 @@ export default function ModelsPage() {
                     { id: 'E41 G2', label: '🏭 E41 G2' },
                     { id: 'C116', label: '🏭 C116' },
                     { id: 'D4', label: '🏭 D4' },
+                    { id: 'F37', label: '🏭 F37' },
                   ].map((tab) => (
                     <button
                       key={tab.id}
@@ -1047,6 +1052,7 @@ export default function ModelsPage() {
                       <option value="E41 G2">🏭 E41 G2 Plant</option>
                       <option value="C116">🏭 C116 Plant</option>
                       <option value="D4">🏭 D4 Plant</option>
+                      <option value="F37">🏭 F37 Honeycomb Plant</option>
                     </select>
                     <span className="text-[10px] text-gray-400 mt-0.5 block">
                       Designated plant allowed to assemble and log production for this model
