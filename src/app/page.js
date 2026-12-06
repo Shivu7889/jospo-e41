@@ -469,7 +469,7 @@ export default function DashboardPage() {
                 value={stats.total_dispatch_today}
                 icon="📦"
                 color="green"
-                subtitle="Coolers dispatched"
+                subtitle={isF37 ? 'Pads dispatched' : 'Coolers dispatched'}
               />
               <StatsCard
                 title="Available Stock"
