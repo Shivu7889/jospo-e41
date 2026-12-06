@@ -116,12 +116,13 @@ export default function StockPage() {
 
   // Plant-wise stock totals for consolidated view
   const plantTotals = useMemo(() => {
-    const totals = { 'E41 G2': 0, 'D4': 0, 'C116': 0 };
+    const totals = { 'E41 G2': 0, 'D4': 0, 'C116': 0, 'F37': 0 };
     stockList.forEach((item) => {
       if (item.plant_breakdown) {
         totals['E41 G2'] += item.plant_breakdown['E41 G2'] || 0;
         totals['D4'] += item.plant_breakdown['D4'] || 0;
         totals['C116'] += item.plant_breakdown['C116'] || 0;
+        totals['F37'] += item.plant_breakdown['F37'] || 0;
       }
     });
     return totals;
@@ -524,6 +525,19 @@ export default function StockPage() {
           },
         },
         {
+          key: 'f37_stock',
+          label: '🏭 F37 Honeycomb',
+          align: 'right',
+          render: (_, row) => {
+            const qty = Number(row.plant_breakdown?.['F37'] ?? 0);
+            return (
+              <span className={`font-mono text-xs font-bold ${qty > 0 ? 'text-orange-700' : 'text-gray-400'}`}>
+                {qty.toLocaleString()} <span className="text-[10px] text-gray-400">pcs</span>
+              </span>
+            );
+          },
+        },
+        {
           key: 'current_stock',
           label: 'Total Stock',
           align: 'right',
@@ -917,6 +931,19 @@ export default function StockPage() {
                     {plantTotals['C116'].toLocaleString()}
                   </div>
                   <span className="text-[10px] text-gray-400 font-medium">coolers in stock</span>
+                </div>
+              </div>
+
+              <div className="bg-white rounded-xl p-3.5 border border-orange-200/80 shadow-xs flex items-center justify-between">
+                <div>
+                  <span className="text-xs font-semibold text-gray-500">🏭 Honeycomb</span>
+                  <div className="text-sm font-bold text-orange-900">F37 Honeycomb</div>
+                </div>
+                <div className="text-right">
+                  <div className="text-xl font-extrabold text-orange-600 font-mono">
+                    {(plantTotals['F37'] || 0).toLocaleString()}
+                  </div>
+                  <span className="text-[10px] text-gray-400 font-medium">units in stock</span>
                 </div>
               </div>
             </div>

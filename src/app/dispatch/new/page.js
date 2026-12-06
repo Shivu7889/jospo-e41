@@ -420,21 +420,21 @@ function NewDispatchContent() {
 
       // 3. Fallback to direct supabase query strictly scoped by plant
       if (loadedModels.length === 0 && supabase) {
-        if (plantToLoad === 'C116') {
-          // C116: Only load models belonging to C116. Do NOT dump E41 G2 models into C116!
-          const { data: c116Models } = await supabase
+        if (plantToLoad === 'C116' || plantToLoad === 'F37') {
+          // Only load models belonging to this independent plant
+          const { data: plantModels } = await supabase
             .from('cooler_models')
             .select('*')
             .eq('is_active', true)
-            .eq('manufacturing_plant', 'C116')
+            .eq('manufacturing_plant', plantToLoad)
             .order('code', { ascending: true });
 
-          if (c116Models && c116Models.length > 0) {
-            loadedModels = c116Models;
+          if (plantModels && plantModels.length > 0) {
+            loadedModels = plantModels;
             const { data: txs } = await supabase
               .from('stock_transactions')
               .select('model_id, quantity')
-              .eq('plant', 'C116');
+              .eq('plant', plantToLoad);
             (txs || []).forEach((t) => {
               loadedStocks[t.model_id] = (loadedStocks[t.model_id] || 0) + Number(t.quantity || 0);
             });
@@ -2487,7 +2487,7 @@ function NewDispatchContent() {
                   type="button"
                   onClick={() => {
                     setDispatchType('party');
-                    if (['E41 G2', 'D4', 'C116'].includes(destination)) {
+                    if (['E41 G2', 'D4', 'C116', 'F37'].includes(destination)) {
                       setDestination('');
                     }
                   }}
@@ -2521,7 +2521,7 @@ function NewDispatchContent() {
                   type="button"
                   onClick={() => {
                     setDispatchType('local');
-                    if (!destination || destination === 'Party' || !['E41 G2', 'D4', 'C116'].includes(destination)) {
+                    if (!destination || destination === 'Party' || !['E41 G2', 'D4', 'C116', 'F37'].includes(destination)) {
                       const defaultDest = (fromLocation === 'E41 G2' || fromLocation === 'C116') ? 'D4' : (getOtherPlants(fromLocation)[0]?.id || 'E41 G2');
                       setDestination(defaultDest);
                     }

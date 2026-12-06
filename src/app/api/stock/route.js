@@ -121,6 +121,7 @@ export async function GET(request) {
       const e41Qty = stockMapByPlant['E41 G2'][m.id] || 0;
       const d4Qty = stockMapByPlant['D4'][m.id] || 0;
       const c116Qty = stockMapByPlant['C116'][m.id] || 0;
+      const f37Qty = stockMapByPlant['F37']?.[m.id] || 0;
       const totalQty = stockMapByPlant.total[m.id] || 0;
       const mfgPlant = resolveModelManufacturingPlant(m);
 
@@ -128,6 +129,7 @@ export async function GET(request) {
       if (targetPlant === 'E41 G2') effectiveStock = e41Qty;
       else if (targetPlant === 'D4') effectiveStock = d4Qty;
       else if (targetPlant === 'C116') effectiveStock = c116Qty;
+      else if (targetPlant === 'F37') effectiveStock = f37Qty;
 
       return {
         model_id: m.id,
@@ -141,6 +143,7 @@ export async function GET(request) {
           'E41 G2': e41Qty,
           'D4': d4Qty,
           'C116': c116Qty,
+          'F37': f37Qty,
           total: totalQty,
         },
       };

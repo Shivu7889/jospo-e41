@@ -46,15 +46,12 @@ export const PLANTS = [
     code: 'F37',
     shortName: 'F37',
     color: 'orange',
-    icon: '🍯',
+    icon: '🏭',
     tagColor: 'bg-orange-100 text-orange-800 border-orange-200',
     badgeClass: 'bg-orange-50 text-orange-700 border-orange-200',
-    description: 'Honeycomb Pad & Raw Material Plant',
-    isHoneycomb: true,
+    description: 'Honeycomb Manufacturing Facility',
   },
 ];
-
-export const COOLER_PLANTS = PLANTS.filter((p) => !p.isHoneycomb);
 
 export const ALL_PLANTS_ID = 'ALL';
 export const DEFAULT_PLANT_ID = 'E41 G2';
@@ -129,7 +126,7 @@ export function getPlantMeta(plantId) {
  */
 export function getOtherPlants(originPlant) {
   const origin = normalizePlant(originPlant);
-  return COOLER_PLANTS.filter((p) => p.id !== origin);
+  return PLANTS.filter((p) => p.id !== origin);
 }
 
 /**
@@ -197,7 +194,7 @@ export function resolveDestinationPlant(dispatch) {
   // Try matching destination text
   if (!candidate && dispatch?.destination) {
     const norm = normalizePlant(dispatch.destination);
-    if (['E41 G2', 'D4', 'C116'].includes(norm)) {
+    if (['E41 G2', 'D4', 'C116', 'F37'].includes(norm)) {
       candidate = norm;
     }
   }
