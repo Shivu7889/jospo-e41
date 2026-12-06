@@ -427,7 +427,7 @@ export default function DashboardPage() {
                   </span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  {PLANTS.map((p) => {
+                  {PLANTS.filter((p) => p.id !== 'F37').map((p) => {
                     const qty = plantBreakdown[p.id] || 0;
                     return (
                       <div
@@ -448,6 +448,36 @@ export default function DashboardPage() {
                     );
                   })}
                 </div>
+
+                {/* F37 Honeycomb Plant - Independent Summary Card (Not added to All-3-Plants Total) */}
+                {PLANTS.find((p) => p.id === 'F37') && (
+                  <div className="mt-4 pt-4 border-t border-white/10">
+                    <div className="bg-amber-500/10 border border-amber-400/30 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                      <div>
+                        <div className="flex items-center space-x-2">
+                          <span className="text-xs font-bold text-amber-200">
+                            {PLANTS.find((p) => p.id === 'F37').name}
+                          </span>
+                          <span className="text-[10px] px-2 py-0.5 rounded bg-amber-400/20 text-amber-200 font-mono font-bold border border-amber-400/30">
+                            F37
+                          </span>
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/10 text-slate-200 font-semibold">
+                            Independent • Not in Total
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-300 mt-0.5">
+                          Honeycomb pad stock tracked separately from cooler plants
+                        </p>
+                      </div>
+                      <div className="sm:text-right">
+                        <p className="text-2xl font-black text-amber-300">
+                          {(plantBreakdown['F37'] || 0).toLocaleString()}
+                        </p>
+                        <p className="text-[11px] text-amber-200/80">Total Pads in Stock</p>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

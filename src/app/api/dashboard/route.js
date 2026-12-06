@@ -7,6 +7,7 @@ import {
   normalizePlant,
   isOwnerUser,
   isModelVisibleInPlantStock,
+  resolveModelManufacturingPlant,
   extractPadsPerSilli,
   ALL_PLANTS_ID,
 } from '@/lib/plants';
@@ -70,6 +71,8 @@ export async function GET(request) {
       .eq('status', 'draft');
     if (targetPlant !== ALL_PLANTS_ID) {
       pendingQuery = pendingQuery.eq('from_location', targetPlant);
+    } else {
+      pendingQuery = pendingQuery.neq('from_location', 'F37');
     }
 
     let recentQuery = supabase
@@ -109,6 +112,8 @@ export async function GET(request) {
       .limit(5);
     if (targetPlant !== ALL_PLANTS_ID) {
       recentQuery = recentQuery.eq('from_location', targetPlant);
+    } else {
+      recentQuery = recentQuery.neq('from_location', 'F37');
     }
 
     const [modelsRes, stockMapByPlant, prodTodayRes, dispTodayRes, pendingRes, recentRes] = await Promise.all([
@@ -163,6 +168,8 @@ export async function GET(request) {
         .limit(5);
       if (targetPlant !== ALL_PLANTS_ID) {
         fbRecent = fbRecent.eq('from_location', targetPlant);
+      } else {
+        fbRecent = fbRecent.neq('from_location', 'F37');
       }
       const fb = await fbRecent;
       recentData = fb.data || [];
@@ -182,9 +189,9 @@ export async function GET(request) {
       const d4Qty = stockMapByPlant['D4'][m.id] || 0;
       const c116Qty = stockMapByPlant['C116'][m.id] || 0;
       const f37Qty = stockMapByPlant['F37']?.[m.id] || 0;
-      const totalQty = stockMapByPlant.total[m.id] || 0;
+      const coolerTotalQty = e41Qty + d4Qty + c116Qty;
 
-      let effectiveQty = totalQty;
+      let effectiveQty = coolerTotalQty;
       if (targetPlant === 'E41 G2') effectiveQty = e41Qty;
       else if (targetPlant === 'D4') effectiveQty = d4Qty;
       else if (targetPlant === 'C116') effectiveQty = c116Qty;
@@ -204,9 +211,17 @@ export async function GET(request) {
         plantBreakdown['E41 G2'] += e41Qty;
         plantBreakdown['D4'] += d4Qty;
         plantBreakdown['C116'] += c116Qty;
-        plantBreakdown['F37'] += f37Qty;
       }
     });
+
+    // F37 is completely independent: show its total stock in plantBreakdown['F37'] without adding it to totalStock
+    if (plantBreakdown) {
+      (rawModels || []).forEach((m) => {
+        if (resolveModelManufacturingPlant(m) === 'F37') {
+          plantBreakdown['F37'] += stockMapByPlant['F37']?.[m.id] || 0;
+        }
+      });
+    }
 
     // 2. Calculate Today's Production & Grouped Table
     const modelById = {};
@@ -223,7 +238,7 @@ export async function GET(request) {
         const match = row.remarks.match(/\[Plant:\s*([^\]]+)\]/i);
         if (match && match[1]) p = normalizePlant(match[1]);
       }
-      if (targetPlant === ALL_PLANTS_ID || p === targetPlant) {
+      if (targetPlant === ALL_PLANTS_ID ? p !== 'F37' : p === targetPlant) {
         const qty = Number(row.quantity) || 0;
         totalProductionToday += qty;
         const modelMeta = modelById[row.model_id];
@@ -256,7 +271,7 @@ export async function GET(request) {
         const match = d.remarks.match(/\[Plant:\s*([^\]]+)\]/i);
         if (match && match[1]) p = normalizePlant(match[1]);
       }
-      if (targetPlant === ALL_PLANTS_ID || p === targetPlant) {
+      if (targetPlant === ALL_PLANTS_ID ? p !== 'F37' : p === targetPlant) {
         (d.dispatch_items || []).forEach((item) => {
           totalDispatchToday += item.quantity || 0;
         });

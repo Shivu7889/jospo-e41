@@ -118,10 +118,11 @@ export async function GET(request) {
         modelsWithStock = modelsWithStock.filter((m) => isModelManufacturableAtPlant(m, normalizedForPlant));
       } else if (view === 'dispatch') {
         if (normalizedForPlant === 'D4') {
-          // Keep all models for D4, each with D4's own warehouse stock
+          // Keep all cooler models for D4, excluding independent F37 honeycomb models
+          modelsWithStock = modelsWithStock.filter((m) => m.manufacturing_plant !== 'F37');
         } else {
           modelsWithStock = modelsWithStock.filter(
-            (m) => m.manufacturing_plant === normalizedForPlant || (stockMap[m.id] || 0) > 0
+            (m) => m.manufacturing_plant === normalizedForPlant || (normalizedForPlant !== 'F37' && m.manufacturing_plant !== 'F37' && (stockMap[m.id] || 0) > 0)
           );
         }
       } else if (view === 'stock') {
@@ -130,13 +131,17 @@ export async function GET(request) {
         );
       } else {
         if (normalizedForPlant === 'D4') {
-          // D4 hub shows all models with D4 stock
+          // D4 hub shows all cooler models with D4 stock (excludes F37)
+          modelsWithStock = modelsWithStock.filter((m) => m.manufacturing_plant !== 'F37');
         } else {
           modelsWithStock = modelsWithStock.filter(
-            (m) => m.manufacturing_plant === normalizedForPlant || (stockMap[m.id] || 0) > 0
+            (m) => m.manufacturing_plant === normalizedForPlant || (normalizedForPlant !== 'F37' && m.manufacturing_plant !== 'F37' && (stockMap[m.id] || 0) > 0)
           );
         }
       }
+    } else {
+      // ALL_PLANTS_ID / consolidated view excludes independent F37 plant
+      modelsWithStock = modelsWithStock.filter((m) => m.manufacturing_plant !== 'F37');
     }
 
     const resultPayload = {

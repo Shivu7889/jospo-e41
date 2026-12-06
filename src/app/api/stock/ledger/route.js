@@ -52,6 +52,8 @@ export async function GET(request) {
 
     if (targetPlant && targetPlant !== ALL_PLANTS_ID) {
       query = query.eq('plant', targetPlant);
+    } else {
+      query = query.neq('plant', 'F37');
     }
     if (modelCode) {
       query = query.eq('model_code', modelCode);
@@ -91,6 +93,8 @@ export async function GET(request) {
 
       if (targetPlant && targetPlant !== ALL_PLANTS_ID) {
         fbQuery = fbQuery.eq('plant', targetPlant);
+      } else {
+        fbQuery = fbQuery.neq('plant', 'F37');
       }
       if (txType) {
         fbQuery = fbQuery.eq('transaction_type', txType);

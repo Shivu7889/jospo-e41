@@ -305,25 +305,32 @@ export function resolveModelManufacturingPlant(model, defaultPlant = DEFAULT_PLA
  * - ALL / Owner: permitted based on active plant selection.
  */
 export function isModelManufacturableAtPlant(model, plant) {
-  if (!plant || plant === ALL_PLANTS_ID) return true;
   const mfgPlant = resolveModelManufacturingPlant(model);
+  if (!plant || plant === ALL_PLANTS_ID) {
+    // F37 (Honeycomb Pads) is completely independent and excluded from consolidated All-3-Plants view
+    return mfgPlant !== 'F37';
+  }
   return normalizePlant(plant) === mfgPlant;
 }
 
 /**
  * Check if a model should be visible in a plant's physical stock overview.
+ * - F37: completely independent (only F37 models in F37, never in ALL_PLANTS_ID or other plants).
  * - E41 G2: only E41 G2 models (or models with positive physical stock from transfers).
  * - C116: only C116 models (or models with positive physical stock from transfers).
- * - D4: only D4 models (or models with positive physical stock from transfers).
- * - ALL (Owner): ALL models.
+ * - D4: cooler hub models (excludes F37).
+ * - ALL (Owner): cooler models across E41 G2, D4, C116 (excludes F37).
  */
 export function isModelVisibleInPlantStock(model, plant, plantStock = 0) {
   const norm = normalizePlant(plant);
-  if (norm === ALL_PLANTS_ID) return true;
-  // D4 is the co-loading & secondary dispatch hub: all models are visible,
-  // but showing D4's own warehouse stock (0 if no units physically at D4)
-  if (norm === 'D4') return true;
   const mfgPlant = resolveModelManufacturingPlant(model);
+  if (mfgPlant === 'F37' || norm === 'F37') {
+    return norm === mfgPlant;
+  }
+  if (norm === ALL_PLANTS_ID) return true;
+  // D4 is the co-loading & secondary dispatch hub: all cooler models are visible,
+  // showing D4's own warehouse stock (0 if no units physically at D4)
+  if (norm === 'D4') return true;
   if (norm === mfgPlant) return true;
   if (Number(plantStock) !== 0) return true;
   return false;

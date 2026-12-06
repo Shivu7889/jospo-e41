@@ -126,10 +126,10 @@ export async function GET(request) {
       const d4Qty = stockMapByPlant['D4'][m.id] || 0;
       const c116Qty = stockMapByPlant['C116'][m.id] || 0;
       const f37Qty = stockMapByPlant['F37']?.[m.id] || 0;
-      const totalQty = stockMapByPlant.total[m.id] || 0;
+      const coolerTotalQty = e41Qty + d4Qty + c116Qty;
       const mfgPlant = resolveModelManufacturingPlant(m);
 
-      let effectiveStock = totalQty;
+      let effectiveStock = coolerTotalQty;
       if (targetPlant === 'E41 G2') effectiveStock = e41Qty;
       else if (targetPlant === 'D4') effectiveStock = d4Qty;
       else if (targetPlant === 'C116') effectiveStock = c116Qty;
@@ -148,7 +148,7 @@ export async function GET(request) {
           'D4': d4Qty,
           'C116': c116Qty,
           'F37': f37Qty,
-          total: totalQty,
+          total: targetPlant === 'F37' ? f37Qty : coolerTotalQty,
         },
       };
     });
@@ -164,7 +164,7 @@ export async function GET(request) {
         const match = row.remarks.match(/\[Plant:\s*([^\]]+)\]/i);
         if (match && match[1]) p = normalizePlant(match[1]);
       }
-      if (targetPlant === ALL_PLANTS_ID || p === targetPlant) {
+      if (targetPlant === ALL_PLANTS_ID ? p !== 'F37' : p === targetPlant) {
         todayProduction += row.quantity || 0;
       }
     });
@@ -176,7 +176,7 @@ export async function GET(request) {
         const match = d.remarks.match(/\[Plant:\s*([^\]]+)\]/i);
         if (match && match[1]) p = normalizePlant(match[1]);
       }
-      if (targetPlant === ALL_PLANTS_ID || p === targetPlant) {
+      if (targetPlant === ALL_PLANTS_ID ? p !== 'F37' : p === targetPlant) {
         (d.dispatch_items || []).forEach((item) => {
           todayDispatch += item.quantity || 0;
         });

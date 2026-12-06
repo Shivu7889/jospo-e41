@@ -94,7 +94,7 @@ export async function GET(request) {
 
       const targetPlant = plant && plant !== ALL_PLANTS_ID ? normalizePlant(plant) : null;
       const rows = !targetPlant
-        ? rawRows
+        ? rawRows.filter((r) => r.plant !== 'F37')
         : rawRows.filter((r) => r.plant === targetPlant);
 
       const totalQuantity = rows.reduce((sum, r) => sum + r.quantity, 0);
@@ -191,6 +191,8 @@ export async function GET(request) {
           if (destPlant && destPlant === targetPlant) return;
           // Outward dispatch only from this plant
           if (originPlant !== targetPlant) return;
+        } else if (originPlant === 'F37') {
+          return;
         }
 
         const cleanRem = cleanPlantRemarks(d.remarks || '');
@@ -343,18 +345,21 @@ export async function GET(request) {
       }
 
       (prodData || []).forEach((p) => {
-        if (targetPlant && resolvePlantFromRecord(p) !== targetPlant) return;
+        const recPlant = resolvePlantFromRecord(p);
+        if (targetPlant ? recPlant !== targetPlant : recPlant === 'F37') return;
         if (dailyMap[p.production_date]) {
           dailyMap[p.production_date].production += p.quantity;
         }
       });
 
       (dispData || []).forEach((d) => {
+        const originPlant = resolvePlantFromRecord(d);
         if (targetPlant) {
-          const originPlant = resolvePlantFromRecord(d);
           const destPlant = resolveDestinationPlant(d);
           if (destPlant && destPlant === targetPlant) return;
           if (originPlant !== targetPlant) return;
+        } else if (originPlant === 'F37') {
+          return;
         }
         const totalDisp = (d.dispatch_items || []).reduce(
           (sum, item) => sum + (item.quantity || 0),
@@ -427,7 +432,7 @@ export async function GET(request) {
           const match = tx.notes.match(/\[Plant:\s*([^\]]+)\]/i);
           if (match && match[1]) p = normalizePlant(match[1]);
         }
-        if (targetPlant !== ALL_PLANTS_ID && p !== targetPlant) return;
+        if (targetPlant === ALL_PLANTS_ID ? p === 'F37' : p !== targetPlant) return;
 
         if (!txStats[tx.model_id]) {
           txStats[tx.model_id] = {
@@ -584,7 +589,7 @@ export async function GET(request) {
       // Filter by plant first if requested
       const targetPlant = plant && plant !== ALL_PLANTS_ID ? normalizePlant(plant) : null;
       const plantFilteredRows = !targetPlant
-        ? allRows
+        ? allRows.filter((r) => r.plant !== 'F37')
         : allRows.filter((r) => r.plant === targetPlant);
 
       const plantThekedarsSet = new Set(
@@ -642,15 +647,13 @@ export async function GET(request) {
 
       const rawCatalogModels = modelsRes?.data || [];
       const catalogModels = !targetPlant
-        ? rawCatalogModels
+        ? rawCatalogModels.filter((m) => resolveModelManufacturingPlant(m) !== 'F37')
         : rawCatalogModels.filter((m) => resolveModelManufacturingPlant(m) === targetPlant);
 
       const allKnownThekedars = new Set(plantThekedarsSet);
-      if (!targetPlant) {
-        allThekedarsSet.forEach((t) => allKnownThekedars.add(t));
-      }
       (contractorsRes?.data || []).forEach((c) => {
-        if (targetPlant && normalizePlant(c.plant) !== targetPlant) return;
+        const cPlant = normalizePlant(c.plant);
+        if (targetPlant ? cPlant !== targetPlant : cPlant === 'F37') return;
         if (c.name && c.name.trim()) allKnownThekedars.add(c.name.trim());
       });
 

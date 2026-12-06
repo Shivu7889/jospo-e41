@@ -828,7 +828,7 @@ export default function StockPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {isAdmin && activePlant !== ALL_PLANTS_ID && (
+            {isAdmin && activePlant !== ALL_PLANTS_ID && normalizePlant(activePlant) !== 'F37' && (
               <button
                 type="button"
                 onClick={() => setShowAllPlantsStock((v) => !v)}
@@ -952,19 +952,6 @@ export default function StockPage() {
                     {plantTotals['C116'].toLocaleString()}
                   </div>
                   <span className="text-[10px] text-gray-400 font-medium">coolers in stock</span>
-                </div>
-              </div>
-
-              <div className="bg-white rounded-xl p-3.5 border border-orange-200/80 shadow-xs flex items-center justify-between">
-                <div>
-                  <span className="text-xs font-semibold text-gray-500">🏭 Honeycomb</span>
-                  <div className="text-sm font-bold text-orange-900">F37 Honeycomb Plant</div>
-                </div>
-                <div className="text-right">
-                  <div className="text-xl font-extrabold text-orange-600 font-mono">
-                    {(plantTotals['F37'] || 0).toLocaleString()}
-                  </div>
-                  <span className="text-[10px] text-gray-400 font-medium">units in stock</span>
                 </div>
               </div>
             </div>
