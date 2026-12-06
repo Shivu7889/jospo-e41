@@ -4,10 +4,8 @@ import { useState, useEffect, useCallback, useId, useMemo } from 'react';
 import AppShell from '@/components/AppShell';
 import LoadingSpinner from '@/components/LoadingSpinner';
 import DataTable from '@/components/DataTable';
-import dynamic from 'next/dynamic';
-
-const QRGenerator = dynamic(() => import('@/components/QRGenerator'), { ssr: false });
-const BatchQRPrintModal = dynamic(() => import('@/components/BatchQRPrintModal'), { ssr: false });
+import QRGenerator from '@/components/QRGenerator';
+import BatchQRPrintModal from '@/components/BatchQRPrintModal';
 import { useToast } from '@/components/Toast';
 import { usePlant } from '@/contexts/PlantContext';
 import { ALL_PLANTS_ID, getPlantMeta } from '@/lib/plants';
