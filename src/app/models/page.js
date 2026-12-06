@@ -7,6 +7,7 @@ import DataTable from '@/components/DataTable';
 import dynamic from 'next/dynamic';
 
 const QRGenerator = dynamic(() => import('@/components/QRGenerator'), { ssr: false });
+const BatchQRPrintModal = dynamic(() => import('@/components/BatchQRPrintModal'), { ssr: false });
 import { useToast } from '@/components/Toast';
 import { usePlant } from '@/contexts/PlantContext';
 import { ALL_PLANTS_ID, getPlantMeta } from '@/lib/plants';
@@ -43,6 +44,7 @@ export default function ModelsPage() {
 
   // QR Modal State
   const [qrModalModel, setQrModalModel] = useState(null);
+  const [printBatchModel, setPrintBatchModel] = useState(null);
 
   // Edit Model State
   const [editingModel, setEditingModel] = useState(null);
@@ -465,6 +467,24 @@ export default function ModelsPage() {
         align: 'right',
         render: (_, row) => (
           <div className="flex items-center justify-end space-x-2">
+            {/* Print Batch QR (TSC 100x50mm) Button */}
+            <button
+              type="button"
+              onClick={() => setPrintBatchModel(row)}
+              className="btn-primary text-xs py-1.5 px-3 inline-flex items-center space-x-1 shadow-none bg-black hover:bg-gray-800 text-white"
+              title="Print multiple unique QR stickers (100×50mm TSC)"
+            >
+              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth="2"
+                  d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4H7v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"
+                />
+              </svg>
+              <span>Print QR</span>
+            </button>
+
             {/* View QR Button */}
             <button
               type="button"
@@ -901,8 +921,30 @@ export default function ModelsPage() {
                 modelCode={qrModalModel.code}
                 size={180}
               />
+
+              <div className="mt-4 pt-4 border-t border-gray-100 text-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const m = qrModalModel;
+                    setQrModalModel(null);
+                    setPrintBatchModel(m);
+                  }}
+                  className="btn-secondary w-full text-xs py-2.5 font-bold text-gray-800 hover:bg-gray-100"
+                >
+                  🖨️ Batch Print Multiple Stickers (100×50mm TSC)
+                </button>
+              </div>
             </div>
           </div>
+        )}
+
+        {/* Modal: Batch Print Unique QR Stickers (TSC 100x50mm) */}
+        {printBatchModel && (
+          <BatchQRPrintModal
+            model={printBatchModel}
+            onClose={() => setPrintBatchModel(null)}
+          />
         )}
 
         {/* Modal: Edit Cooler Model */}
