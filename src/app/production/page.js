@@ -189,6 +189,7 @@ export default function ProductionPage() {
   // C116: only C116 models
   // D4: only D4 models (cannot add E41 G2 or C116 production; those arrive via transfer)
   const targetPlantForModels = activePlant !== ALL_PLANTS_ID ? activePlant : entryPlant;
+  const isF37 = normalizePlant(targetPlantForModels) === 'F37';
   const manufacturableModels = useMemo(() => {
     return models.filter((m) => isModelManufacturableAtPlant(m, targetPlantForModels));
   }, [models, targetPlantForModels]);
@@ -730,8 +731,8 @@ export default function ProductionPage() {
       return;
     }
 
-    const finalThekedar = (selectedThekedar || '').trim();
-    if (!finalThekedar) {
+    const finalThekedar = isF37 ? 'General Assembly' : (selectedThekedar || '').trim();
+    if (!isF37 && !finalThekedar) {
       showToast('Please select or add the Thekedar (Contractor) who assembled these units.', 'warning');
       return;
     }
@@ -747,7 +748,7 @@ export default function ProductionPage() {
           contractor_name: finalThekedar,
           thekedar_name: finalThekedar,
           plant: normalizePlant(activePlant !== ALL_PLANTS_ID ? activePlant : entryPlant),
-          manpower: manpower !== '' && !isNaN(Number(manpower)) ? parseInt(manpower, 10) : null,
+          manpower: !isF37 && manpower !== '' && !isNaN(Number(manpower)) ? parseInt(manpower, 10) : null,
           remarks: remarks.trim() || null,
         }),
       });
@@ -758,7 +759,7 @@ export default function ProductionPage() {
       }
 
       // Persist thekedar to list and localStorage if newly typed
-      if (finalThekedar && !thekedars.includes(finalThekedar)) {
+      if (!isF37 && finalThekedar && !thekedars.includes(finalThekedar)) {
         const updated = Array.from(new Set([...thekedars, finalThekedar]));
         setThekedars(updated);
         try {
@@ -774,7 +775,9 @@ export default function ProductionPage() {
       }
 
       showToast(
-        `Successfully logged ${totalQuantity} units under "${finalThekedar}" across ${validEntries.length} model(s)!`,
+        isF37
+          ? `Successfully logged ${totalQuantity} units across ${validEntries.length} silli model(s)!`
+          : `Successfully logged ${totalQuantity} units under "${finalThekedar}" across ${validEntries.length} model(s)!`,
         'success'
       );
 
@@ -972,88 +975,90 @@ export default function ProductionPage() {
                   </span>
                 </div>
 
-                {/* Thekedar / Assembly Contractor Section */}
-                <div className="p-3.5 bg-amber-50/70 rounded-xl border border-amber-200/90 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-amber-950 flex items-center space-x-1.5">
-                      <span>👷 Thekedar (Assembly Contractor)</span>
-                      <span className="text-red-500">*</span>
-                    </label>
-                    {isAdmin && (
-                      <button
-                        type="button"
-                        onClick={() => setShowManageThekedarsModal(true)}
-                        className="text-[11px] font-semibold text-primary-700 hover:text-primary-800 hover:underline flex items-center space-x-1 bg-white px-2 py-0.5 rounded border border-gray-300 shadow-sm"
-                      >
-                        <span>⚙️ Manage Thekedars (Admin)</span>
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="space-y-2">
-                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                      <div className="sm:col-span-8">
-                        <select
-                          value={selectedThekedar}
-                          onChange={(e) => setSelectedThekedar(e.target.value)}
-                          className="input-field text-xs bg-white font-semibold text-gray-900 border-amber-300 focus:border-amber-500"
-                          required
+                {/* Thekedar / Assembly Contractor Section (Hidden for F37) */}
+                {!isF37 && (
+                  <div className="p-3.5 bg-amber-50/70 rounded-xl border border-amber-200/90 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold text-amber-950 flex items-center space-x-1.5">
+                        <span>👷 Thekedar (Assembly Contractor)</span>
+                        <span className="text-red-500">*</span>
+                      </label>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => setShowManageThekedarsModal(true)}
+                          className="text-[11px] font-semibold text-primary-700 hover:text-primary-800 hover:underline flex items-center space-x-1 bg-white px-2 py-0.5 rounded border border-gray-300 shadow-sm"
                         >
-                          <option value="">-- Select Thekedar / Contractor --</option>
-                          {thekedars.map((t) => (
-                            <option key={t} value={t}>
-                              {t}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div className="sm:col-span-4">
-                        <input
-                          type="number"
-                          min="1"
-                          step="1"
-                          placeholder="👥 Manpower"
-                          value={manpower}
-                          onChange={(e) => setManpower(e.target.value)}
-                          className="input-field text-xs bg-white font-semibold text-gray-900 border-amber-300 focus:border-amber-500"
-                          title="Number of workers / labors deployed by this Thekedar"
-                        />
-                      </div>
+                          <span>⚙️ Manage Thekedars (Admin)</span>
+                        </button>
+                      )}
                     </div>
 
-                    {/* Quick chips for easy 1-click select */}
-                    {thekedars.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                        <span className="text-[10px] text-gray-500 font-medium">Quick Select:</span>
-                        {thekedars.slice(0, 5).map((t) => (
-                          <button
-                            key={t}
-                            type="button"
-                            onClick={() => setSelectedThekedar(t)}
-                            className={`px-2 py-0.5 rounded text-[11px] font-medium border transition-colors ${
-                              selectedThekedar === t
-                                ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
-                                : 'bg-white text-gray-700 border-amber-200 hover:border-amber-400 hover:bg-amber-50'
-                            }`}
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                        <div className="sm:col-span-8">
+                          <select
+                            value={selectedThekedar}
+                            onChange={(e) => setSelectedThekedar(e.target.value)}
+                            className="input-field text-xs bg-white font-semibold text-gray-900 border-amber-300 focus:border-amber-500"
+                            required
                           >
-                            {t}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                            <option value="">-- Select Thekedar / Contractor --</option>
+                            {thekedars.map((t) => (
+                              <option key={t} value={t}>
+                                {t}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
 
-                  <p className="text-[11px] text-amber-800/80">
-                    Production entries are categorized under this Thekedar along with deployed manpower for accounting.
-                  </p>
-                </div>
+                        <div className="sm:col-span-4">
+                          <input
+                            type="number"
+                            min="1"
+                            step="1"
+                            placeholder="👥 Manpower"
+                            value={manpower}
+                            onChange={(e) => setManpower(e.target.value)}
+                            className="input-field text-xs bg-white font-semibold text-gray-900 border-amber-300 focus:border-amber-500"
+                            title="Number of workers / labors deployed by this Thekedar"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Quick chips for easy 1-click select */}
+                      {thekedars.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          <span className="text-[10px] text-gray-500 font-medium">Quick Select:</span>
+                          {thekedars.slice(0, 5).map((t) => (
+                            <button
+                              key={t}
+                              type="button"
+                              onClick={() => setSelectedThekedar(t)}
+                              className={`px-2 py-0.5 rounded text-[11px] font-medium border transition-colors ${
+                                selectedThekedar === t
+                                  ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                                  : 'bg-white text-gray-700 border-amber-200 hover:border-amber-400 hover:bg-amber-50'
+                              }`}
+                            >
+                              {t}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <p className="text-[11px] text-amber-800/80">
+                      Production entries are categorized under this Thekedar along with deployed manpower for accounting.
+                    </p>
+                  </div>
+                )}
 
                 {/* Dynamic Model Rows */}
                 <div className="space-y-3">
                   <div className="flex items-center justify-between">
                     <label className="label mb-0">
-                      Models & Quantities ({manufacturableModels.length} manufacturable at {entryPlant}) <span className="text-red-500">*</span>
+                      {isF37 ? 'Silli Models & Quantities' : 'Models & Quantities'} ({manufacturableModels.length} manufacturable at {entryPlant}) <span className="text-red-500">*</span>
                     </label>
                     <button
                       type="button"
@@ -1061,7 +1066,7 @@ export default function ProductionPage() {
                       className="inline-flex items-center gap-1 text-xs font-semibold text-primary-700 bg-primary-50 border border-primary-200 px-2.5 py-1 rounded-lg hover:bg-primary-100 transition shadow-sm"
                     >
                       <span>➕</span>
-                      <span>Add New Model</span>
+                      <span>{isF37 ? 'Add Silli Model' : 'Add New Model'}</span>
                     </button>
                   </div>
 
@@ -1256,7 +1261,7 @@ export default function ProductionPage() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {thekedars.length > 0 && (
+                {!isF37 && thekedars.length > 0 && (
                   <div className="flex items-center space-x-1.5">
                     <span className="text-xs text-gray-500 font-medium">Thekedar:</span>
                     <select

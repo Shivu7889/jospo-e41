@@ -14,6 +14,7 @@ export default function ModelsPage() {
   const { showToast } = useToast();
   const { activePlant, isOwner } = usePlant();
   const isOwnerConsolidated = isOwner && activePlant === ALL_PLANTS_ID;
+  const isF37 = activePlant === 'F37';
 
   // Model Form State
   const [name, setName] = useState('');
@@ -416,8 +417,8 @@ export default function ModelsPage() {
       });
     }
 
-    cols.push(
-      {
+    if (!isF37) {
+      cols.push({
         key: 'qr_data',
         label: 'QR Code Data',
         render: (val) => (
@@ -425,7 +426,10 @@ export default function ModelsPage() {
             {val}
           </span>
         ),
-      },
+      });
+    }
+
+    cols.push(
       {
         key: 'current_stock',
         label: 'Current Stock',
@@ -468,41 +472,45 @@ export default function ModelsPage() {
         align: 'right',
         render: (_, row) => (
           <div className="flex items-center justify-end space-x-2">
-            {/* Print Batch QR (TSC 100x50mm) Button */}
-            <button
-              type="button"
-              onClick={() => setPrintBatchModel(row)}
-              className="btn-primary text-xs py-1.5 px-3 inline-flex items-center space-x-1 shadow-none bg-black hover:bg-gray-800 text-white"
-              title="Print multiple unique QR stickers (100×50mm TSC)"
-            >
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth="2"
-                  d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4H7v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"
-                />
-              </svg>
-              <span>Print QR</span>
-            </button>
+            {!isF37 && (
+              <>
+                {/* Print Batch QR (TSC 100x50mm) Button */}
+                <button
+                  type="button"
+                  onClick={() => setPrintBatchModel(row)}
+                  className="btn-primary text-xs py-1.5 px-3 inline-flex items-center space-x-1 shadow-none bg-black hover:bg-gray-800 text-white"
+                  title="Print multiple unique QR stickers (100×50mm TSC)"
+                >
+                  <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeWidth="2"
+                      d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4H7v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"
+                    />
+                  </svg>
+                  <span>Print QR</span>
+                </button>
 
-            {/* View QR Button */}
-            <button
-              type="button"
-              onClick={() => setQrModalModel(row)}
-              className="btn-secondary text-xs py-1.5 px-3 inline-flex items-center space-x-1 shadow-none"
-              title="View printable QR code label"
-            >
-              <svg className="w-3.5 h-3.5 text-primary-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth="2"
-                  d="M12 4v1m6 11h2m-6 0h-2v4m0-11v3m0 0h.01M12 12h4.01M16 20h4M4 12h4m12 0h.01M5 8h2a1 1 0 001-1V5a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1zm12 0h2a1 1 0 001-1V5a1 1 0 00-1-1h-2a1 1 0 00-1 1v2a1 1 0 001 1zM5 20h2a1 1 0 001-1v-2a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1z"
-                />
-              </svg>
-              <span>View QR</span>
-            </button>
+                {/* View QR Button */}
+                <button
+                  type="button"
+                  onClick={() => setQrModalModel(row)}
+                  className="btn-secondary text-xs py-1.5 px-3 inline-flex items-center space-x-1 shadow-none"
+                  title="View printable QR code label"
+                >
+                  <svg className="w-3.5 h-3.5 text-primary-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeWidth="2"
+                      d="M12 4v1m6 11h2m-6 0h-2v4m0-11v3m0 0h.01M12 12h4.01M16 20h4M4 12h4m12 0h.01M5 8h2a1 1 0 001-1V5a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1zm12 0h2a1 1 0 001-1V5a1 1 0 00-1-1h-2a1 1 0 00-1 1v2a1 1 0 001 1zM5 20h2a1 1 0 001-1v-2a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1z"
+                    />
+                  </svg>
+                  <span>View QR</span>
+                </button>
+              </>
+            )}
 
             {/* Edit Model Button */}
             <button
@@ -519,7 +527,7 @@ export default function ModelsPage() {
               type="button"
               onClick={() => handleOpenDelete(row)}
               className="btn-secondary text-xs py-1.5 px-2.5 inline-flex items-center space-x-1 shadow-none text-rose-700 hover:text-rose-900 hover:bg-rose-50 border-rose-200"
-              title="Delete cooler model"
+              title="Delete model"
             >
               <span>🗑️ Delete</span>
             </button>
@@ -529,7 +537,7 @@ export default function ModelsPage() {
     );
 
     return cols;
-  }, [isOwnerConsolidated]);
+  }, [isOwnerConsolidated, isF37]);
 
   return (
     <AppShell allowedRoles={['admin', 'production']}>
@@ -539,46 +547,56 @@ export default function ModelsPage() {
           <div>
             <div className="flex items-center space-x-2">
               <h1 className="text-2xl sm:text-3xl font-extrabold text-gray-900 tracking-tight">
-                {isOwnerConsolidated ? 'Cooler Models Directory (All Plants)' : `${activePlant} Cooler Models`}
+                {isOwnerConsolidated
+                  ? 'Cooler Models Directory (All Plants)'
+                  : isF37
+                  ? 'F37 Silli Models'
+                  : `${activePlant} Cooler Models`}
               </h1>
               <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${
                 isOwnerConsolidated
                   ? 'bg-purple-100 text-purple-800 border border-purple-200'
-                  : 'bg-indigo-100 text-indigo-800 border border-indigo-200'
+                  : 'bg-indigo-100 text-indigo-800 border-indigo-200'
               }`}>
                 {isOwnerConsolidated ? '👑 Owner Consolidated' : `🏭 ${activePlant}`}
               </span>
             </div>
             <p className="mt-1 text-sm text-gray-500">
               {isOwnerConsolidated
-                ? 'Central catalog of cooler models manufactured across all three facilities.'
+                ? 'Central catalog of models manufactured across all facilities.'
+                : isF37
+                ? 'Silli models manufactured at F37 Honeycomb Plant.'
                 : `Cooler models manufactured and assembled at ${activePlant} facility.`}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
-            <a
-              href="/jospo-20-models-labels.zip"
-              download="jospo-20-models-labels.zip"
-              className="btn-primary text-xs py-2 px-3.5 inline-flex items-center space-x-1.5 shadow-sm bg-black hover:bg-gray-800 text-white font-bold"
-              title="Download complete BarTender package and labels for all 20 active models"
-            >
-              <svg className="w-4 h-4 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-              </svg>
-              <span>Download 20 Models Folder (.ZIP)</span>
-            </a>
-            <a
-              href="/qr-codes/printable-labels-sheet.html"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn-secondary text-xs py-2 px-3 inline-flex items-center space-x-1.5 shadow-sm hover:border-primary-300"
-              title="Open printable A4 sticker sheet in new tab"
-            >
-              <svg className="w-4 h-4 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
-              </svg>
-              <span>Print A4 Label Sheet</span>
-            </a>
+            {!isF37 && (
+              <>
+                <a
+                  href="/jospo-20-models-labels.zip"
+                  download="jospo-20-models-labels.zip"
+                  className="btn-primary text-xs py-2 px-3.5 inline-flex items-center space-x-1.5 shadow-sm bg-black hover:bg-gray-800 text-white font-bold"
+                  title="Download complete BarTender package and labels for all 20 active models"
+                >
+                  <svg className="w-4 h-4 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                  </svg>
+                  <span>Download 20 Models Folder (.ZIP)</span>
+                </a>
+                <a
+                  href="/qr-codes/printable-labels-sheet.html"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn-secondary text-xs py-2 px-3 inline-flex items-center space-x-1.5 shadow-sm hover:border-primary-300"
+                  title="Open printable A4 sticker sheet in new tab"
+                >
+                  <svg className="w-4 h-4 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
+                  </svg>
+                  <span>Print A4 Label Sheet</span>
+                </a>
+              </>
+            )}
             <span className="inline-flex items-center px-3 py-1.5 rounded-lg text-xs font-semibold bg-primary-50 text-primary-700 border border-primary-200">
               Admin Protected
             </span>
@@ -592,52 +610,58 @@ export default function ModelsPage() {
               +
             </div>
             <div>
-              <h2 className="text-lg font-bold text-gray-900">Add New Cooler Model</h2>
+              <h2 className="text-lg font-bold text-gray-900">
+                {isF37 ? 'Add New Silli Model' : 'Add New Cooler Model'}
+              </h2>
               <p className="text-xs text-gray-500">
                 {isOwnerConsolidated
-                  ? 'Register a new cooler model to enable production tracking and dispatch scanning across plants.'
+                  ? 'Register a new model to enable production tracking and dispatch across plants.'
+                  : isF37
+                  ? 'Register a new Silli Model Name for F37 Honeycomb Plant.'
                   : `Register a new cooler model manufactured at ${activePlant} facility.`}
               </p>
             </div>
           </div>
 
           <form onSubmit={handleCreateModel} className="space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
+            <div className={`grid grid-cols-1 ${isF37 ? 'md:grid-cols-2' : 'md:grid-cols-2 lg:grid-cols-5'} gap-4`}>
               {/* Model Name */}
               <div>
                 <label className="label">
-                  Model Name <span className="text-red-500">*</span>
+                  {isF37 ? 'Silli Model Name' : 'Model Name'} <span className="text-red-500">*</span>
                 </label>
                 <input
                   type="text"
-                  placeholder="e.g. Jospo J-50 Desert Cooler"
+                  placeholder={isF37 ? 'e.g. Icecool 55 Back Silli' : 'e.g. Jospo J-50 Desert Cooler'}
                   value={name}
                   onChange={handleNameChange}
                   className="input-field"
                   required
                 />
                 <span className="text-[11px] text-gray-400 mt-1 block">
-                  Official product display name
+                  {isF37 ? 'Enter Silli model name' : 'Official product display name'}
                 </span>
               </div>
 
-              {/* Model Code */}
-              <div>
-                <label className="label">
-                  Model Code <span className="text-red-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. J-50"
-                  value={code}
-                  onChange={handleCodeChange}
-                  className="input-field font-mono font-medium uppercase"
-                  required
-                />
-                <span className="text-[11px] text-gray-400 mt-1 block">
-                  Short unique code identifier
-                </span>
-              </div>
+              {/* Model Code (Hidden for F37) */}
+              {!isF37 && (
+                <div>
+                  <label className="label">
+                    Model Code <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. J-50"
+                    value={code}
+                    onChange={handleCodeChange}
+                    className="input-field font-mono font-medium uppercase"
+                    required
+                  />
+                  <span className="text-[11px] text-gray-400 mt-1 block">
+                    Short unique code identifier
+                  </span>
+                </div>
+              )}
 
               {/* Manufacturing Facility */}
               {isOwnerConsolidated ? (
@@ -680,38 +704,41 @@ export default function ModelsPage() {
                 </div>
               )}
 
-              {/* QR Data (Auto-generated) */}
-              <div>
-                <label className="label">
-                  QR Data <span className="text-red-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. JOSPO-J50"
-                  value={qrData}
-                  onChange={handleQrChange}
-                  className="input-field font-mono text-xs bg-gray-50"
-                  required
-                />
-                <span className="text-[11px] text-gray-400 mt-1 block">
-                  Scanned payload format: JOSPO-{'{CODE}'}
-                </span>
-              </div>
+              {/* QR Data & Description (Hidden for F37) */}
+              {!isF37 && (
+                <>
+                  <div>
+                    <label className="label">
+                      QR Data <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. JOSPO-J50"
+                      value={qrData}
+                      onChange={handleQrChange}
+                      className="input-field font-mono text-xs bg-gray-50"
+                      required
+                    />
+                    <span className="text-[11px] text-gray-400 mt-1 block">
+                      Scanned payload format: JOSPO-{'{CODE}'}
+                    </span>
+                  </div>
 
-              {/* Description */}
-              <div>
-                <label className="label">Description (Optional)</label>
-                <input
-                  type="text"
-                  placeholder="e.g. 50L Honeycomb Desert Cooler"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  className="input-field"
-                />
-                <span className="text-[11px] text-gray-400 mt-1 block">
-                  Capacity, specs, or packaging notes
-                </span>
-              </div>
+                  <div>
+                    <label className="label">Description (Optional)</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. 50L Honeycomb Desert Cooler"
+                      value={description}
+                      onChange={(e) => setDescription(e.target.value)}
+                      className="input-field"
+                    />
+                    <span className="text-[11px] text-gray-400 mt-1 block">
+                      Capacity, specs, or packaging notes
+                    </span>
+                  </div>
+                </>
+              )}
             </div>
 
             {/* Form Actions */}
@@ -993,49 +1020,51 @@ export default function ModelsPage() {
                 {/* Model Name */}
                 <div>
                   <label className="text-xs font-bold text-gray-700 block mb-1">
-                    Model Name <span className="text-red-500">*</span>
+                    {isF37 || editManufacturingPlant === 'F37' ? 'Silli Model Name' : 'Model Name'} <span className="text-red-500">*</span>
                   </label>
                   <input
                     type="text"
                     value={editName}
                     onChange={(e) => setEditName(e.target.value)}
-                    placeholder="e.g. Jospo Icecool 65 NCG WG"
+                    placeholder={isF37 || editManufacturingPlant === 'F37' ? 'e.g. Icecool 55 Back Silli' : 'e.g. Jospo Icecool 65 NCG WG'}
                     className="input-field text-sm font-semibold bg-white"
                     required
                   />
                 </div>
 
-                {/* Model Code & QR Data */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-xs font-bold text-gray-700 block mb-1">
-                      Model Code <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      value={editCode}
-                      onChange={(e) => setEditCode(e.target.value.toUpperCase())}
-                      placeholder="e.g. ICECOOL-65"
-                      className="input-field text-sm font-mono font-bold bg-white uppercase"
-                      required
-                    />
-                    <span className="text-[10px] text-gray-400 mt-0.5 block">Unique system identifier</span>
-                  </div>
+                {/* Model Code & QR Data (Hidden for F37) */}
+                {!(isF37 || editManufacturingPlant === 'F37') && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-xs font-bold text-gray-700 block mb-1">
+                        Model Code <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={editCode}
+                        onChange={(e) => setEditCode(e.target.value.toUpperCase())}
+                        placeholder="e.g. ICECOOL-65"
+                        className="input-field text-sm font-mono font-bold bg-white uppercase"
+                        required
+                      />
+                      <span className="text-[10px] text-gray-400 mt-0.5 block">Unique system identifier</span>
+                    </div>
 
-                  <div>
-                    <label className="text-xs font-bold text-gray-700 block mb-1">
-                      QR Code Payload
-                    </label>
-                    <input
-                      type="text"
-                      value={editQrData}
-                      onChange={(e) => setEditQrData(e.target.value)}
-                      placeholder="e.g. JOSPO-ICECOOL-65"
-                      className="input-field text-sm font-mono font-semibold bg-white"
-                    />
-                    <span className="text-[10px] text-gray-400 mt-0.5 block">Encoded in carton QR labels</span>
+                    <div>
+                      <label className="text-xs font-bold text-gray-700 block mb-1">
+                        QR Code Payload
+                      </label>
+                      <input
+                        type="text"
+                        value={editQrData}
+                        onChange={(e) => setEditQrData(e.target.value)}
+                        placeholder="e.g. JOSPO-ICECOOL-65"
+                        className="input-field text-sm font-mono font-semibold bg-white"
+                      />
+                      <span className="text-[10px] text-gray-400 mt-0.5 block">Encoded in carton QR labels</span>
+                    </div>
                   </div>
-                </div>
+                )}
 
                 {/* Manufacturing Facility */}
                 {isOwnerConsolidated ? (

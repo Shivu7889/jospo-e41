@@ -3085,8 +3085,8 @@ function NewDispatchContent() {
             </div>
           )}
 
-          {/* OPTION SELECTOR: Scan Box vs Manual Entry (Shown when no mode is selected) */}
-          {entryMode === null && (
+          {/* OPTION SELECTOR: Scan Box vs Manual Entry (Hidden for F37 - no QR system) */}
+          {entryMode === null && normalizePlant(fromLocation) !== 'F37' && (
             <div className="card p-5 sm:p-6 bg-white border border-gray-200 shadow-sm space-y-4">
               <div className="text-center sm:text-left">
                 <h3 className="text-base font-bold text-gray-900">
@@ -3157,8 +3157,8 @@ function NewDispatchContent() {
             </div>
           )}
 
-          {/* ACTIVE MODE SWITCHER (Shown when a mode is active) */}
-          {entryMode !== null && (
+          {/* ACTIVE MODE SWITCHER (Shown when a mode is active and not F37) */}
+          {entryMode !== null && normalizePlant(fromLocation) !== 'F37' && (
             <div className="flex flex-wrap items-center justify-between gap-2.5 p-2.5 bg-white rounded-xl border border-gray-200 shadow-xs">
               <div className="flex items-center space-x-2">
                 <span className="text-xs font-bold text-gray-500 pl-1">Active Mode:</span>
@@ -3201,8 +3201,8 @@ function NewDispatchContent() {
             </div>
           )}
 
-          {/* MODE 1: QR Scanner Component & Hardware Barcode Gun Input (Only when Scan Box is selected) */}
-          {entryMode === 'scan' && (
+          {/* MODE 1: QR Scanner Component & Hardware Barcode Gun Input (Only when Scan Box is selected and not F37) */}
+          {entryMode === 'scan' && normalizePlant(fromLocation) !== 'F37' && (
             <div className="space-y-3 animate-fadeIn">
               {/* Dual-Scanner Gun Mode Selector (Gun 1 Add vs Gun 2 Subtract) */}
               <div className="bg-white border border-gray-200 rounded-xl p-3 shadow-xs space-y-2.5">
@@ -3360,24 +3360,24 @@ function NewDispatchContent() {
             </div>
           )}
 
-          {/* MODE 2: Manual Model Addition Card (Only when Manual Entry is selected) */}
-          {entryMode === 'manual' && (
+          {/* MODE 2: Manual Model Addition Card (Selected OR always active for F37) */}
+          {(entryMode === 'manual' || normalizePlant(fromLocation) === 'F37') && (
             <div className="card p-4 sm:p-5 bg-white border border-indigo-200 shadow-xs space-y-3 animate-fadeIn">
               <div className="flex items-center justify-between">
                 <div className="flex items-center space-x-2">
                   <span className="text-base">✍️</span>
                   <h4 className="text-xs font-bold uppercase tracking-wider text-indigo-900">
-                    Manual Item Entry (Select Model & Quantity)
+                    Manual Item Entry (Select {normalizePlant(fromLocation) === 'F37' ? 'Silli Model' : 'Model'} & Quantity)
                   </h4>
                 </div>
                 <span className="text-[11px] text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded font-semibold border border-indigo-100">
-                  Camera Off
+                  {normalizePlant(fromLocation) === 'F37' ? 'F37 Honeycomb' : 'Camera Off'}
                 </span>
               </div>
               <form onSubmit={handleManualAdd} className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
                 <div className="sm:col-span-7">
                   <label className="label text-xs">
-                    Cooler Model <span className="text-red-500">*</span>
+                    {normalizePlant(fromLocation) === 'F37' ? 'Silli Model' : 'Cooler Model'} <span className="text-red-500">*</span>
                   </label>
                   <SearchableSelect
                     options={modelsCatalog.map((m) => ({
@@ -3389,14 +3389,14 @@ function NewDispatchContent() {
                     onChange={(val) => setManualModelId(val)}
                     placeholder={
                       modelsCatalog.length > 0
-                        ? `-- Select Cooler Model (${normalizePlant(fromLocation)}) --`
+                        ? `-- Select ${normalizePlant(fromLocation) === 'F37' ? 'Silli Model' : 'Cooler Model'} (${normalizePlant(fromLocation)}) --`
                         : `-- No Models Configured for ${normalizePlant(fromLocation)} Plant --`
                     }
                     disabled={modelsCatalog.length === 0}
                   />
                   {modelsCatalog.length === 0 && (
                     <p className="text-[11px] text-amber-700 mt-1 font-medium">
-                      ℹ️ No cooler models are currently configured for {normalizePlant(fromLocation)} Plant.
+                      ℹ️ No {normalizePlant(fromLocation) === 'F37' ? 'silli' : 'cooler'} models are currently configured for {normalizePlant(fromLocation)} Plant.
                     </p>
                   )}
                 </div>
