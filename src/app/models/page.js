@@ -1,14 +1,16 @@
 'use client';
 
 import { useState, useEffect, useCallback, useId, useMemo, useRef } from 'react';
+import dynamic from 'next/dynamic';
 import AppShell from '@/components/AppShell';
 import LoadingSpinner from '@/components/LoadingSpinner';
 import DataTable from '@/components/DataTable';
-import QRGenerator from '@/components/QRGenerator';
-import BatchQRPrintModal from '@/components/BatchQRPrintModal';
 import { useToast } from '@/components/Toast';
 import { usePlant } from '@/contexts/PlantContext';
 import { ALL_PLANTS_ID, getPlantMeta, extractPadsPerSilli, normalizePlant, resolveModelManufacturingPlant } from '@/lib/plants';
+
+const QRGenerator = dynamic(() => import('@/components/QRGenerator'), { ssr: false });
+const BatchQRPrintModal = dynamic(() => import('@/components/BatchQRPrintModal'), { ssr: false });
 
 export default function ModelsPage() {
   const { showToast } = useToast();

@@ -119,7 +119,7 @@ export async function GET(request) {
 
     const [modelsRes, stockMapByPlant, prodTodayRes, dispTodayRes, pendingRes, recentRes] = await Promise.all([
       modelsPromise,
-      fetchAggregatedStockByPlant(supabase),
+      fetchAggregatedStockByPlant(supabase, forceRefresh),
       prodTodayPromise,
       dispTodayPromise,
       pendingQuery,

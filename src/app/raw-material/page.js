@@ -65,34 +65,60 @@ export default function RawMaterialPage() {
   const [deletingTarget, setDeletingTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
 
-  const fetchRawMaterials = useCallback(async () => {
-    setLoading(true);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
     try {
-      const res = await fetch('/api/raw-materials');
+      const raw = sessionStorage.getItem('jospo_raw_materials_cache');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.materials)) {
+          setMaterials(parsed.materials);
+          setLogs(parsed.logs || []);
+          if (parsed.summary) setSummary(parsed.summary);
+          setLoading(false);
+        }
+      }
+    } catch (e) {}
+  }, []);
+
+  const fetchRawMaterials = useCallback(async (forceRefresh = false) => {
+    const hasCached = materials.length > 0;
+    if (!hasCached || forceRefresh) setLoading(true);
+    try {
+      const res = await fetch(`/api/raw-materials${forceRefresh ? '?refresh=true' : ''}`);
       const data = await res.json();
       if (!res.ok || !data.success) {
         throw new Error(data.error || 'Failed to load raw materials');
       }
-      setMaterials(data.materials || []);
-      setLogs(data.logs || []);
-      setSummary(
-        data.summary || {
-          total_materials: 0,
-          low_stock_count: 0,
-          today_in: 0,
-          today_used: 0,
-        }
-      );
+      const nextMaterials = data.materials || [];
+      const nextLogs = data.logs || [];
+      const nextSummary = data.summary || {
+        total_materials: 0,
+        low_stock_count: 0,
+        today_in: 0,
+        today_used: 0,
+      };
+      setMaterials(nextMaterials);
+      setLogs(nextLogs);
+      setSummary(nextSummary);
+      if (typeof window !== 'undefined') {
+        try {
+          sessionStorage.setItem(
+            'jospo_raw_materials_cache',
+            JSON.stringify({ materials: nextMaterials, logs: nextLogs, summary: nextSummary })
+          );
+        } catch (e) {}
+      }
     } catch (err) {
       showToast(err.message || 'Error loading raw materials', 'error');
     } finally {
       setLoading(false);
     }
-  }, [showToast]);
+  }, [showToast, materials.length]);
 
   useEffect(() => {
-    fetchRawMaterials();
-  }, [fetchRawMaterials, activePlant]);
+    fetchRawMaterials(false);
+  }, [activePlant]);
 
   const filteredMaterials = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
@@ -310,7 +336,7 @@ export default function RawMaterialPage() {
             </button>
             <button
               type="button"
-              onClick={fetchRawMaterials}
+              onClick={() => fetchRawMaterials(true)}
               disabled={loading}
               className="btn-secondary text-xs py-2.5 px-3"
               title="Refresh"
@@ -584,6 +610,8 @@ export default function RawMaterialPage() {
                         <img
                           src={getMaterialImage(m)}
                           alt={m.name}
+                          loading="lazy"
+                          decoding="async"
                           className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300"
                         />
                         <button

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
 import { createAdminSupabase } from '@/lib/supabase-server';
 import { getTodayIST } from '@/lib/date';
+import { getCached, setCached, invalidateCache } from '@/lib/serverCache';
 import {
   isRawMaterialModel,
   extractRawMaterialUnit,
@@ -9,6 +10,8 @@ import {
 } from '@/lib/plants';
 
 export const dynamic = 'force-dynamic';
+const RAW_MATERIALS_CACHE_KEY = 'raw_materials_list';
+const RAW_MATERIALS_CACHE_TTL = 20 * 1000;
 
 function buildRawMaterialDescription(unit = 'kg', minStock = 0, notes = '') {
   const cleanUnit = String(unit || 'kg').replace(/[\[\]]/g, '').trim() || 'kg';
@@ -37,10 +40,20 @@ function cleanTransactionNote(note = '') {
     .trim();
 }
 
-export async function GET() {
+export async function GET(request) {
   try {
     const auth = await authenticateRequest();
     if (auth.error) return auth.error;
+    const { searchParams } = new URL(request.url);
+    const forceRefresh = searchParams.get('refresh') === 'true';
+
+    if (!forceRefresh) {
+      const cached = getCached(RAW_MATERIALS_CACHE_KEY);
+      if (cached) {
+        return NextResponse.json(cached, { headers: { 'X-Cache': 'HIT' } });
+      }
+    }
+
     const { supabase } = auth;
     const adminDb = createAdminSupabase();
     const db = adminDb || supabase;
@@ -182,7 +195,7 @@ export async function GET() {
 
     const lowStockCount = enrichedMaterials.filter((m) => m.is_low_stock).length;
 
-    return NextResponse.json({
+    const payload = {
       success: true,
       materials: enrichedMaterials,
       logs: logs.slice(0, 100),
@@ -192,7 +205,10 @@ export async function GET() {
         today_in: totalTodayIn,
         today_used: totalTodayUsed,
       },
-    });
+    };
+    setCached(RAW_MATERIALS_CACHE_KEY, payload, RAW_MATERIALS_CACHE_TTL);
+
+    return NextResponse.json(payload);
   } catch (error) {
     console.error('API /api/raw-materials GET error:', error);
     return NextResponse.json(
@@ -283,6 +299,7 @@ export async function POST(request) {
         }
       }
 
+      invalidateCache('raw_materials_');
       return NextResponse.json(
         {
           success: true,
@@ -336,6 +353,7 @@ export async function POST(request) {
         throw insertRes.error;
       }
 
+      invalidateCache('raw_materials_');
       return NextResponse.json({
         success: true,
         message: isUse
@@ -418,6 +436,7 @@ export async function PATCH(request) {
       }
     }
 
+    invalidateCache('raw_materials_');
     return NextResponse.json({
       success: true,
       message: `Updated "${data.name}" successfully`,
@@ -447,6 +466,7 @@ export async function DELETE(request) {
     if (logId) {
       const { error } = await db.from('stock_transactions').delete().eq('id', logId);
       if (error) throw error;
+      invalidateCache('raw_materials_');
       return NextResponse.json({
         success: true,
         message: 'Log entry deleted and stock balance updated',
@@ -459,6 +479,7 @@ export async function DELETE(request) {
         .update({ is_active: false, updated_at: new Date().toISOString() })
         .eq('id', id);
       if (error) throw error;
+      invalidateCache('raw_materials_');
       return NextResponse.json({
         success: true,
         message: 'Raw material removed',

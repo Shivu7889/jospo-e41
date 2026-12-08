@@ -223,6 +223,10 @@ export default function ProductionPage() {
   // Fetch contractor list from /api/contractors for the current plant
   const fetchThekedars = useCallback(async () => {
     const plantAtReq = targetThekedarPlant;
+    if (normalizePlant(plantAtReq) === 'F37') {
+      setThekedars([]);
+      return;
+    }
     try {
       const plantParam = plantAtReq ? `?plant=${encodeURIComponent(plantAtReq)}` : '';
       const res = await fetch(`/api/contractors${plantParam}`);

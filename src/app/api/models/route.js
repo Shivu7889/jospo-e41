@@ -70,7 +70,7 @@ export async function GET(request) {
 
     const [modelsQueryRes, aggregatedStock] = await Promise.all([
       queryWithPlant,
-      needStock ? fetchAggregatedStockByPlant(supabase) : Promise.resolve(null),
+      needStock ? fetchAggregatedStockByPlant(supabase, forceRefresh) : Promise.resolve(null),
     ]);
 
     const { data: dataWithPlant, error: errorWithPlant } = modelsQueryRes;

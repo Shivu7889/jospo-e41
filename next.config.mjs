@@ -7,6 +7,9 @@ const nextConfig = {
   compiler: {
     removeConsole: process.env.NODE_ENV === 'production' ? { exclude: ['error', 'warn'] } : false,
   },
+  images: {
+    formats: ['image/avif', 'image/webp'],
+  },
   headers: async () => [
     {
       source: '/_next/static/(.*)',
@@ -14,6 +17,15 @@ const nextConfig = {
         {
           key: 'Cache-Control',
           value: 'public, max-age=31536000, immutable',
+        },
+      ],
+    },
+    {
+      source: '/images/(.*)',
+      headers: [
+        {
+          key: 'Cache-Control',
+          value: 'public, max-age=86400, stale-while-revalidate=604800',
         },
       ],
     },
@@ -26,7 +38,7 @@ const nextConfig = {
         },
         {
           key: 'X-Frame-Options',
-          value: 'SAMEORIGIN',
+          value: 'DENY',
         },
         {
           key: 'X-XSS-Protection',

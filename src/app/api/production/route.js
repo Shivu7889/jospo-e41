@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { createServerSupabase, createAdminSupabase } from '@/lib/supabase-server';
+import { createAdminSupabase } from '@/lib/supabase-server';
 import { authenticateRequest } from '@/lib/auth';
 import { getTodayIST } from '@/lib/date';
 import { normalizePlant, resolveModelManufacturingPlant, ALL_PLANTS_ID } from '@/lib/plants';
@@ -12,7 +12,7 @@ export const dynamic = 'force-dynamic';
 const PRODUCTION_CACHE_TTL = 15 * 1000;
 
 export function clearProductionCache() {
-  invalidateCache('prod_', 'dashboard_', 'reports_', 'models_');
+  invalidateCache('prod_', 'dashboard_', 'reports_', 'models_', 'stock_', 'ledger_', 'agg_stock_');
 }
 
 /**
@@ -160,6 +160,9 @@ export async function GET(request) {
     if (modelIdParam) {
       query = query.eq('model_id', modelIdParam);
     }
+    if (!filterDate && !startDateParam && !endDateParam) {
+      query = query.limit(500);
+    }
 
     let { data: entries, error } = await query;
 
@@ -175,6 +178,7 @@ export async function GET(request) {
       if (startDateParam) fallbackQuery = fallbackQuery.gte('production_date', startDateParam);
       if (endDateParam) fallbackQuery = fallbackQuery.lte('production_date', endDateParam);
       if (modelIdParam) fallbackQuery = fallbackQuery.eq('model_id', modelIdParam);
+      if (!filterDate && !startDateParam && !endDateParam) fallbackQuery = fallbackQuery.limit(500);
 
       const fallbackResult = await fallbackQuery;
       entries = fallbackResult.data;

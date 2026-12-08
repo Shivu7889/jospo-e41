@@ -1,7 +1,9 @@
 import { normalizePlant } from './plants';
-import { isFeatureDisabled, markFeatureDisabled, isMissingSchemaError } from './serverCache';
+import { getCached, setCached, isFeatureDisabled, markFeatureDisabled, isMissingSchemaError } from './serverCache';
 
 const PAGE_SIZE = 1000;
+const AGG_STOCK_CACHE_KEY = 'agg_stock_by_plant';
+const AGG_STOCK_TTL = 15 * 1000;
 let rpcUnavailableUntil = 0;
 
 /**
@@ -26,10 +28,15 @@ export async function fetchAllPaginated(buildQuery) {
 
 /**
  * Aggregate stock per model and plant without any 1,000-row truncation.
- * Prefers `get_plant_stock_summary` PostgreSQL RPC when deployed, and caches
- * RPC unavailability for 5 minutes to avoid wasted 404 round-trips.
+ * Prefers `get_plant_stock_summary` PostgreSQL RPC when deployed, and shares a
+ * 15s serverCache entry (invalidated immediately on every stock/dispatch/production write).
  */
-export async function fetchAggregatedStockByPlant(supabase) {
+export async function fetchAggregatedStockByPlant(supabase, forceRefresh = false) {
+  if (!forceRefresh) {
+    const cached = getCached(AGG_STOCK_CACHE_KEY);
+    if (cached) return cached;
+  }
+
   const stockMapByPlant = { 'E41 G2': {}, 'D4': {}, 'C116': {}, 'F37': {}, total: {} };
 
   // 1. Fast path: PostgreSQL GROUP BY RPC (returns ~30-90 summary rows instead of all ledger rows)
@@ -38,6 +45,7 @@ export async function fetchAggregatedStockByPlant(supabase) {
       const { data: rpcRows, error: rpcErr } = await supabase.rpc('get_plant_stock_summary');
       if (!rpcErr && Array.isArray(rpcRows)) {
         rpcRows.forEach((row) => {
+          if (String(row.plant || '').toUpperCase() === 'F37_RM') return;
           const mid = row.model_id;
           const p = normalizePlant(row.plant);
           const qty = Number(row.net_quantity ?? row.current_stock ?? 0);
@@ -45,6 +53,7 @@ export async function fetchAggregatedStockByPlant(supabase) {
           stockMapByPlant[p][mid] = (stockMapByPlant[p][mid] || 0) + qty;
           stockMapByPlant.total[mid] = (stockMapByPlant.total[mid] || 0) + qty;
         });
+        setCached(AGG_STOCK_CACHE_KEY, stockMapByPlant, AGG_STOCK_TTL);
         return stockMapByPlant;
       }
       if (isMissingSchemaError(rpcErr)) {
@@ -73,6 +82,8 @@ export async function fetchAggregatedStockByPlant(supabase) {
   if (res.error) throw res.error;
 
   (res.data || []).forEach((tx) => {
+    if (String(tx.plant || '').toUpperCase() === 'F37_RM') return;
+    if (tx.notes && /\[F37_RM\]/i.test(tx.notes)) return;
     const mid = tx.model_id;
     const qty = Number(tx.quantity) || 0;
     let p = normalizePlant(tx.plant);
@@ -85,5 +96,6 @@ export async function fetchAggregatedStockByPlant(supabase) {
     stockMapByPlant.total[mid] = (stockMapByPlant.total[mid] || 0) + qty;
   });
 
+  setCached(AGG_STOCK_CACHE_KEY, stockMapByPlant, AGG_STOCK_TTL);
   return stockMapByPlant;
 }

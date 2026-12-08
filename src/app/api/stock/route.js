@@ -17,7 +17,7 @@ export const dynamic = 'force-dynamic';
 const STOCK_CACHE_TTL = 20 * 1000;
 
 export function clearStockCache() {
-  invalidateCache('stock_', 'dashboard_', 'reports_', 'ledger_');
+  invalidateCache('stock_', 'dashboard_', 'reports_', 'ledger_', 'agg_stock_', 'models_');
 }
 
 /**
@@ -89,7 +89,7 @@ export async function GET(request) {
     // Execute all queries in parallel (uses RPC/paginated stock aggregation to avoid 1000-row cap)
     const [modelsResult, stockMapByPlant, prodResult, dispResult] = await Promise.all([
       cmQuery,
-      fetchAggregatedStockByPlant(supabase),
+      fetchAggregatedStockByPlant(supabase, forceRefresh),
       prodQuery,
       dispQuery,
     ]);
