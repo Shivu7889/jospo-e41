@@ -70,24 +70,27 @@ export default function DeliveryChallanModal({ dispatch, onClose }) {
 
   return (
     <div
-      className="fixed inset-0 z-50 overflow-y-auto bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 print:p-0 print:bg-white print:static"
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 print:p-0 print:bg-white print:static print:block"
       role="dialog"
       aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
-      <div className="bg-white rounded-2xl shadow-2xl border border-gray-200 max-w-2xl w-full p-6 sm:p-8 relative print:border-none print:shadow-none print:p-0 print:max-w-none">
-        {/* Screen-only Action Toolbar */}
-        <div className="flex items-center justify-between pb-4 mb-4 border-b border-gray-100 print:hidden">
-          <div className="flex items-center space-x-2">
-            <span className="text-xl">🖨️</span>
-            <div>
-              <h3 className="text-base font-bold text-gray-900">
+      <div className="bg-white rounded-2xl shadow-2xl border border-gray-200 max-w-2xl w-full max-h-[92vh] flex flex-col overflow-hidden relative print:border-none print:shadow-none print:p-0 print:max-w-none print:max-h-none print:overflow-visible">
+        {/* Screen-only Action Toolbar (Always pinned & visible at top) */}
+        <div className="flex-shrink-0 flex items-center justify-between gap-3 px-4 py-3 sm:px-6 sm:py-4 bg-white border-b border-gray-200 print:hidden">
+          <div className="flex items-center space-x-2 min-w-0">
+            <span className="text-xl flex-shrink-0">🖨️</span>
+            <div className="min-w-0">
+              <h3 className="text-sm sm:text-base font-bold text-gray-900 truncate">
                 {typeMeta.type === 'local'
                   ? 'Inter-Plant Transfer Gate Pass'
                   : isCoLoad
                   ? 'Consolidated Multi-Plant Delivery Challan'
                   : 'Delivery Challan & Gate Pass'}
               </h3>
-              <p className="text-xs text-gray-500">
+              <p className="text-[11px] sm:text-xs text-gray-500 truncate hidden sm:block">
                 {typeMeta.type === 'local'
                   ? 'Official stock transfer documentation to our other plant division'
                   : isCoLoad
@@ -96,28 +99,30 @@ export default function DeliveryChallanModal({ dispatch, onClose }) {
               </p>
             </div>
           </div>
-          <div className="flex items-center space-x-2">
+          <div className="flex items-center space-x-2 flex-shrink-0">
             <button
               type="button"
               onClick={handlePrint}
-              className="btn-primary text-xs py-2 px-4 inline-flex items-center space-x-1.5 shadow-md"
+              className="btn-primary text-xs py-2 px-3 sm:px-4 inline-flex items-center space-x-1.5 shadow-sm"
             >
-              <span>🖨️ Print Challan</span>
+              <span>🖨️ Print</span>
             </button>
             <button
               type="button"
               onClick={onClose}
-              className="text-gray-400 hover:text-gray-600 bg-gray-100 hover:bg-gray-200 rounded-full p-1.5 transition-colors"
+              className="inline-flex items-center space-x-1 px-3 py-2 rounded-lg text-xs font-bold text-gray-700 hover:text-red-700 bg-gray-100 hover:bg-red-50 border border-gray-200 hover:border-red-200 transition-colors"
               aria-label="Close"
             >
-              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M6 18L18 6M6 6l12 12" />
               </svg>
+              <span>Close</span>
             </button>
           </div>
         </div>
 
-        {/* Printable Document Sheet (A4 Proportion) */}
+        {/* Scrollable Printable Document Sheet */}
+        <div className="overflow-y-auto flex-1 p-4 sm:p-6 print:overflow-visible print:p-0">
         <div className="border-2 border-gray-900 p-6 rounded-lg text-gray-900 text-xs font-sans print:border-2 print:border-black print:p-6 print:rounded-none">
           {/* Header */}
           <div className="text-center border-b-2 border-gray-900 pb-3 mb-4">
@@ -384,6 +389,7 @@ export default function DeliveryChallanModal({ dispatch, onClose }) {
               </div>
             </div>
           )}
+        </div>
         </div>
       </div>
     </div>
