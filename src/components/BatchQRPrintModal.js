@@ -3,8 +3,10 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { resolveModelBrandHeader } from '@/lib/plants';
 
 const MAX_BATCH_QTY = 500;
+const BRAND_CACHE_PREFIX = 'jospo_qr_brand_';
 
 function escapeHtml(str) {
   return String(str || '')
@@ -15,43 +17,54 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
-function getBrandLabel(modelName = '') {
-  const lower = String(modelName).toLowerCase();
-  if (lower.includes('turbocare') || lower.includes('turbo care')) return 'TURBOCARE';
-  if (lower.includes('globeam')) return 'GLOBEAM';
-  if (lower.includes('neelkamal')) return 'NEELKAMAL';
-  return 'JOSPO AIR COOLERS';
-}
-
-function generateBatchToken() {
+function generateBatchToken(prevToken = '') {
   const now = new Date();
   const yy = String(now.getFullYear()).slice(-2);
   const mm = String(now.getMonth() + 1).padStart(2, '0');
   const dd = String(now.getDate()).padStart(2, '0');
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let rand = '';
-  for (let i = 0; i < 4; i++) {
-    rand += chars.charAt(Math.floor(Math.random() * chars.length));
+
+  let token = '';
+  for (let attempt = 0; attempt < 6; attempt++) {
+    let rand = '';
+    for (let i = 0; i < 4; i++) {
+      rand += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+    token = `${yy}${mm}${dd}-${rand}`;
+    if (token !== prevToken) break;
   }
-  return `${yy}${mm}${dd}-${rand}`;
+  return token;
 }
 
 export default function BatchQRPrintModal({ model, onClose }) {
   const [quantity, setQuantity] = useState('20');
   const [batchToken, setBatchToken] = useState(() => generateBatchToken());
   const [startSeq, setStartSeq] = useState('1');
+  const [brandHeader, setBrandHeader] = useState(() => resolveModelBrandHeader(model));
+  const [autoAdvancedNotice, setAutoAdvancedNotice] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [printing, setPrinting] = useState(false);
   const qtyInputRef = useRef(null);
 
   useEffect(() => {
-    setBatchToken(generateBatchToken());
+    setBatchToken((prev) => generateBatchToken(prev));
+    setStartSeq('1');
+    setAutoAdvancedNotice('');
+    let nextBrand = resolveModelBrandHeader(model);
+    if (typeof window !== 'undefined' && model?.code) {
+      try {
+        const savedBrand = localStorage.getItem(`${BRAND_CACHE_PREFIX}${model.code}`);
+        if (savedBrand && savedBrand.trim()) nextBrand = savedBrand.trim().toUpperCase();
+      } catch (e) {}
+    }
+    setBrandHeader(nextBrand);
+
     const timer = setTimeout(() => {
       qtyInputRef.current?.focus();
       qtyInputRef.current?.select();
     }, 60);
     return () => clearTimeout(timer);
-  }, [model?.id]);
+  }, [model?.id, model?.code, model?.name, model?.qr_data]);
 
   const parsedQty = useMemo(() => {
     const n = parseInt(quantity, 10);
@@ -67,7 +80,7 @@ export default function BatchQRPrintModal({ model, onClose }) {
   const modelBaseQr = (model?.qr_data || model?.code || model?.name || 'MODEL')
     .trim()
     .replace(/\|/g, '-');
-  const brandHeader = getBrandLabel(model?.name);
+  const effectiveBrandHeader = (brandHeader || '').trim().toUpperCase() || resolveModelBrandHeader(model);
   const plantLabel = model?.manufacturing_plant || 'E41 G2';
 
   const buildSerial = (indexOffset) => {
@@ -95,7 +108,7 @@ export default function BatchQRPrintModal({ model, onClose }) {
         return;
       }
 
-      const safeBrand = escapeHtml(brandHeader);
+      const safeBrand = escapeHtml(effectiveBrandHeader);
       const safePlant = escapeHtml(plantLabel);
       const safeName = escapeHtml(model.name || model.code);
       const safeCode = escapeHtml(model.code || '');
@@ -282,8 +295,11 @@ export default function BatchQRPrintModal({ model, onClose }) {
       `);
       printWindow.document.close();
 
-      // Advance batch token so clicking print again generates fresh unique codes
-      setBatchToken(generateBatchToken());
+      // Automatically switch to a brand-new batch token & reset sequence immediately after printing
+      const nextToken = generateBatchToken(batchToken);
+      setBatchToken(nextToken);
+      setStartSeq('1');
+      setAutoAdvancedNotice(`✓ Printed! Auto-updated to new Batch: ${nextToken}`);
     } catch (err) {
       console.error('Batch print error:', err);
       alert('Failed to prepare TSC print labels.');
@@ -385,11 +401,48 @@ export default function BatchQRPrintModal({ model, onClose }) {
               </div>
               <button
                 type="button"
-                onClick={() => setBatchToken(generateBatchToken())}
+                onClick={() => {
+                  const next = generateBatchToken(batchToken);
+                  setBatchToken(next);
+                  setStartSeq('1');
+                  setAutoAdvancedNotice('');
+                }}
                 className="text-primary-700 hover:text-primary-900 font-bold underline"
               >
                 New Unique Batch ID
               </button>
+            </div>
+
+            {autoAdvancedNotice && (
+              <div className="px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">
+                {autoAdvancedNotice}
+              </div>
+            )}
+
+            {/* Brand Name on Sticker (Auto-detected, editable) */}
+            <div className="flex items-center gap-2 pt-1">
+              <label className="text-[11px] font-bold text-gray-600 whitespace-nowrap">
+                Brand Name:
+              </label>
+              <input
+                type="text"
+                value={brandHeader}
+                onChange={(e) => {
+                  const val = e.target.value.toUpperCase();
+                  setBrandHeader(val);
+                  if (typeof window !== 'undefined' && model?.code) {
+                    try {
+                      if (val.trim()) {
+                        localStorage.setItem(`${BRAND_CACHE_PREFIX}${model.code}`, val.trim());
+                      } else {
+                        localStorage.removeItem(`${BRAND_CACHE_PREFIX}${model.code}`);
+                      }
+                    } catch (err) {}
+                  }
+                }}
+                className="input-field text-xs font-bold py-1 flex-1 uppercase"
+                placeholder={resolveModelBrandHeader(model)}
+              />
             </div>
 
             {/* Optional Advanced Batch Prefix / Start */}
@@ -451,7 +504,7 @@ export default function BatchQRPrintModal({ model, onClose }) {
               <div className="flex-1 min-w-0 h-full border-l-2 border-black pl-3 flex flex-col justify-between py-0.5">
                 <div className="flex items-center justify-between gap-1 border-b border-black pb-1">
                   <span className="text-[10px] font-black tracking-wide uppercase truncate text-black">
-                    {brandHeader}
+                    {effectiveBrandHeader}
                   </span>
                   <span className="text-[9px] font-bold bg-black text-white px-1.5 py-0.5 rounded shrink-0">
                     {plantLabel}

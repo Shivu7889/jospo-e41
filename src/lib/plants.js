@@ -378,3 +378,77 @@ export function isModelVisibleInPlantStock(model, plant, plantStock = 0) {
   return false;
 }
 
+const JOSPO_SERIES_FIRST_WORDS = new Set([
+  'defender',
+  'icecool',
+  'ice',
+  'neo',
+  'rolex',
+  'shine',
+  'maxx',
+  'j',
+  'sr',
+  'honeycomb',
+  'silli',
+  'cooler',
+]);
+
+/**
+ * Resolve the brand header to display on QR stickers for a given model.
+ * Detects Turbocare, Globeam, Neelkamal, Jospo, or any custom brand name prefix.
+ */
+export function resolveModelBrandHeader(model) {
+  const name = String(model?.name || '').trim();
+  const code = String(model?.code || '').trim();
+  const qrData = String(model?.qr_data || '').trim();
+  const primaryText = `${name} ${code}`.toLowerCase();
+  const fullText = `${name} ${code} ${qrData}`.toLowerCase();
+
+  // Check explicit non-Jospo OEM brands first in name/code
+  if (
+    primaryText.includes('turbocare') ||
+    primaryText.includes('turbo care') ||
+    /\bturbo\b/.test(primaryText) ||
+    /\btbc\b/.test(primaryText) ||
+    code.toLowerCase().startsWith('tbc')
+  ) {
+    return 'TURBOCARE';
+  }
+  if (primaryText.includes('globeam') || /\bglbm\b/.test(primaryText) || code.toLowerCase().startsWith('glbm')) {
+    return 'GLOBEAM';
+  }
+  if (primaryText.includes('neelkamal') || /\bnk\b/.test(primaryText) || code.toLowerCase().startsWith('nk')) {
+    return 'NEELKAMAL';
+  }
+  if (primaryText.includes('jospo') || primaryText.includes('jopso') || /\bjsp\b/.test(primaryText)) {
+    return 'JOSPO AIR COOLERS';
+  }
+
+  // Fallback check against qr_data for legacy models
+  if (fullText.includes('turbocare') || fullText.includes('turbo care') || fullText.includes('tbc-')) {
+    return 'TURBOCARE';
+  }
+  if (fullText.includes('globeam') || fullText.includes('glbm')) {
+    return 'GLOBEAM';
+  }
+  if (fullText.includes('neelkamal')) {
+    return 'NEELKAMAL';
+  }
+
+  // If model name starts with another brand word (e.g. "Symphony Diet 50", "Kenstar Tall 80"), use that brand
+  const words = name.split(/[\s-]+/).filter(Boolean);
+  if (words.length >= 2) {
+    const firstWordLower = words[0].toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (
+      firstWordLower &&
+      !/^\d+$/.test(firstWordLower) &&
+      !/^j\d+$/.test(firstWordLower) &&
+      !JOSPO_SERIES_FIRST_WORDS.has(firstWordLower)
+    ) {
+      return words[0].toUpperCase();
+    }
+  }
+
+  return 'JOSPO AIR COOLERS';
+}
+

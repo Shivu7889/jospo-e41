@@ -1,12 +1,14 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
+import { resolveModelBrandHeader } from '@/lib/plants';
 
 export default function QRGenerator({
   value,
   modelName = '',
   modelCode = '',
+  manufacturingPlant = 'E41 G2',
   serialNumber: initialSerial = '000001',
   size = 190,
   className = '',
@@ -15,16 +17,41 @@ export default function QRGenerator({
   const [serial, setSerial] = useState(initialSerial);
   const [downloading, setDownloading] = useState(false);
   const [printing, setPrinting] = useState(false);
+  const [autoAdvancedNotice, setAutoAdvancedNotice] = useState('');
+
+  const defaultBrandHeader = resolveModelBrandHeader({
+    name: modelName,
+    code: modelCode,
+    qr_data: value,
+  });
+  const [brandHeader, setBrandHeader] = useState(defaultBrandHeader);
+
+  useEffect(() => {
+    try {
+      const savedBrand = modelCode ? localStorage.getItem(`jospo_qr_brand_${modelCode}`) : null;
+      setBrandHeader(savedBrand !== null ? savedBrand : defaultBrandHeader);
+    } catch {
+      setBrandHeader(defaultBrandHeader);
+    }
+  }, [modelCode, defaultBrandHeader]);
 
   // If a custom value was explicitly passed without serial, use it, otherwise generate unique serialized payload
   const effectiveSerial = (serial || '000001').padStart(6, '0');
-  const baseCode = modelCode || 'MODEL';
+  const effectiveBrandHeader = (brandHeader || defaultBrandHeader || 'JOSPO AIR COOLERS').trim().toUpperCase();
+  const unitLabel = String(manufacturingPlant || 'E41 G2').trim().toUpperCase();
   const nameToDisplay = modelName || (modelCode ? `Jospo ${modelCode}` : 'Cooler Model');
-  
+
   // Format payload for BarTender / Jospo scanner: JSP|<Model>|<Serial> or JOSPO-<Code>-<Serial>
-  const uniquePayload = value 
+  const uniquePayload = value
     ? (value.includes(effectiveSerial) ? value : `${value}-${effectiveSerial}`)
     : `JSP|${nameToDisplay}|${effectiveSerial}`;
+
+  const advanceSerial = () => {
+    const currentNum = parseInt(effectiveSerial, 10) || 0;
+    const nextSerial = String(currentNum + 1).padStart(6, '0');
+    setSerial(nextSerial);
+    return nextSerial;
+  };
 
   const escapeHtml = (str) =>
     String(str || '')
@@ -46,6 +73,8 @@ export default function QRGenerator({
 
       const svgElement = labelRef.current?.querySelector('svg');
       const svgHtml = svgElement ? svgElement.outerHTML : '';
+      const safeBrand = escapeHtml(effectiveBrandHeader);
+      const safeUnit = escapeHtml(unitLabel);
       const safeName = escapeHtml(nameToDisplay);
       const safeSerial = escapeHtml(effectiveSerial);
       const safePayload = escapeHtml(uniquePayload);
@@ -156,14 +185,14 @@ export default function QRGenerator({
           </head>
           <body>
             <div class="label-card">
-              <div class="brand-header">JOSPO AIR COOLERS</div>
+              <div class="brand-header">${safeBrand}</div>
               <div class="model-name">${safeName}</div>
               <div class="qr-wrapper">
                 ${svgHtml}
               </div>
               <div class="serial-number">SN: ${safeSerial}</div>
               <div class="qr-raw">${safePayload}</div>
-              <div class="factory-footer">GENUINE FACTORY PACKED • UNIT E-41</div>
+              <div class="factory-footer">GENUINE FACTORY PACKED • ${safeUnit}</div>
             </div>
             <script>
               window.onload = function() {
@@ -178,6 +207,10 @@ export default function QRGenerator({
         </html>
       `);
       printWindow.document.close();
+
+      // Auto-advance serial so next print doesn't repeat the same code
+      const nextSerial = advanceSerial();
+      setAutoAdvancedNotice(`✓ Printed SN ${effectiveSerial} • Auto-updated to SN ${nextSerial}`);
     } catch (err) {
       console.error('Print error:', err);
     } finally {
@@ -228,7 +261,7 @@ export default function QRGenerator({
         ctx.fillStyle = '#FFFFFF';
         ctx.textAlign = 'center';
         ctx.font = 'bold 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-        ctx.fillText('JOSPO AIR COOLERS • UNIT E-41', w / 2, 31);
+        ctx.fillText(`${effectiveBrandHeader} • ${unitLabel}`, w / 2, 31);
 
         // BIG AND DARK MODEL NAME
         ctx.fillStyle = '#000000';
@@ -277,6 +310,8 @@ export default function QRGenerator({
         document.body.removeChild(downloadLink);
         URL.revokeObjectURL(blobURL);
         setDownloading(false);
+        const nextSerial = advanceSerial();
+        setAutoAdvancedNotice(`✓ Saved SN ${effectiveSerial} • Auto-updated to SN ${nextSerial}`);
       };
 
       image.onerror = () => {
@@ -301,7 +336,7 @@ export default function QRGenerator({
       >
         {/* Brand Header */}
         <div className="w-full bg-black text-white text-[11px] font-black tracking-widest py-1 px-2 rounded-t-sm uppercase mb-3">
-          JOSPO AIR COOLERS
+          {effectiveBrandHeader}
         </div>
 
         {/* 1. MODEL NAME IN BIG AND DARK FONT */}
@@ -336,36 +371,66 @@ export default function QRGenerator({
           <div className="w-full border-t border-black my-2.5" />
 
           <p className="text-[10px] font-extrabold tracking-widest text-black uppercase">
-            GENUINE FACTORY PACKED • UNIT E-41
+            GENUINE FACTORY PACKED • {unitLabel}
           </p>
         </div>
       </div>
 
-      {/* Serial Number Selector Controls */}
-      <div className="mt-4 w-full max-w-[320px] bg-gray-50 border border-gray-200 rounded-xl p-3 flex items-center justify-between gap-2">
-        <label className="text-xs font-bold text-gray-700 whitespace-nowrap">
-          Serial #:
-        </label>
-        <div className="flex items-center space-x-1 flex-1">
+      {/* Brand & Serial Controls */}
+      <div className="mt-4 w-full max-w-[320px] bg-gray-50 border border-gray-200 rounded-xl p-3 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <label className="text-xs font-bold text-gray-700 whitespace-nowrap w-14">
+            Brand:
+          </label>
           <input
             type="text"
-            value={serial}
-            onChange={(e) => setSerial(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))}
-            placeholder="000001"
-            className="w-full text-center font-mono font-bold text-sm bg-white border border-gray-300 rounded-md py-1 px-2 text-black focus:outline-none focus:ring-2 focus:ring-black"
-          />
-          <button
-            type="button"
-            onClick={() => {
-              const currentNum = parseInt(serial || '0', 10);
-              setSerial(String(currentNum + 1).padStart(6, '0'));
+            value={brandHeader}
+            onChange={(e) => {
+              const val = e.target.value;
+              setBrandHeader(val);
+              try {
+                if (modelCode) {
+                  localStorage.setItem(`jospo_qr_brand_${modelCode}`, val);
+                }
+              } catch {}
             }}
-            className="bg-gray-200 hover:bg-gray-300 text-gray-800 text-xs font-bold px-2 py-1 rounded transition-colors"
-            title="Next serial number (+1)"
-          >
-            +1
-          </button>
+            placeholder={defaultBrandHeader}
+            className="w-full font-bold text-xs uppercase bg-white border border-gray-300 rounded-md py-1 px-2 text-black focus:outline-none focus:ring-2 focus:ring-black"
+          />
         </div>
+        <div className="flex items-center justify-between gap-2">
+          <label className="text-xs font-bold text-gray-700 whitespace-nowrap w-14">
+            Serial #:
+          </label>
+          <div className="flex items-center space-x-1 flex-1">
+            <input
+              type="text"
+              value={serial}
+              onChange={(e) => {
+                setSerial(e.target.value.replace(/[^0-9]/g, '').slice(0, 6));
+                setAutoAdvancedNotice('');
+              }}
+              placeholder="000001"
+              className="w-full text-center font-mono font-bold text-sm bg-white border border-gray-300 rounded-md py-1 px-2 text-black focus:outline-none focus:ring-2 focus:ring-black"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                advanceSerial();
+                setAutoAdvancedNotice('');
+              }}
+              className="bg-gray-200 hover:bg-gray-300 text-gray-800 text-xs font-bold px-2 py-1 rounded transition-colors"
+              title="Next serial number (+1)"
+            >
+              +1
+            </button>
+          </div>
+        </div>
+        {autoAdvancedNotice && (
+          <p className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-md px-2 py-1 text-center">
+            {autoAdvancedNotice}
+          </p>
+        )}
       </div>
 
       {/* Action Buttons */}

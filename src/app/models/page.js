@@ -1033,6 +1033,7 @@ export default function ModelsPage() {
                 value={qrModalModel.qr_data}
                 modelName={qrModalModel.name}
                 modelCode={qrModalModel.code}
+                manufacturingPlant={qrModalModel.manufacturing_plant}
                 size={180}
               />
 
