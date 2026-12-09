@@ -64,7 +64,9 @@ export default function BatchQRPrintModal({ model, onClose }) {
     return Number.isNaN(n) || n < 1 ? 1 : n;
   }, [startSeq]);
 
-  const modelBaseQr = (model?.qr_data || model?.code || model?.name || 'MODEL').trim();
+  const modelBaseQr = (model?.qr_data || model?.code || model?.name || 'MODEL')
+    .trim()
+    .replace(/\|/g, '-');
   const brandHeader = getBrandLabel(model?.name);
   const plantLabel = model?.manufacturing_plant || 'E41 G2';
 

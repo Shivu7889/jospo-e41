@@ -870,12 +870,31 @@ function NewDispatchContent() {
     return { operation: null, cleanCode: trimmed };
   };
 
+  // Helper: slice the exact trailing serial from rawClean using remaining alphanumeric length R
+  const extractTrailingSerial = (rawClean, alnumCount) => {
+    if (!rawClean || alnumCount <= 0) return '';
+    let seen = 0;
+    let startIdx = rawClean.length;
+    for (let i = rawClean.length - 1; i >= 0; i--) {
+      if (/[a-zA-Z0-9]/.test(rawClean[i])) {
+        seen++;
+        startIdx = i;
+        if (seen >= alnumCount) break;
+      }
+    }
+    return rawClean
+      .slice(startIdx)
+      .replace(/^[#\-_/:.\s]+/, '')
+      .replace(/^(?:sn|s\/n|box|no|ser|serial)[\s:#\-_.]*/i, '')
+      .trim()
+      .toUpperCase();
+  };
+
   // Universal parser for BarTender & manufacturing QR codes
   // Supports formats:
-  // - JSP|Model Name|000001 or JSP|Model Code|000001 (BarTender pipe-delimited)
-  // - JOSPO-ROLEX-35-CG-WG-000001 (BarTender hyphen-delimited)
-  // - JOSPO-ROLEX35CGWG-000001 or JOSPO-ROLEX35CGWG000001
-  // - ROLEX-35-CG-WG#000001 or ROLEX-35-CG-WG 000001 or ROLEX-35-CG-WG-000001
+  // - JSP|Model Name|000001 or JSP|Model Code|261209-ABCD-001 (BarTender pipe-delimited)
+  // - JOSPO-ROLEX-35-CG-WG-000001 or JOSPO-ROLEX35CGWG-261209-ABCD-001
+  // - ROLEX-35-CG-WG#000001, ROLEX-35:000001, ROLEX-35/000001
   // - Base model QRs without serial (backward compatibility fallback)
   const parseScannedQr = (rawQr, catalog = []) => {
     let clean = (rawQr || '').trim();
@@ -940,43 +959,66 @@ function NewDispatchContent() {
       return bestModel;
     };
 
-    // 1. Pipe delimited format: JSP|Jospo Icecool 55 CG WG|000001 or JSP|ICECOOL-55-CG-WG|000001
+    // 1. Pipe delimited format: JSP|Jospo Icecool 55 CG WG|000001 or JSP|Model|Batch|001
     if (clean.includes('|')) {
       const parts = clean.split('|').map((s) => s.trim()).filter(Boolean);
       if (parts.length >= 2) {
-        const serialPart = parts[parts.length - 1];
-        const modelPart = parts[parts.length - 2];
-        const matched = findMatchingModel(modelPart, detectBrand(parts[0]));
+        // Prefer standard [... , model, serial], then retry without fallbackBrand across all brands,
+        // and also support 4+ part BarTender payloads like JSP|Model|Batch|001
+        for (let modelIdx = parts.length - 2; modelIdx >= 0; modelIdx--) {
+          const modelPart = parts[modelIdx];
+          const serialPart = parts.slice(modelIdx + 1).join('-');
+          if (!serialPart) continue;
+          const brandHint = modelIdx > 0 ? detectBrand(parts[0]) : null;
+          const matched =
+            findMatchingModel(modelPart, brandHint) ||
+            (brandHint ? findMatchingModel(modelPart, null) : null);
 
-        if (matched) {
-          const cleanSerial = serialPart.replace(/^[#\-_\s]+/, '').toUpperCase();
-          return {
-            modelCode: matched.code,
-            matchedModel: matched,
-            uniqueId: `${matched.code}::${cleanSerial}`,
-            serialNumber: cleanSerial,
-            isUnique: true,
-            rawQr: clean,
-          };
+          if (matched) {
+            const cleanSerial = serialPart
+              .replace(/^[#\-_:\s]+/, '')
+              .replace(/^(?:sn|box|no|ser|serial)[\s:#\-_]*/i, '')
+              .toUpperCase();
+            if (cleanSerial) {
+              return {
+                modelCode: matched.code,
+                matchedModel: matched,
+                uniqueId: `${matched.code}::${cleanSerial}`,
+                serialNumber: cleanSerial,
+                isUnique: true,
+                rawQr: clean,
+              };
+            }
+          }
         }
       }
     }
 
-    // 2. Hash delimited format: ICECOOL-55-CG-WG#000001
-    if (clean.includes('#')) {
-      const [modelPart, ...serialParts] = clean.split('#');
-      const serialPart = serialParts.join('#').trim();
-      const matched = findMatchingModel(modelPart);
-      if (matched) {
-        const cleanSerial = serialPart.replace(/^[#\-_\s]+/, '').toUpperCase();
-        return {
-          modelCode: matched.code,
-          matchedModel: matched,
-          uniqueId: `${matched.code}::${cleanSerial}`,
-          serialNumber: cleanSerial,
-          isUnique: true,
-          rawQr: clean,
-        };
+    // 2. Hash / Colon / Slash delimited format: ICECOOL-55-CG-WG#000001, ROLEX-35:000001, ROLEX-35/000001
+    for (const sep of ['#', ':', '/']) {
+      if (clean.includes(sep)) {
+        const sepIdx = clean.lastIndexOf(sep);
+        const modelPart = clean.slice(0, sepIdx).trim();
+        const serialPart = clean.slice(sepIdx + 1).trim();
+        if (modelPart && serialPart) {
+          const matched = findMatchingModel(modelPart) || findMatchingModel(modelPart, null);
+          if (matched) {
+            const cleanSerial = serialPart
+              .replace(/^[#\-_:\s]+/, '')
+              .replace(/^(?:sn|box|no|ser|serial)[\s:#\-_]*/i, '')
+              .toUpperCase();
+            if (cleanSerial) {
+              return {
+                modelCode: matched.code,
+                matchedModel: matched,
+                uniqueId: `${matched.code}::${cleanSerial}`,
+                serialNumber: cleanSerial,
+                isUnique: true,
+                rawQr: clean,
+              };
+            }
+          }
+        }
       }
     }
 
@@ -1007,7 +1049,7 @@ function NewDispatchContent() {
     }
 
     // 4. Prefix matching for serialized codes (with strict brand isolation):
-    // e.g. GLOBEAMREGAL35NCGWG000001, GLOBEAM-REGAL-35-NCG-WG-000001, JOSPO-ICECOOL55NCGWG-000001, TBC-ICECOOL55NCGWG-000001
+    // e.g. GLOBEAMREGAL35NCGWG000001, JOSPO-ROLEX35CGWG-261209-ABCD-001, J-50-000001
     const normInput = cleanAlphanumeric(clean);
     const normInputNoBrand = stripBrandPrefix(normInput);
 
@@ -1031,7 +1073,7 @@ function NewDispatchContent() {
       );
 
       for (const pref of allSigs) {
-        if (!pref || pref.length < 4) continue;
+        if (!pref || pref.length < 2) continue;
         const isStrict = strictSet.has(pref);
         const brandPriority = inputBrand ? (mBrand === inputBrand ? 1 : 0) : mBrand === 'jospo' ? 1 : 0;
         prefixCandidates.push({
@@ -1061,21 +1103,19 @@ function NewDispatchContent() {
         const rawRemainder = targetStr.slice(pref.length);
         const remainingNorm = rawRemainder.replace(/^(?:sn|box|no|ser|serial)/, '');
         if (remainingNorm.length >= 1 && /\d/.test(remainingNorm)) {
-          let serialToDisplay = remainingNorm;
-          const matchTrailingDigits = clean.match(/[-_#\s/:]([A-Za-z0-9]+)$/);
-          if (matchTrailingDigits && matchTrailingDigits[1] && /\d/.test(matchTrailingDigits[1])) {
-            serialToDisplay = matchTrailingDigits[1].replace(/^(?:sn|box|no|ser|serial)/i, '');
+          // Preserve full multi-segment serial (e.g. 261209-ABCD-001) instead of truncating to last segment
+          const extracted = extractTrailingSerial(clean, remainingNorm.length);
+          const cleanSerial = (extracted || remainingNorm).replace(/^[#\-_\s:]+/, '').toUpperCase();
+          if (cleanSerial) {
+            return {
+              modelCode: m.code,
+              matchedModel: m,
+              uniqueId: `${m.code}::${cleanSerial}`,
+              serialNumber: cleanSerial,
+              isUnique: true,
+              rawQr: clean,
+            };
           }
-
-          const cleanSerial = serialToDisplay.replace(/^[#\-_\s:]+/, '').toUpperCase();
-          return {
-            modelCode: m.code,
-            matchedModel: m,
-            uniqueId: `${m.code}::${cleanSerial}`,
-            serialNumber: cleanSerial,
-            isUnique: true,
-            rawQr: clean,
-          };
         }
       }
     }
@@ -1296,13 +1336,17 @@ function NewDispatchContent() {
       }
 
       // ==================== GUN 1: ADD / LOAD BOX ====================
+      let effectiveSerial = serialNumber;
+      let effectiveUniqueId = uniqueId;
+      let isAutoGeneratedSerial = false;
+
       // 1. DUPLICATE CHECK: Has this specific physical box already been scanned in this dispatch?
-      if (isUnique && uniqueId) {
+      if (isUnique && effectiveUniqueId && effectiveSerial) {
         // SYNCHRONOUS REF CHECK: 100% immune to stale closures and asynchronous state batching!
-        if (scannedUnitIdsRef.current.has(uniqueId)) {
+        if (scannedUnitIdsRef.current.has(effectiveUniqueId)) {
           playRejectTone();
           setLastScannedFeedback({
-            text: `⚠️ Box #${serialNumber} (${matchedModel.name}) is ALREADY LOADED in this truck (Skipped)`,
+            text: `⚠️ Box #${effectiveSerial} (${matchedModel.name}) is ALREADY LOADED in this truck (Skipped)`,
             type: 'duplicate',
           });
           if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
@@ -1314,15 +1358,15 @@ function NewDispatchContent() {
 
         // CROSS-TRUCK DUPLICATE CHECK: Block if this serial is already active in another truck
         const externalMatch =
-          externalSerialMapRef.current?.[uniqueId] ||
-          externalSerialMapRef.current?.[`${model.code}::${serialNumber}`];
+          externalSerialMapRef.current?.[effectiveUniqueId] ||
+          externalSerialMapRef.current?.[`${model.code}::${effectiveSerial}`];
         if (externalMatch) {
           playRejectTone();
           setLastScannedFeedback({
-            text: `🚫 Box #${serialNumber} (${matchedModel.name}) is ALREADY on Truck ${externalMatch.vehicle_number} (${externalMatch.challan_number || externalMatch.dispatch_date})!`,
+            text: `🚫 Box #${effectiveSerial} (${matchedModel.name}) is ALREADY on Truck ${externalMatch.vehicle_number} (${externalMatch.challan_number || externalMatch.dispatch_date})!`,
             type: 'error',
           });
-          showToast(`Duplicate across trucks: #${serialNumber} on ${externalMatch.vehicle_number}`, 'error');
+          showToast(`Duplicate across trucks: #${effectiveSerial} on ${externalMatch.vehicle_number}`, 'error');
           if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
           feedbackTimerRef.current = setTimeout(() => {
             setLastScannedFeedback((prev) => (prev?.type === 'error' ? null : prev));
@@ -1331,16 +1375,35 @@ function NewDispatchContent() {
         }
 
         // IMMEDIATELY register in ref synchronously BEFORE any async action or state dispatch!
-        scannedUnitIdsRef.current.add(uniqueId);
+        scannedUnitIdsRef.current.add(effectiveUniqueId);
         setScannedUnitIds(new Set(scannedUnitIdsRef.current));
-      } else if (source !== 'gun') {
-        // NON-UNIQUE MODEL QR via Camera:
-        // Enforce a strict minimum 1200ms rate-limit on the same model code to prevent camera dwell multiple increments
-        const lastScanTime = lastNonUniqueScanTimeRef.current.get(modelCode) || 0;
-        if (Date.now() - lastScanTime < 1200) {
-          return;
+      } else {
+        // NON-UNIQUE / STATIC MODEL QR:
+        // Enforce minimum 1200ms rate-limit for camera scans to prevent dwell double-increments
+        if (source !== 'gun') {
+          const lastScanTime = lastNonUniqueScanTimeRef.current.get(modelCode) || 0;
+          if (Date.now() - lastScanTime < 1200) {
+            return;
+          }
+          lastNonUniqueScanTimeRef.current.set(modelCode, Date.now());
         }
-        lastNonUniqueScanTimeRef.current.set(modelCode, Date.now());
+
+        // Assign a guaranteed unique dispatch-scan serial so every scanned unit is tracked in dispatch_serials
+        const nowDate = new Date();
+        const yy = String(nowDate.getFullYear()).slice(-2);
+        const mm = String(nowDate.getMonth() + 1).padStart(2, '0');
+        const dd = String(nowDate.getDate()).padStart(2, '0');
+        const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+        let rand = '';
+        for (let idx = 0; idx < 5; idx++) {
+          rand += chars.charAt(Math.floor(Math.random() * chars.length));
+        }
+        effectiveSerial = `SCAN-${yy}${mm}${dd}-${rand}`;
+        effectiveUniqueId = `${model.code}::${effectiveSerial}`;
+        isAutoGeneratedSerial = true;
+
+        scannedUnitIdsRef.current.add(effectiveUniqueId);
+        setScannedUnitIds(new Set(scannedUnitIdsRef.current));
       }
 
       // Get current stock
@@ -1360,7 +1423,7 @@ function NewDispatchContent() {
         if (existing) {
           updatedCount = existing.quantity + 1;
           const currentSerials = existing.scanned_serials || [];
-          const updatedSerials = isUnique && serialNumber ? [...currentSerials, serialNumber] : currentSerials;
+          const updatedSerials = effectiveSerial ? [...currentSerials, effectiveSerial] : currentSerials;
           newItems = prev.map((item) =>
             item.model_id === existing.model_id
               ? { ...item, quantity: item.quantity + 1, scanned_serials: updatedSerials }
@@ -1375,7 +1438,7 @@ function NewDispatchContent() {
               model_code: model.code,
               quantity: 1,
               available_stock: currentStock,
-              scanned_serials: isUnique && serialNumber ? [serialNumber] : [],
+              scanned_serials: effectiveSerial ? [effectiveSerial] : [],
             },
           ];
         }
@@ -1383,9 +1446,9 @@ function NewDispatchContent() {
         itemsRef.current = newItems;
 
         setLastScannedFeedback({
-          text: isUnique
-            ? `✓ Added: ${model.name} (#${serialNumber}) · ${updatedCount} loaded`
-            : `✓ Added: ${model.name} · ${updatedCount} loaded`,
+          text: isAutoGeneratedSerial
+            ? `✓ Added: ${model.name} (#${effectiveSerial} · Static QR) · ${updatedCount} loaded`
+            : `✓ Added: ${model.name} (#${effectiveSerial}) · ${updatedCount} loaded`,
           type: updatedCount > currentStock ? 'warning' : 'success',
         });
 
@@ -1401,8 +1464,8 @@ function NewDispatchContent() {
         model_id: model.id,
         model_code: model.code,
         model_name: model.name,
-        uniqueId: uniqueId || null,
-        serialNumber: serialNumber || null,
+        uniqueId: effectiveUniqueId || null,
+        serialNumber: effectiveSerial || null,
         timestamp: Date.now(),
       });
     } finally {
@@ -1424,12 +1487,9 @@ function NewDispatchContent() {
       const remainingSerials = (target.scanned_serials || []).filter((s) => s !== serialToRemove);
       const newQty = target.quantity - 1;
 
-      // Free from scannedUnitIdsRef synchronously
+      // Free from scannedUnitIdsRef synchronously using exact key match
       const boxKey = `${target.model_code}::${serialToRemove}`;
       scannedUnitIdsRef.current.delete(boxKey);
-      for (const id of scannedUnitIdsRef.current) {
-        if (id.includes(serialToRemove)) scannedUnitIdsRef.current.delete(id);
-      }
       setScannedUnitIds(new Set(scannedUnitIdsRef.current));
 
       if (newQty <= 0) {
@@ -1613,11 +1673,6 @@ function NewDispatchContent() {
                 for (const s of item.scanned_serials) {
                   scannedUnitIdsRef.current.delete(`${item.model_code}::${s}`);
                 }
-                for (const id of Array.from(scannedUnitIdsRef.current)) {
-                  if (item.scanned_serials.some((s) => id.includes(s))) {
-                    scannedUnitIdsRef.current.delete(id);
-                  }
-                }
                 setScannedUnitIds(new Set(scannedUnitIdsRef.current));
               }
               return null;
@@ -1628,9 +1683,6 @@ function NewDispatchContent() {
               const removedSerial = nextSerials[nextSerials.length - 1];
               nextSerials = nextSerials.slice(0, -1);
               scannedUnitIdsRef.current.delete(`${item.model_code}::${removedSerial}`);
-              for (const id of Array.from(scannedUnitIdsRef.current)) {
-                if (id.includes(removedSerial)) scannedUnitIdsRef.current.delete(id);
-              }
               setScannedUnitIds(new Set(scannedUnitIdsRef.current));
             }
 
@@ -1665,11 +1717,6 @@ function NewDispatchContent() {
       if (target?.scanned_serials?.length) {
         for (const s of target.scanned_serials) {
           scannedUnitIdsRef.current.delete(`${target.model_code}::${s}`);
-        }
-        for (const id of Array.from(scannedUnitIdsRef.current)) {
-          if (target.scanned_serials.some((s) => id.includes(s))) {
-            scannedUnitIdsRef.current.delete(id);
-          }
         }
         setScannedUnitIds(new Set(scannedUnitIdsRef.current));
       }
