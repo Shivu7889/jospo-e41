@@ -346,7 +346,21 @@ export function resolveDispatchLogistics(dispatch) {
 }
 
 /**
- * Builds normalized uniqueness lookup keys combining model_code, qr_data, serial_number, and raw_qr.
+ * Builds the primary uniqueness key from QR code data + serial number (falls back to model code).
+ */
+export function formatQrSerialUniqueKey(qrData = '', modelCode = '', serialNumber = '') {
+  const qr = String(qrData || '').trim().toUpperCase();
+  const code = String(modelCode || '').trim().toUpperCase();
+  const sn = String(serialNumber || '')
+    .replace(/^[#\-_\s]+/, '')
+    .trim()
+    .toUpperCase();
+  const base = qr || code;
+  return base && sn ? `${base}::${sn}` : '';
+}
+
+/**
+ * Builds normalized uniqueness lookup keys combining qr_data + serial_number, model_code, and raw_qr.
  */
 export function buildUnitUniquenessKeys({ modelCode = '', qrData = '', serialNumber = '', rawQr = '' } = {}) {
   const code = String(modelCode || '').trim().toUpperCase();
@@ -358,9 +372,9 @@ export function buildUnitUniquenessKeys({ modelCode = '', qrData = '', serialNum
   const raw = String(rawQr || '').trim().toUpperCase();
 
   const keys = [];
+  if (qr && sn) keys.push(`${qr}::${sn}`);
   if (code && sn) keys.push(`${code}::${sn}`);
   if (qr && code && sn) keys.push(`${qr}::${code}::${sn}`);
-  if (qr && sn && qr !== code) keys.push(`${qr}::${sn}`);
   if (raw && sn && !sn.startsWith('SCAN-') && raw !== qr && raw !== code) {
     keys.push(`RAW::${raw}`);
   }
@@ -385,7 +399,7 @@ export function resolveDispatchSerialsList(dispatch) {
           qr_data: qrData,
           raw_qr: s.raw_qr || '',
           serial_number: sn,
-          unique_key: s.unique_key || `${code}::${sn}`,
+          unique_key: s.unique_key || formatQrSerialUniqueKey(qrData, code, sn),
           composite_key: qrData ? `${qrData}::${code}::${sn}` : (s.unique_key || `${code}::${sn}`),
           loaded_plant: s.loaded_plant || dispatch.from_location || '',
         };
@@ -435,7 +449,7 @@ export function resolveDispatchSerialsList(dispatch) {
         qr_data: lineQrData,
         raw_qr: rawQr,
         serial_number: sn,
-        unique_key: `${modelCode}::${sn}`,
+        unique_key: formatQrSerialUniqueKey(lineQrData, modelCode, sn),
         composite_key: lineQrData ? `${lineQrData}::${modelCode}::${sn}` : `${modelCode}::${sn}`,
         loaded_plant: dispatch.from_location || '',
       });

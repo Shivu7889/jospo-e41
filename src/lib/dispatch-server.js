@@ -1,4 +1,9 @@
-import { resolveDispatchChallanNumber, resolveDispatchSerialsList, buildUnitUniquenessKeys } from './dispatch';
+import {
+  resolveDispatchChallanNumber,
+  resolveDispatchSerialsList,
+  buildUnitUniquenessKeys,
+  formatQrSerialUniqueKey,
+} from './dispatch';
 
 /**
  * Compute current Indian Financial Year suffix (e.g. "26-27" for Apr 2026 - Mar 2027) in IST
@@ -156,7 +161,7 @@ export function buildSerialEntriesFromItems(items = [], modelInfoById = new Map(
       const qrData = String(qrMeta.qr_data || defaultQrData).trim();
       const rawQr = String(qrMeta.raw_qr || '').trim();
 
-      const uniqueKey = `${code}::${serialNumber}`;
+      const uniqueKey = formatQrSerialUniqueKey(qrData, code, serialNumber);
       const compositeKey = qrData ? `${qrData}::${code}::${serialNumber}` : uniqueKey;
       const uniquenessKeys = buildUnitUniquenessKeys({
         modelCode: code,
