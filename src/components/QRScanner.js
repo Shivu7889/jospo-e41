@@ -290,8 +290,19 @@ export default function QRScanner({
       stopScanning();
     }
 
+    const handleVisibilityResume = () => {
+      if (document.visibilityState === 'visible' && isRunningRef.current) {
+        const videoEl = document.querySelector(`#${containerIdRef.current} video`);
+        if (videoEl && videoEl.paused) {
+          videoEl.play().catch(() => {});
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityResume);
+
     return () => {
       mounted = false;
+      document.removeEventListener('visibilitychange', handleVisibilityResume);
       if (scannerRef.current && isRunningRef.current) {
         scannerRef.current
           .stop()

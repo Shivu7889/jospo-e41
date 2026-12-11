@@ -364,10 +364,22 @@ function NewDispatchContent() {
   const lastRawScanRef = useRef({ code: '', op: '', time: 0 });
   const handleScanRef = useRef(null);
 
-  // Hardware barcode scanner gun input & buffer
+  // Hardware barcode scanner gun input, focus & Web Serial (background COM/SPP) state
   const [barcodeInput, setBarcodeInput] = useState('');
+  const barcodeInputRef = useRef(null);
   const barcodeBufferRef = useRef('');
   const lastKeyTimeRef = useRef(0);
+  const tabIdRef = useRef(`tab-${Math.random().toString(36).slice(2, 9)}`);
+  const broadcastChannelRef = useRef(null);
+
+  const [serialSupported, setSerialSupported] = useState(false);
+  const [serialConnected, setSerialConnected] = useState(false);
+  const [serialConnecting, setSerialConnecting] = useState(false);
+  const [tabHasFocus, setTabHasFocus] = useState(true);
+  const serialPortRef = useRef(null);
+  const serialReaderRef = useRef(null);
+  const serialKeepReadingRef = useRef(false);
+  const serialConnectingRef = useRef(false);
 
   // Load models catalog and current stock for origin plant (with multi-tier fallback)
   const loadModelsAndStock = useCallback(async (targetPlant = null) => {
@@ -686,6 +698,12 @@ function NewDispatchContent() {
             if (parsed.invoiceNumber) setInvoiceNumber(parsed.invoiceNumber);
             if (parsed.sealNumber) setSealNumber(parsed.sealNumber);
 
+            if (parsed.dispatchType) setDispatchType(parsed.dispatchType);
+            if (typeof parsed.isCoLoading === 'boolean') setIsCoLoading(parsed.isCoLoading);
+            if (parsed.nextLoadingPlant) setNextLoadingPlant(parsed.nextLoadingPlant);
+            if (parsed.scanOperationMode) setScanMode(parsed.scanOperationMode);
+            if (parsed.entryMode) setEntryMode(parsed.entryMode);
+
             if (hasItems) {
               setItems(parsed.items);
               const restoredIds = Array.isArray(parsed.scannedUnitIds) && parsed.scannedUnitIds.length > 0
@@ -768,9 +786,20 @@ function NewDispatchContent() {
             items,
             scannedUnitIds: Array.from(scannedUnitIdsRef.current),
             currentStep,
+            entryMode,
+            scanOperationMode,
+            dispatchType,
+            isCoLoading,
+            nextLoadingPlant,
             savedAt: Date.now(),
           };
           localStorage.setItem(DISPATCH_DRAFT_KEY, JSON.stringify(snapshot));
+          try {
+            broadcastChannelRef.current?.postMessage({
+              sender: tabIdRef.current,
+              snapshot,
+            });
+          } catch (bcErr) {}
         }
       }
     } catch (err) {
@@ -796,9 +825,248 @@ function NewDispatchContent() {
     sealNumber,
     items,
     currentStep,
+    entryMode,
+    scanOperationMode,
+    dispatchType,
+    isCoLoading,
+    nextLoadingPlant,
     editId,
     submissionSuccess,
   ]);
+
+  // Cross-tab draft & scan sync (keeps Dispatch synced if user keeps a Scanner window open)
+  useEffect(() => {
+    if (editId || typeof window === 'undefined') return;
+    let channel = null;
+
+    const applyRemoteSnapshot = (parsed) => {
+      if (!parsed || !Array.isArray(parsed.items)) return;
+      setItems(parsed.items);
+      itemsRef.current = parsed.items;
+      const restoredIds = Array.isArray(parsed.scannedUnitIds) ? [...parsed.scannedUnitIds] : [];
+      for (const i of parsed.items) {
+        for (const q of i.scanned_qrs || []) {
+          for (const k of buildUnitUniquenessKeys({
+            modelCode: q.model_code || i.model_code,
+            qrData: q.qr_data || i.qr_data || '',
+            serialNumber: q.serial_number,
+            rawQr: q.raw_qr || '',
+          })) {
+            restoredIds.push(k);
+          }
+        }
+        for (const s of i.scanned_serials || []) {
+          restoredIds.push(`${i.model_code}::${s}`);
+        }
+      }
+      scannedUnitIdsRef.current = new Set(restoredIds);
+      setScannedUnitIds(new Set(restoredIds));
+    };
+
+    try {
+      if ('BroadcastChannel' in window) {
+        channel = new BroadcastChannel('jospo_dispatch_draft_sync');
+        broadcastChannelRef.current = channel;
+        channel.onmessage = (event) => {
+          const msg = event?.data;
+          if (!msg || msg.sender === tabIdRef.current || !msg.snapshot) return;
+          applyRemoteSnapshot(msg.snapshot);
+        };
+      }
+    } catch (e) {}
+
+    const handleStorageSync = (e) => {
+      if (e.key !== DISPATCH_DRAFT_KEY || !e.newValue) return;
+      try {
+        applyRemoteSnapshot(JSON.parse(e.newValue));
+      } catch (err) {}
+    };
+    window.addEventListener('storage', handleStorageSync);
+
+    return () => {
+      window.removeEventListener('storage', handleStorageSync);
+      try {
+        channel?.close();
+      } catch (e) {}
+      broadcastChannelRef.current = null;
+    };
+  }, [editId]);
+
+  // Web Serial API (USB-COM / Bluetooth SPP): keeps receiving scans even when tab/desktop is switched
+  const disconnectSerialScanner = useCallback(async (clearAutoConnect = false) => {
+    serialKeepReadingRef.current = false;
+    if (clearAutoConnect && typeof window !== 'undefined') {
+      try {
+        localStorage.removeItem('jospo_serial_gun_autoconnect');
+      } catch (e) {}
+    }
+    try {
+      await serialReaderRef.current?.cancel();
+    } catch (e) {}
+    serialReaderRef.current = null;
+    try {
+      await serialPortRef.current?.close();
+    } catch (e) {}
+    serialPortRef.current = null;
+    setSerialConnected(false);
+    setSerialConnecting(false);
+    serialConnectingRef.current = false;
+  }, []);
+
+  const connectSerialScanner = useCallback(
+    async (existingPort = null) => {
+      if (typeof navigator === 'undefined' || !('serial' in navigator)) {
+        showToast('Web Serial background gun mode requires Chrome or Edge on Desktop.', 'warning');
+        return;
+      }
+      if (serialConnectingRef.current || serialPortRef.current) return;
+
+      serialConnectingRef.current = true;
+      setSerialConnecting(true);
+
+      try {
+        const port = existingPort || (await navigator.serial.requestPort());
+        if (!port.readable) {
+          await port.open({ baudRate: 9600 });
+        }
+
+        serialPortRef.current = port;
+        serialKeepReadingRef.current = true;
+        setSerialConnected(true);
+        setSerialConnecting(false);
+        serialConnectingRef.current = false;
+
+        try {
+          localStorage.setItem('jospo_serial_gun_autoconnect', '1');
+        } catch (e) {}
+
+        if (!existingPort) {
+          showToast('🟢 Background Gun connected! Scans will be caught even when switching tabs or desktops.', 'success');
+        }
+
+        const decoder = new TextDecoder('utf-8');
+        let lineBuffer = '';
+
+        while (port.readable && serialKeepReadingRef.current) {
+          const reader = port.readable.getReader();
+          serialReaderRef.current = reader;
+          try {
+            while (serialKeepReadingRef.current) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              if (value) {
+                lineBuffer += decoder.decode(value, { stream: true });
+                const lines = lineBuffer.split(/[\r\n]+/);
+                lineBuffer = lines.pop() || '';
+                for (const rawLine of lines) {
+                  const cleanLine = rawLine.trim();
+                  if (cleanLine.length >= 3) {
+                    setEntryMode('scan');
+                    if (handleScanRef.current) {
+                      handleScanRef.current(cleanLine, { source: 'gun' });
+                    }
+                  }
+                }
+              }
+            }
+          } catch (readErr) {
+            if (serialKeepReadingRef.current) {
+              console.warn('Serial scanner stream ended:', readErr);
+            }
+            break;
+          } finally {
+            try {
+              reader.releaseLock();
+            } catch (e) {}
+            serialReaderRef.current = null;
+          }
+        }
+      } catch (err) {
+        if (err?.name !== 'NotFoundError' && !existingPort) {
+          showToast(err?.message || 'Could not connect serial barcode gun.', 'error');
+        }
+      } finally {
+        serialKeepReadingRef.current = false;
+        serialConnectingRef.current = false;
+        setSerialConnecting(false);
+        setSerialConnected(false);
+        serialPortRef.current = null;
+      }
+    },
+    [showToast]
+  );
+
+  // Detect Web Serial support & auto-reconnect previously paired COM/SPP gun
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
+    const supported = 'serial' in navigator;
+    setSerialSupported(supported);
+
+    if (supported) {
+      try {
+        if (localStorage.getItem('jospo_serial_gun_autoconnect') === '1') {
+          navigator.serial
+            .getPorts()
+            .then((ports) => {
+              if (ports && ports.length > 0 && !serialPortRef.current) {
+                connectSerialScanner(ports[0]);
+              }
+            })
+            .catch(() => {});
+        }
+      } catch (e) {}
+    }
+
+    return () => {
+      disconnectSerialScanner(false);
+    };
+  }, [connectSerialScanner, disconnectSerialScanner]);
+
+  // Tab focus & visibility recovery: clear stale keystroke buffers on leave, reclaim gun input focus on return
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+
+    const updateFocusState = () => {
+      const visibleAndFocused = document.visibilityState === 'visible' && document.hasFocus();
+      setTabHasFocus(visibleAndFocused);
+
+      if (!visibleAndFocused) {
+        // Clear half-typed keystrokes when leaving tab/desktop so returning never corrupts next scan
+        barcodeBufferRef.current = '';
+        lastKeyTimeRef.current = 0;
+        return;
+      }
+
+      if (currentStep === 2 && entryMode === 'scan') {
+        setTimeout(() => {
+          const activeTag = document.activeElement?.tagName?.toLowerCase();
+          if (activeTag !== 'input' && activeTag !== 'textarea' && activeTag !== 'select') {
+            barcodeInputRef.current?.focus({ preventScroll: true });
+          }
+        }, 40);
+      }
+    };
+
+    updateFocusState();
+    window.addEventListener('focus', updateFocusState);
+    window.addEventListener('blur', updateFocusState);
+    document.addEventListener('visibilitychange', updateFocusState);
+    return () => {
+      window.removeEventListener('focus', updateFocusState);
+      window.removeEventListener('blur', updateFocusState);
+      document.removeEventListener('visibilitychange', updateFocusState);
+    };
+  }, [currentStep, entryMode]);
+
+  // Auto-focus barcode input whenever entering Step 2 Scan mode
+  useEffect(() => {
+    if (currentStep === 2 && entryMode === 'scan' && !showCameraScanner) {
+      const timer = setTimeout(() => {
+        barcodeInputRef.current?.focus({ preventScroll: true });
+      }, 60);
+      return () => clearTimeout(timer);
+    }
+  }, [currentStep, entryMode, showCameraScanner]);
 
   // Clean up feedback timer on unmount
   useEffect(() => {
@@ -3437,23 +3705,56 @@ function NewDispatchContent() {
               {/* Dual-Scanner Gun Mode Selector (Gun 1 Add vs Gun 2 Subtract) */}
               <div className="bg-white border border-gray-200 rounded-xl p-3 shadow-xs space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-xs font-bold text-gray-800">🔫 Dual Scanner Mode</span>
-                    <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-gray-100 text-gray-600">
-                      Always listening
-                    </span>
+                    {serialConnected ? (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
+                        🟢 Background COM Active
+                      </span>
+                    ) : tabHasFocus ? (
+                      <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-gray-100 text-gray-600">
+                        Always listening
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
+                        ⚠️ Tab inactive
+                      </span>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowCameraScanner((prev) => !prev)}
-                    className={`text-xs font-semibold px-2.5 py-1 rounded-lg border transition-colors ${
-                      showCameraScanner
-                        ? 'bg-indigo-50 border-indigo-300 text-indigo-700'
-                        : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-gray-100'
-                    }`}
-                  >
-                    {showCameraScanner ? '📷 Hide Camera' : '📷 Open Phone Camera'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {serialSupported && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          serialConnected ? disconnectSerialScanner(true) : connectSerialScanner()
+                        }
+                        disabled={serialConnecting}
+                        className={`text-xs font-semibold px-2.5 py-1 rounded-lg border transition-colors ${
+                          serialConnected
+                            ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                            : 'bg-sky-50 border-sky-300 text-sky-800 hover:bg-sky-100'
+                        }`}
+                        title="Connect USB-COM / Bluetooth SPP barcode gun so scans still register even when you switch tabs or desktops"
+                      >
+                        {serialConnecting
+                          ? 'Connecting...'
+                          : serialConnected
+                          ? '🔌 Disconnect COM Gun'
+                          : '🔌 Background Gun (COM)'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowCameraScanner((prev) => !prev)}
+                      className={`text-xs font-semibold px-2.5 py-1 rounded-lg border transition-colors ${
+                        showCameraScanner
+                          ? 'bg-indigo-50 border-indigo-300 text-indigo-700'
+                          : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-gray-100'
+                      }`}
+                    >
+                      {showCameraScanner ? '📷 Hide Camera' : '📷 Open Phone Camera'}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2">
@@ -3484,7 +3785,12 @@ function NewDispatchContent() {
                 </div>
 
                 <p className="text-[11px] text-gray-500 leading-snug">
-                  <strong className="text-gray-700">2-Gun Auto Setup:</strong> Gun 1 normal QR scan = <span className="text-emerald-700 font-semibold">Add</span>. Configure Gun 2 prefix as <code className="px-1 py-0.5 bg-gray-100 rounded text-rose-700 font-mono">-</code> or <code className="px-1 py-0.5 bg-gray-100 rounded text-rose-700 font-mono">SUB|</code> for instant hands-free <span className="text-rose-700 font-semibold">Subtract</span> (or switch modes above).
+                  <strong className="text-gray-700">2-Gun Auto Setup:</strong> Gun 1 normal QR scan = <span className="text-emerald-700 font-semibold">Add</span>. Configure Gun 2 prefix as <code className="px-1 py-0.5 bg-gray-100 rounded text-rose-700 font-mono">-</code> or <code className="px-1 py-0.5 bg-gray-100 rounded text-rose-700 font-mono">SUB|</code> for instant hands-free <span className="text-rose-700 font-semibold">Subtract</span>.
+                  {serialSupported && !serialConnected && (
+                    <span className="block mt-1 text-sky-700">
+                      💡 <strong>Switching tabs / desktops while scanning?</strong> Standard keyboard guns only type into the active window. Switch your gun to <strong>USB-COM / SPP</strong> and click <strong>🔌 Background Gun (COM)</strong> above to keep scanning uninterrupted in the background!
+                    </span>
+                  )}
                 </p>
               </div>
 
@@ -3533,6 +3839,7 @@ function NewDispatchContent() {
                       🏷️
                     </span>
                     <input
+                      ref={barcodeInputRef}
                       type="text"
                       value={barcodeInput}
                       onChange={(e) => setBarcodeInput(e.target.value)}
