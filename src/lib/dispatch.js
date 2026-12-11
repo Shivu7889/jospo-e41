@@ -346,20 +346,50 @@ export function resolveDispatchLogistics(dispatch) {
 }
 
 /**
- * Extracts verified box serial numbers from relational dispatch_serials or fallback remarks
- * Returns [{ model_code, serial_number, unique_key, loaded_plant }]
+ * Builds normalized uniqueness lookup keys combining model_code, qr_data, serial_number, and raw_qr.
+ */
+export function buildUnitUniquenessKeys({ modelCode = '', qrData = '', serialNumber = '', rawQr = '' } = {}) {
+  const code = String(modelCode || '').trim().toUpperCase();
+  const qr = String(qrData || '').trim().toUpperCase();
+  const sn = String(serialNumber || '')
+    .replace(/^[#\-_\s]+/, '')
+    .trim()
+    .toUpperCase();
+  const raw = String(rawQr || '').trim().toUpperCase();
+
+  const keys = [];
+  if (code && sn) keys.push(`${code}::${sn}`);
+  if (qr && code && sn) keys.push(`${qr}::${code}::${sn}`);
+  if (qr && sn && qr !== code) keys.push(`${qr}::${sn}`);
+  if (raw && sn && !sn.startsWith('SCAN-') && raw !== qr && raw !== code) {
+    keys.push(`RAW::${raw}`);
+  }
+  return Array.from(new Set(keys));
+}
+
+/**
+ * Extracts verified box serial numbers + QR code data from relational dispatch_serials or fallback remarks
+ * Returns [{ model_code, qr_data, raw_qr, serial_number, unique_key, composite_key, loaded_plant }]
  */
 export function resolveDispatchSerialsList(dispatch) {
   if (!dispatch) return [];
   if (Array.isArray(dispatch.dispatch_serials) && dispatch.dispatch_serials.length > 0) {
     return dispatch.dispatch_serials
       .filter((s) => s.is_active !== false)
-      .map((s) => ({
-        model_code: s.model_code || '',
-        serial_number: s.serial_number,
-        unique_key: s.unique_key || `${s.model_code || ''}::${s.serial_number}`,
-        loaded_plant: s.loaded_plant || dispatch.from_location || '',
-      }));
+      .map((s) => {
+        const code = s.model_code || '';
+        const qrData = s.qr_data || '';
+        const sn = s.serial_number;
+        return {
+          model_code: code,
+          qr_data: qrData,
+          raw_qr: s.raw_qr || '',
+          serial_number: sn,
+          unique_key: s.unique_key || `${code}::${sn}`,
+          composite_key: qrData ? `${qrData}::${code}::${sn}` : (s.unique_key || `${code}::${sn}`),
+          loaded_plant: s.loaded_plant || dispatch.from_location || '',
+        };
+      });
   }
 
   const remarks = dispatch.remarks || '';
@@ -373,17 +403,40 @@ export function resolveDispatchSerialsList(dispatch) {
     if (!cleanLine) continue;
     const colonIdx = cleanLine.indexOf(':');
     if (colonIdx === -1) continue;
-    const modelCode = cleanLine.slice(0, colonIdx).trim();
+
+    // Header format: "MODEL_CODE | QR_DATA" (or legacy "MODEL_CODE")
+    const headerPart = cleanLine.slice(0, colonIdx).trim();
+    const headerSegments = headerPart.split('|').map((p) => p.trim()).filter(Boolean);
+    const modelCode = headerSegments[0] || '';
+    const lineQrData = headerSegments[1] || '';
+
     const serialPart = cleanLine.slice(colonIdx + 1).trim();
-    const serials = serialPart
-      .split(',')
-      .map((s) => s.replace(/^#/, '').trim())
+    // Split on comma followed by optional whitespace and '#' so raw QR tokens stay intact
+    const entries = serialPart
+      .split(/,\s*(?=#)/)
+      .map((s) => s.trim())
       .filter(Boolean);
-    for (const sn of serials) {
+
+    for (const token of entries) {
+      // Token format: "#SERIAL (RAW_QR)" or legacy "#SERIAL"
+      let sn = token;
+      let rawQr = '';
+      const rawMatch = token.match(/^#?([^\s(]+)\s*\(([^)]+)\)\s*$/);
+      if (rawMatch) {
+        sn = rawMatch[1].trim();
+        rawQr = rawMatch[2].trim();
+      } else {
+        sn = token.replace(/^#/, '').trim();
+      }
+      if (!sn) continue;
+
       results.push({
         model_code: modelCode,
+        qr_data: lineQrData,
+        raw_qr: rawQr,
         serial_number: sn,
         unique_key: `${modelCode}::${sn}`,
+        composite_key: lineQrData ? `${lineQrData}::${modelCode}::${sn}` : `${modelCode}::${sn}`,
         loaded_plant: dispatch.from_location || '',
       });
     }

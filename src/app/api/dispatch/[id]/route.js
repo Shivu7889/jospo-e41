@@ -464,16 +464,18 @@ export async function PUT(request, { params }) {
         }
       }
 
-      // Check serial conflicts before replacing items
-      const hasSerialPayload = items.some((it) => Array.isArray(it.scanned_serials));
+      // Check serial & QR conflicts before replacing items
+      const hasSerialPayload = items.some(
+        (it) => Array.isArray(it.scanned_serials) || Array.isArray(it.scanned_qrs)
+      );
       let serialEntries = [];
       if (hasSerialPayload) {
         const uniqueModelIds = Array.from(new Set(items.map((it) => it.model_id)));
         const { data: modelRows } = await adminDb
           .from('cooler_models')
-          .select('id, code')
+          .select('id, code, qr_data')
           .in('id', uniqueModelIds);
-        const modelCodeById = new Map((modelRows || []).map((m) => [m.id, m.code]));
+        const modelCodeById = new Map((modelRows || []).map((m) => [m.id, { code: m.code, qr_data: m.qr_data }]));
         serialEntries = buildSerialEntriesFromItems(items, modelCodeById, effectiveFromPlant);
         if (serialEntries.length > 0) {
           const conflict = await checkCrossTruckSerialConflicts(adminDb, serialEntries, id);

@@ -2811,9 +2811,11 @@ export default function DispatchListPage() {
                       {serials.map((s, idx) => (
                         <span
                           key={`${s.unique_key}-${idx}`}
+                          title={s.raw_qr || s.qr_data || s.unique_key}
                           className="px-2 py-0.5 rounded bg-white border border-emerald-200 font-mono text-[10px] font-semibold text-emerald-800"
                         >
-                          {s.model_code ? `${s.model_code} ` : ''}#{s.serial_number}
+                          {s.model_code ? `${s.model_code} ` : ''}
+                          {s.qr_data && s.qr_data !== s.model_code ? `(${s.qr_data}) ` : ''}#{s.serial_number}
                         </span>
                       ))}
                     </div>
@@ -3336,14 +3338,24 @@ export default function DispatchListPage() {
                       className="p-3 bg-gray-50 border border-gray-200 rounded-xl text-xs space-y-1.5"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-mono font-extrabold text-primary-800 bg-primary-50 px-2 py-0.5 rounded border border-primary-200">
                             #{r.serial_number}
                           </span>
                           <span className="font-bold text-gray-900">{r.model_code || r.model_name}</span>
+                          {r.qr_data && r.qr_data !== r.model_code && (
+                            <span className="font-mono text-[10px] text-gray-600 bg-gray-100 px-1.5 py-0.5 rounded">
+                              {r.qr_data}
+                            </span>
+                          )}
                         </div>
                         {renderStatusBadge(r.status)}
                       </div>
+                      {r.raw_qr && (
+                        <div className="text-[10px] font-mono text-gray-500 break-all">
+                          QR: {r.raw_qr}
+                        </div>
+                      )}
                       <div className="grid grid-cols-2 gap-2 text-[11px] text-gray-700 pt-1">
                         <div>
                           <span className="text-gray-500">Truck: </span>

@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
 import { createAdminSupabase } from '@/lib/supabase-server';
-import { resolveDispatchChallanNumber, resolveDispatchSerialsList } from '@/lib/dispatch';
+import { resolveDispatchChallanNumber, resolveDispatchSerialsList, buildUnitUniquenessKeys } from '@/lib/dispatch';
 
 export const dynamic = 'force-dynamic';
 
@@ -45,7 +45,7 @@ export async function GET(request) {
         for (const r of rows) {
           if (excludeDispatchId && r.dispatch_id === excludeDispatchId) continue;
           const d = r.dispatches || {};
-          activeKeys[r.unique_key] = {
+          const meta = {
             dispatch_id: r.dispatch_id,
             vehicle_number: d.vehicle_number || '',
             destination: d.destination || '',
@@ -53,6 +53,15 @@ export async function GET(request) {
             status: d.status || '',
             challan_number: resolveDispatchChallanNumber(d),
           };
+          if (r.unique_key) activeKeys[r.unique_key] = meta;
+          for (const k of buildUnitUniquenessKeys({
+            modelCode: r.model_code || '',
+            qrData: r.qr_data || '',
+            serialNumber: r.serial_number,
+            rawQr: r.raw_qr || '',
+          })) {
+            if (!activeKeys[k]) activeKeys[k] = meta;
+          }
         }
       } else {
         // Fallback: Parse recent non-cancelled dispatches remarks if dispatch_serials table hasn't been created yet
@@ -66,16 +75,25 @@ export async function GET(request) {
         for (const d of recentDispatches || []) {
           if (excludeDispatchId && d.id === excludeDispatchId) continue;
           const parsedList = resolveDispatchSerialsList(d);
+          const meta = {
+            dispatch_id: d.id,
+            vehicle_number: d.vehicle_number || '',
+            destination: d.destination || '',
+            dispatch_date: d.dispatch_date || '',
+            status: d.status || '',
+            challan_number: resolveDispatchChallanNumber(d),
+          };
           for (const item of parsedList) {
-            if (!activeKeys[item.unique_key]) {
-              activeKeys[item.unique_key] = {
-                dispatch_id: d.id,
-                vehicle_number: d.vehicle_number || '',
-                destination: d.destination || '',
-                dispatch_date: d.dispatch_date || '',
-                status: d.status || '',
-                challan_number: resolveDispatchChallanNumber(d),
-              };
+            if (item.unique_key && !activeKeys[item.unique_key]) {
+              activeKeys[item.unique_key] = meta;
+            }
+            for (const k of buildUnitUniquenessKeys({
+              modelCode: item.model_code,
+              qrData: item.qr_data,
+              serialNumber: item.serial_number,
+              rawQr: item.raw_qr,
+            })) {
+              if (!activeKeys[k]) activeKeys[k] = meta;
             }
           }
         }
@@ -116,10 +134,10 @@ export async function GET(request) {
         loaded_plant,
         is_active,
         created_at,
-        cooler_models(id, name, code),
+        cooler_models(id, name, code, qr_data),
         dispatches(id, vehicle_number, destination, from_location, dispatch_date, status, challan_number, driver_name, lr_number, remarks)
       `)
-      .or(`serial_number.ilike.%${cleanQ}%,unique_key.ilike.%${cleanQ}%`)
+      .or(`serial_number.ilike.%${cleanQ}%,unique_key.ilike.%${cleanQ}%,model_code.ilike.%${cleanQ}%`)
       .order('created_at', { ascending: false })
       .limit(50);
 
@@ -134,6 +152,8 @@ export async function GET(request) {
           dispatch_id: row.dispatch_id,
           serial_number: row.serial_number,
           model_code: row.model_code || row.cooler_models?.code || '',
+          qr_data: row.qr_data || row.cooler_models?.qr_data || '',
+          raw_qr: row.raw_qr || '',
           model_name: row.cooler_models?.name || row.model_code || 'Cooler',
           loaded_plant: row.loaded_plant || d.from_location || '',
           is_active: row.is_active !== false && d.status !== 'cancelled',
@@ -161,7 +181,10 @@ export async function GET(request) {
       for (const item of list) {
         if (
           item.serial_number?.toUpperCase().includes(cleanQ) ||
-          item.unique_key?.toUpperCase().includes(cleanQ)
+          item.unique_key?.toUpperCase().includes(cleanQ) ||
+          item.model_code?.toUpperCase().includes(cleanQ) ||
+          item.qr_data?.toUpperCase().includes(cleanQ) ||
+          item.raw_qr?.toUpperCase().includes(cleanQ)
         ) {
           const key = `${d.id}::${item.unique_key}`;
           if (seenResultKeys.has(key)) continue;
@@ -171,6 +194,8 @@ export async function GET(request) {
             dispatch_id: d.id,
             serial_number: item.serial_number,
             model_code: item.model_code,
+            qr_data: item.qr_data || '',
+            raw_qr: item.raw_qr || '',
             model_name: item.model_code,
             loaded_plant: item.loaded_plant || d.from_location || '',
             is_active: d.status !== 'cancelled',

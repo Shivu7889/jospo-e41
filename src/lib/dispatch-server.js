@@ -1,4 +1,4 @@
-import { resolveDispatchChallanNumber, resolveDispatchSerialsList } from './dispatch';
+import { resolveDispatchChallanNumber, resolveDispatchSerialsList, buildUnitUniquenessKeys } from './dispatch';
 
 /**
  * Compute current Indian Financial Year suffix (e.g. "26-27" for Apr 2026 - Mar 2027) in IST
@@ -117,29 +117,67 @@ export async function resolveOrUpsertParty(adminDb, {
 }
 
 /**
- * Normalizes serial entries submitted inside items: [{ model_id, model_code, quantity, loaded_plant, scanned_serials: [...] }]
+ * Normalizes serial & QR entries submitted inside items:
+ * Supports both item.scanned_qrs ([{ serial_number, model_code, qr_data, raw_qr }]) and item.scanned_serials ([...])
  */
-export function buildSerialEntriesFromItems(items = [], modelCodeById = new Map(), fallbackPlant = 'E41 G2') {
+export function buildSerialEntriesFromItems(items = [], modelInfoById = new Map(), fallbackPlant = 'E41 G2') {
   const entries = [];
   const seenKeys = new Set();
 
   for (const item of items) {
-    if (!item || !Array.isArray(item.scanned_serials) || item.scanned_serials.length === 0) continue;
-    const code = (item.model_code || modelCodeById.get(item.model_id) || '').trim();
+    if (!item) continue;
+    const rawQrs = Array.isArray(item.scanned_qrs) ? item.scanned_qrs : [];
+    const rawSerials = Array.isArray(item.scanned_serials) ? item.scanned_serials : [];
+    if (rawQrs.length === 0 && rawSerials.length === 0) continue;
+
+    const modelMeta = modelInfoById.get(item.model_id);
+    const metaCode = typeof modelMeta === 'string' ? modelMeta : modelMeta?.code;
+    const metaQrData = typeof modelMeta === 'object' ? modelMeta?.qr_data : '';
+
+    const defaultCode = (item.model_code || metaCode || '').trim();
+    const defaultQrData = (item.qr_data || metaQrData || defaultCode || '').trim();
     const plant = item.loaded_plant || fallbackPlant;
 
-    for (const rawSn of item.scanned_serials) {
+    const qrBySn = new Map();
+    for (const q of rawQrs) {
+      const sn = String(q?.serial_number || '').replace(/^[#\-_\s]+/, '').trim().toUpperCase();
+      if (sn) qrBySn.set(sn, q);
+    }
+
+    const orderedSerials = rawSerials.length > 0
+      ? rawSerials
+      : rawQrs.map((q) => q?.serial_number).filter(Boolean);
+
+    for (const rawSn of orderedSerials) {
       const serialNumber = String(rawSn || '').replace(/^[#\-_\s]+/, '').trim().toUpperCase();
       if (!serialNumber) continue;
+      const qrMeta = qrBySn.get(serialNumber) || {};
+      const code = String(qrMeta.model_code || defaultCode).trim();
+      const qrData = String(qrMeta.qr_data || defaultQrData).trim();
+      const rawQr = String(qrMeta.raw_qr || '').trim();
+
       const uniqueKey = `${code}::${serialNumber}`;
-      if (seenKeys.has(uniqueKey)) continue;
+      const compositeKey = qrData ? `${qrData}::${code}::${serialNumber}` : uniqueKey;
+      const uniquenessKeys = buildUnitUniquenessKeys({
+        modelCode: code,
+        qrData,
+        serialNumber,
+        rawQr,
+      });
+
+      if (seenKeys.has(uniqueKey) || uniquenessKeys.some((k) => seenKeys.has(k))) continue;
       seenKeys.add(uniqueKey);
+      for (const k of uniquenessKeys) seenKeys.add(k);
 
       entries.push({
         model_id: item.model_id,
         model_code: code || null,
+        qr_data: qrData || null,
+        raw_qr: rawQr || null,
         serial_number: serialNumber,
         unique_key: uniqueKey,
+        composite_key: compositeKey,
+        uniqueness_keys: uniquenessKeys,
         loaded_plant: plant,
       });
     }
@@ -149,28 +187,84 @@ export function buildSerialEntriesFromItems(items = [], modelCodeById = new Map(
 }
 
 /**
- * Checks whether any unique serial box is already active in another non-cancelled truck/dispatch.
+ * Checks whether any unique serial box (by model_code, qr_data, raw_qr, and serial_number)
+ * is already active in another non-cancelled truck/dispatch.
  */
 export async function checkCrossTruckSerialConflicts(adminDb, serialEntries = [], excludeDispatchId = null) {
   if (!serialEntries || serialEntries.length === 0) return null;
-  const keys = serialEntries.map((s) => s.unique_key);
+  const uniqueKeys = Array.from(new Set(serialEntries.map((s) => s.unique_key).filter(Boolean)));
+  const serialNumbers = Array.from(new Set(serialEntries.map((s) => s.serial_number).filter(Boolean)));
+  const allCandidateKeys = new Set();
+  for (const s of serialEntries) {
+    if (s.unique_key) allCandidateKeys.add(s.unique_key);
+    for (const k of s.uniqueness_keys || []) allCandidateKeys.add(k);
+  }
 
-  const { data: conflicts, error } = await adminDb
+  let { data: conflicts, error } = await adminDb
     .from('dispatch_serials')
     .select(`
       unique_key,
+      model_code,
+      qr_data,
+      raw_qr,
       serial_number,
       dispatch_id,
       dispatches!inner(id, vehicle_number, destination, dispatch_date, status, remarks)
     `)
-    .in('unique_key', keys)
+    .in('unique_key', uniqueKeys)
     .eq('is_active', true)
     .neq('dispatches.status', 'cancelled')
-    .limit(5);
+    .limit(10);
+
+  if (error && (error.code === 'PGRST204' || error.code === '42703' || error.message?.includes('qr_data') || error.message?.includes('raw_qr'))) {
+    const fb = await adminDb
+      .from('dispatch_serials')
+      .select(`
+        unique_key,
+        model_code,
+        serial_number,
+        dispatch_id,
+        dispatches!inner(id, vehicle_number, destination, dispatch_date, status, remarks)
+      `)
+      .in('unique_key', uniqueKeys)
+      .eq('is_active', true)
+      .neq('dispatches.status', 'cancelled')
+      .limit(10);
+    conflicts = fb.data;
+    error = fb.error;
+  }
+
+  // Also check matching serial_number rows in case qr_data/raw_qr collides across aliases
+  if (!error && serialNumbers.length > 0) {
+    const { data: snConflicts } = await adminDb
+      .from('dispatch_serials')
+      .select(`
+        unique_key,
+        model_code,
+        serial_number,
+        dispatch_id,
+        dispatches!inner(id, vehicle_number, destination, dispatch_date, status, remarks)
+      `)
+      .in('serial_number', serialNumbers)
+      .eq('is_active', true)
+      .neq('dispatches.status', 'cancelled')
+      .limit(20);
+    if (Array.isArray(snConflicts) && snConflicts.length > 0) {
+      conflicts = [...(conflicts || []), ...snConflicts];
+    }
+  }
 
   if (!error && Array.isArray(conflicts)) {
     for (const c of conflicts) {
       if (excludeDispatchId && c.dispatch_id === excludeDispatchId) continue;
+      const cKeys = buildUnitUniquenessKeys({
+        modelCode: c.model_code || '',
+        qrData: c.qr_data || '',
+        serialNumber: c.serial_number,
+        rawQr: c.raw_qr || '',
+      });
+      if (!allCandidateKeys.has(c.unique_key) && !cKeys.some((k) => allCandidateKeys.has(k))) continue;
+
       const d = c.dispatches || {};
       return {
         serial_number: c.serial_number,
@@ -187,19 +281,24 @@ export async function checkCrossTruckSerialConflicts(adminDb, serialEntries = []
 
   // Fallback check via recent dispatches remarks if dispatch_serials table hasn't been created yet
   try {
-    const keySet = new Set(keys);
     const { data: recentDispatches } = await adminDb
       .from('dispatches')
       .select('id, vehicle_number, destination, dispatch_date, status, from_location, remarks')
       .neq('status', 'cancelled')
       .order('created_at', { ascending: false })
-      .limit(200);
+      .limit(250);
 
     for (const d of recentDispatches || []) {
       if (excludeDispatchId && d.id === excludeDispatchId) continue;
       const existingList = resolveDispatchSerialsList(d);
       for (const ex of existingList) {
-        if (keySet.has(ex.unique_key)) {
+        const exKeys = buildUnitUniquenessKeys({
+          modelCode: ex.model_code,
+          qrData: ex.qr_data,
+          serialNumber: ex.serial_number,
+          rawQr: ex.raw_qr,
+        });
+        if (allCandidateKeys.has(ex.unique_key) || exKeys.some((k) => allCandidateKeys.has(k))) {
           return {
             serial_number: ex.serial_number,
             unique_key: ex.unique_key,
@@ -233,17 +332,39 @@ export async function syncDispatchSerials(adminDb, dispatchId, serialEntries = [
 
     if (serialEntries.length === 0) return { success: true };
 
-    const rows = serialEntries.map((entry) => ({
+    const extendedRows = serialEntries.map((entry) => ({
       dispatch_id: dispatchId,
       model_id: entry.model_id,
       model_code: entry.model_code,
+      qr_data: entry.qr_data,
+      raw_qr: entry.raw_qr,
       serial_number: entry.serial_number,
       unique_key: entry.unique_key,
       loaded_plant: entry.loaded_plant,
       is_active: true,
     }));
 
-    const { error: insErr } = await adminDb.from('dispatch_serials').insert(rows);
+    let { error: insErr } = await adminDb.from('dispatch_serials').insert(extendedRows);
+    if (
+      insErr &&
+      (insErr.code === 'PGRST204' ||
+        insErr.code === '42703' ||
+        insErr.message?.includes('qr_data') ||
+        insErr.message?.includes('raw_qr'))
+    ) {
+      const baseRows = serialEntries.map((entry) => ({
+        dispatch_id: dispatchId,
+        model_id: entry.model_id,
+        model_code: entry.model_code,
+        serial_number: entry.serial_number,
+        unique_key: entry.unique_key,
+        loaded_plant: entry.loaded_plant,
+        is_active: true,
+      }));
+      const fbRes = await adminDb.from('dispatch_serials').insert(baseRows);
+      insErr = fbRes.error;
+    }
+
     if (insErr) {
       if (insErr.code === '42P01' || insErr.message?.includes('does not exist')) {
         return { tableMissing: true };

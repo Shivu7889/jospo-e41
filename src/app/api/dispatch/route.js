@@ -236,18 +236,18 @@ export async function POST(request) {
       }
     }
 
-    // 2. Verify model existence & fetch model codes for serial tracking in ONE batch query
+    // 2. Verify model existence & fetch model codes + qr_data for serial tracking in ONE batch query
     const uniqueModelIds = Array.from(new Set(items.map((it) => it.model_id)));
     const { data: validModels, error: modelsErr } = await adminDb
       .from('cooler_models')
-      .select('id, code')
+      .select('id, code, qr_data')
       .in('id', uniqueModelIds);
 
     if (auto_confirm && modelsErr) {
       return NextResponse.json({ error: modelsErr.message }, { status: 400 });
     }
 
-    const modelCodeById = new Map((validModels || []).map((m) => [m.id, m.code]));
+    const modelCodeById = new Map((validModels || []).map((m) => [m.id, { code: m.code, qr_data: m.qr_data }]));
     if (auto_confirm) {
       const validSet = new Set((validModels || []).map((m) => m.id));
       const missingId = uniqueModelIds.find((id) => !validSet.has(id));

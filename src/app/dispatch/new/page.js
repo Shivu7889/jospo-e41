@@ -23,6 +23,7 @@ import {
   cleanDispatchRemarks,
   resolveDispatchLogistics,
   resolveDispatchSerialsList,
+  buildUnitUniquenessKeys,
 } from '@/lib/dispatch';
 import { usePlant } from '@/contexts/PlantContext';
 import {
@@ -548,16 +549,31 @@ function NewDispatchContent() {
         setShowLogisticsFields(true);
       }
 
-      // Restore scanned serials mapped per model code
+      // Restore scanned serials & QR metadata mapped per model code
       const existingSerialsList = resolveDispatchSerialsList(dispatch);
       const serialsByCode = {};
+      const qrsByCode = {};
       const restoredUnitKeys = [];
       for (const s of existingSerialsList) {
         if (!s.serial_number) continue;
         const code = s.model_code || '';
         if (!serialsByCode[code]) serialsByCode[code] = [];
+        if (!qrsByCode[code]) qrsByCode[code] = [];
         serialsByCode[code].push(s.serial_number);
-        restoredUnitKeys.push(s.unique_key || `${code}::${s.serial_number}`);
+        qrsByCode[code].push({
+          serial_number: s.serial_number,
+          model_code: code,
+          qr_data: s.qr_data || '',
+          raw_qr: s.raw_qr || '',
+        });
+        const unitKeys = buildUnitUniquenessKeys({
+          modelCode: code,
+          qrData: s.qr_data || '',
+          serialNumber: s.serial_number,
+          rawQr: s.raw_qr || '',
+        });
+        for (const k of unitKeys) restoredUnitKeys.push(k);
+        if (s.unique_key) restoredUnitKeys.push(s.unique_key);
       }
       scannedUnitIdsRef.current = new Set(restoredUnitKeys);
       setScannedUnitIds(new Set(restoredUnitKeys));
@@ -569,9 +585,11 @@ function NewDispatchContent() {
           model_id: di.model_id,
           model_name: di.cooler_models?.name || 'Cooler Model',
           model_code: mCode,
+          qr_data: di.cooler_models?.qr_data || mCode,
           quantity: di.quantity,
           available_stock: 0, // Will be updated by stockMap
           scanned_serials: serialsByCode[mCode] || [],
+          scanned_qrs: qrsByCode[mCode] || [],
         };
       });
 
@@ -671,8 +689,23 @@ function NewDispatchContent() {
             if (hasItems) {
               setItems(parsed.items);
               const restoredIds = Array.isArray(parsed.scannedUnitIds) && parsed.scannedUnitIds.length > 0
-                ? parsed.scannedUnitIds
-                : parsed.items.flatMap((i) => (i.scanned_serials || []).map((s) => `${i.model_code}::${s}`));
+                ? [...parsed.scannedUnitIds]
+                : [];
+              for (const i of parsed.items) {
+                for (const q of i.scanned_qrs || []) {
+                  for (const k of buildUnitUniquenessKeys({
+                    modelCode: q.model_code || i.model_code,
+                    qrData: q.qr_data || i.qr_data || '',
+                    serialNumber: q.serial_number,
+                    rawQr: q.raw_qr || '',
+                  })) {
+                    restoredIds.push(k);
+                  }
+                }
+                for (const s of i.scanned_serials || []) {
+                  restoredIds.push(`${i.model_code}::${s}`);
+                }
+              }
 
               scannedUnitIdsRef.current = new Set(restoredIds);
               setScannedUnitIds(new Set(restoredIds));
@@ -1217,8 +1250,18 @@ function NewDispatchContent() {
           (item) => item.model_id === model.id || item.model_code === model.code
         );
 
+        const modelQrData = String(model.qr_data || matchedModel.qr_data || model.code || '').trim();
+
         if (isUnique && uniqueId) {
-          const isTrackedInRef = scannedUnitIdsRef.current.has(uniqueId);
+          const boxKeys = buildUnitUniquenessKeys({
+            modelCode: model.code,
+            qrData: modelQrData,
+            serialNumber,
+            rawQr: cleanCode,
+          });
+          const isTrackedInRef =
+            scannedUnitIdsRef.current.has(uniqueId) ||
+            boxKeys.some((k) => scannedUnitIdsRef.current.has(k));
           const isInSerialList = existingItem?.scanned_serials?.includes(serialNumber);
 
           if (!isTrackedInRef && !isInSerialList) {
@@ -1234,9 +1277,9 @@ function NewDispatchContent() {
             return;
           }
 
-          // Release serial synchronously so the same box can be re-loaded later if needed
+          // Release serial + QR uniqueness keys synchronously so the same box can be re-loaded later if needed
           scannedUnitIdsRef.current.delete(uniqueId);
-          scannedUnitIdsRef.current.delete(`${model.code}::${serialNumber}`);
+          for (const k of boxKeys) scannedUnitIdsRef.current.delete(k);
           setScannedUnitIds(new Set(scannedUnitIdsRef.current));
 
           const remainingCount = existingItem ? Math.max(0, existingItem.quantity - 1) : 0;
@@ -1257,6 +1300,14 @@ function NewDispatchContent() {
               }
               return true;
             });
+            let removedQrOne = false;
+            const remainingQrs = (target.scanned_qrs || []).filter((q) => {
+              if (!removedQrOne && q.serial_number === serialNumber) {
+                removedQrOne = true;
+                return false;
+              }
+              return true;
+            });
 
             const newQty = target.quantity - 1;
             const next =
@@ -1264,7 +1315,7 @@ function NewDispatchContent() {
                 ? prev.filter((item) => item.model_id !== target.model_id)
                 : prev.map((item) =>
                     item.model_id === target.model_id
-                      ? { ...item, quantity: newQty, scanned_serials: remainingSerials }
+                      ? { ...item, quantity: newQty, scanned_serials: remainingSerials, scanned_qrs: remainingQrs }
                       : item
                   );
             itemsRef.current = next;
@@ -1306,9 +1357,18 @@ function NewDispatchContent() {
 
         const remainingCount = Math.max(0, existingItem.quantity - 1);
         const existingSerials = existingItem.scanned_serials || [];
+        const existingQrs = existingItem.scanned_qrs || [];
         if (existingSerials.length > 0 && existingSerials.length >= existingItem.quantity) {
           const poppedSerial = existingSerials[existingSerials.length - 1];
-          scannedUnitIdsRef.current.delete(`${existingItem.model_code}::${poppedSerial}`);
+          const poppedQr = existingQrs[existingQrs.length - 1];
+          for (const k of buildUnitUniquenessKeys({
+            modelCode: existingItem.model_code,
+            qrData: poppedQr?.qr_data || existingItem.qr_data || modelQrData,
+            serialNumber: poppedSerial,
+            rawQr: poppedQr?.raw_qr || '',
+          })) {
+            scannedUnitIdsRef.current.delete(k);
+          }
           setScannedUnitIds(new Set(scannedUnitIdsRef.current));
         }
 
@@ -1320,16 +1380,19 @@ function NewDispatchContent() {
           );
           if (!target) return prev;
           const newQty = target.quantity - 1;
-          const nextSerials =
-            (target.scanned_serials || []).length >= target.quantity
-              ? (target.scanned_serials || []).slice(0, -1)
-              : target.scanned_serials || [];
+          const shouldPop = (target.scanned_serials || []).length >= target.quantity;
+          const nextSerials = shouldPop
+            ? (target.scanned_serials || []).slice(0, -1)
+            : target.scanned_serials || [];
+          const nextQrs = shouldPop && (target.scanned_qrs || []).length >= target.quantity
+            ? (target.scanned_qrs || []).slice(0, -1)
+            : target.scanned_qrs || [];
           const next =
             newQty <= 0
               ? prev.filter((item) => item.model_id !== target.model_id)
               : prev.map((item) =>
                   item.model_id === target.model_id
-                    ? { ...item, quantity: newQty, scanned_serials: nextSerials }
+                    ? { ...item, quantity: newQty, scanned_serials: nextSerials, scanned_qrs: nextQrs }
                     : item
                 );
           itemsRef.current = next;
@@ -1348,14 +1411,27 @@ function NewDispatchContent() {
       }
 
       // ==================== GUN 1: ADD / LOAD BOX ====================
+      const modelQrData = String(model.qr_data || matchedModel.qr_data || model.code || '').trim();
       let effectiveSerial = serialNumber;
       let effectiveUniqueId = uniqueId;
+      let effectiveRawQr = cleanCode;
+      let effectiveBoxKeys = [];
       let isAutoGeneratedSerial = false;
 
       // 1. DUPLICATE CHECK: Has this specific physical box already been scanned in this dispatch?
       if (isUnique && effectiveUniqueId && effectiveSerial) {
+        effectiveBoxKeys = buildUnitUniquenessKeys({
+          modelCode: model.code,
+          qrData: modelQrData,
+          serialNumber: effectiveSerial,
+          rawQr: effectiveRawQr,
+        });
+
         // SYNCHRONOUS REF CHECK: 100% immune to stale closures and asynchronous state batching!
-        if (scannedUnitIdsRef.current.has(effectiveUniqueId)) {
+        if (
+          scannedUnitIdsRef.current.has(effectiveUniqueId) ||
+          effectiveBoxKeys.some((k) => scannedUnitIdsRef.current.has(k))
+        ) {
           playRejectTone();
           setLastScannedFeedback({
             text: `⚠️ Box #${effectiveSerial} (${matchedModel.name}) is ALREADY LOADED in this truck (Skipped)`,
@@ -1368,10 +1444,10 @@ function NewDispatchContent() {
           return;
         }
 
-        // CROSS-TRUCK DUPLICATE CHECK: Block if this serial is already active in another truck
+        // CROSS-TRUCK DUPLICATE CHECK: Block if this QR / model / serial is already active in another truck
         const externalMatch =
           externalSerialMapRef.current?.[effectiveUniqueId] ||
-          externalSerialMapRef.current?.[`${model.code}::${effectiveSerial}`];
+          effectiveBoxKeys.map((k) => externalSerialMapRef.current?.[k]).find(Boolean);
         if (externalMatch) {
           playRejectTone();
           setLastScannedFeedback({
@@ -1386,8 +1462,9 @@ function NewDispatchContent() {
           return;
         }
 
-        // IMMEDIATELY register in ref synchronously BEFORE any async action or state dispatch!
+        // IMMEDIATELY register all uniqueness keys synchronously BEFORE any async action or state dispatch!
         scannedUnitIdsRef.current.add(effectiveUniqueId);
+        for (const k of effectiveBoxKeys) scannedUnitIdsRef.current.add(k);
         setScannedUnitIds(new Set(scannedUnitIdsRef.current));
       } else {
         // NON-UNIQUE / STATIC MODEL QR:
@@ -1399,7 +1476,7 @@ function NewDispatchContent() {
         }
         lastNonUniqueScanTimeRef.current.set(modelCode, Date.now());
 
-        // Assign a guaranteed unique dispatch-scan serial so every scanned unit is tracked in dispatch_serials
+        // Assign a guaranteed unique dispatch-scan serial so every scanned unit is tracked with QR + Model + Serial
         const nowDate = new Date();
         const yy = String(nowDate.getFullYear()).slice(-2);
         const mm = String(nowDate.getMonth() + 1).padStart(2, '0');
@@ -1411,11 +1488,26 @@ function NewDispatchContent() {
         }
         effectiveSerial = `SCAN-${yy}${mm}${dd}-${rand}`;
         effectiveUniqueId = `${model.code}::${effectiveSerial}`;
+        effectiveRawQr = modelQrData ? `${modelQrData}-${effectiveSerial}` : `${model.code}-${effectiveSerial}`;
+        effectiveBoxKeys = buildUnitUniquenessKeys({
+          modelCode: model.code,
+          qrData: modelQrData,
+          serialNumber: effectiveSerial,
+          rawQr: effectiveRawQr,
+        });
         isAutoGeneratedSerial = true;
 
         scannedUnitIdsRef.current.add(effectiveUniqueId);
+        for (const k of effectiveBoxKeys) scannedUnitIdsRef.current.add(k);
         setScannedUnitIds(new Set(scannedUnitIdsRef.current));
       }
+
+      const scannedQrRecord = {
+        serial_number: effectiveSerial,
+        model_code: model.code,
+        qr_data: modelQrData,
+        raw_qr: effectiveRawQr,
+      };
 
       // Get current stock
       let currentStock = stockMap[model.id] ?? 0;
@@ -1438,9 +1530,17 @@ function NewDispatchContent() {
         if (existing) {
           const currentSerials = existing.scanned_serials || [];
           const updatedSerials = effectiveSerial ? [...currentSerials, effectiveSerial] : currentSerials;
+          const currentQrs = existing.scanned_qrs || [];
+          const updatedQrs = effectiveSerial ? [...currentQrs, scannedQrRecord] : currentQrs;
           newItems = prev.map((item) =>
             item.model_id === existing.model_id
-              ? { ...item, quantity: item.quantity + 1, scanned_serials: updatedSerials }
+              ? {
+                  ...item,
+                  qr_data: item.qr_data || modelQrData,
+                  quantity: item.quantity + 1,
+                  scanned_serials: updatedSerials,
+                  scanned_qrs: updatedQrs,
+                }
               : item
           );
         } else {
@@ -1450,9 +1550,11 @@ function NewDispatchContent() {
               model_id: model.id || `temp-${model.code}`,
               model_name: model.name,
               model_code: model.code,
+              qr_data: modelQrData,
               quantity: 1,
               available_stock: currentStock,
               scanned_serials: effectiveSerial ? [effectiveSerial] : [],
+              scanned_qrs: effectiveSerial ? [scannedQrRecord] : [],
             },
           ];
         }
@@ -1477,7 +1579,10 @@ function NewDispatchContent() {
         model_id: model.id,
         model_code: model.code,
         model_name: model.name,
+        qr_data: modelQrData,
+        raw_qr: effectiveRawQr,
         uniqueId: effectiveUniqueId || null,
+        boxKeys: effectiveBoxKeys,
         serialNumber: effectiveSerial || null,
         timestamp: Date.now(),
       });
@@ -1498,11 +1603,19 @@ function NewDispatchContent() {
       if (!target) return prev;
 
       const remainingSerials = (target.scanned_serials || []).filter((s) => s !== serialToRemove);
+      const removedQrObj = (target.scanned_qrs || []).find((q) => q.serial_number === serialToRemove);
+      const remainingQrs = (target.scanned_qrs || []).filter((q) => q.serial_number !== serialToRemove);
       const newQty = target.quantity - 1;
 
-      // Free from scannedUnitIdsRef synchronously using exact key match
-      const boxKey = `${target.model_code}::${serialToRemove}`;
-      scannedUnitIdsRef.current.delete(boxKey);
+      // Free from scannedUnitIdsRef synchronously using all uniqueness keys
+      const boxKeys = buildUnitUniquenessKeys({
+        modelCode: target.model_code,
+        qrData: removedQrObj?.qr_data || target.qr_data || '',
+        serialNumber: serialToRemove,
+        rawQr: removedQrObj?.raw_qr || '',
+      });
+      scannedUnitIdsRef.current.delete(`${target.model_code}::${serialToRemove}`);
+      for (const k of boxKeys) scannedUnitIdsRef.current.delete(k);
       setScannedUnitIds(new Set(scannedUnitIdsRef.current));
 
       if (newQty <= 0) {
@@ -1511,7 +1624,7 @@ function NewDispatchContent() {
 
       return prev.map((item) =>
         item.model_id === modelId
-          ? { ...item, quantity: newQty, scanned_serials: remainingSerials }
+          ? { ...item, quantity: newQty, scanned_serials: remainingSerials, scanned_qrs: remainingQrs }
           : item
       );
     });
@@ -1544,11 +1657,14 @@ function NewDispatchContent() {
   const handleUndoLastScan = () => {
     if (!lastScannedModel) return;
 
-    // Release unique ID from duplicate tracking synchronously if undone
+    // Release unique ID & composite QR keys from duplicate tracking synchronously if undone
     if (lastScannedModel.uniqueId) {
       scannedUnitIdsRef.current.delete(lastScannedModel.uniqueId);
-      setScannedUnitIds(new Set(scannedUnitIdsRef.current));
     }
+    for (const k of lastScannedModel.boxKeys || []) {
+      scannedUnitIdsRef.current.delete(k);
+    }
+    setScannedUnitIds(new Set(scannedUnitIdsRef.current));
 
     setItems((prev) => {
       const existing = prev.find(
@@ -1563,12 +1679,13 @@ function NewDispatchContent() {
         return prev.filter((item) => item.model_id !== existing.model_id);
       }
 
-      // Pop last serial if present
+      // Pop last serial & QR record if present
       const remainingSerials = (existing.scanned_serials || []).slice(0, -1);
+      const remainingQrs = (existing.scanned_qrs || []).slice(0, -1);
 
       return prev.map((item) =>
         item.model_id === existing.model_id
-          ? { ...item, quantity: newQty, scanned_serials: remainingSerials }
+          ? { ...item, quantity: newQty, scanned_serials: remainingSerials, scanned_qrs: remainingQrs }
           : item
       );
     });
@@ -1682,9 +1799,19 @@ function NewDispatchContent() {
           if (item.model_id === modelId) {
             const nextQty = item.quantity + delta;
             if (nextQty <= 0) {
-              if (item.scanned_serials?.length) {
-                for (const s of item.scanned_serials) {
+              if (item.scanned_serials?.length || item.scanned_qrs?.length) {
+                for (const s of item.scanned_serials || []) {
                   scannedUnitIdsRef.current.delete(`${item.model_code}::${s}`);
+                }
+                for (const q of item.scanned_qrs || []) {
+                  for (const k of buildUnitUniquenessKeys({
+                    modelCode: q.model_code || item.model_code,
+                    qrData: q.qr_data || item.qr_data || '',
+                    serialNumber: q.serial_number,
+                    rawQr: q.raw_qr || '',
+                  })) {
+                    scannedUnitIdsRef.current.delete(k);
+                  }
                 }
                 setScannedUnitIds(new Set(scannedUnitIdsRef.current));
               }
@@ -1692,14 +1819,25 @@ function NewDispatchContent() {
             }
 
             let nextSerials = item.scanned_serials || [];
+            let nextQrs = item.scanned_qrs || [];
             if (delta < 0 && nextSerials.length > 0) {
               const removedSerial = nextSerials[nextSerials.length - 1];
+              const removedQr = nextQrs[nextQrs.length - 1];
               nextSerials = nextSerials.slice(0, -1);
+              if (nextQrs.length > 0) nextQrs = nextQrs.slice(0, -1);
               scannedUnitIdsRef.current.delete(`${item.model_code}::${removedSerial}`);
+              for (const k of buildUnitUniquenessKeys({
+                modelCode: item.model_code,
+                qrData: removedQr?.qr_data || item.qr_data || '',
+                serialNumber: removedSerial,
+                rawQr: removedQr?.raw_qr || '',
+              })) {
+                scannedUnitIdsRef.current.delete(k);
+              }
               setScannedUnitIds(new Set(scannedUnitIdsRef.current));
             }
 
-            return { ...item, quantity: nextQty, scanned_serials: nextSerials };
+            return { ...item, quantity: nextQty, scanned_serials: nextSerials, scanned_qrs: nextQrs };
           }
           return item;
         })
@@ -1727,9 +1865,19 @@ function NewDispatchContent() {
   const handleRemoveItem = (modelId) => {
     setItems((prev) => {
       const target = prev.find((item) => item.model_id === modelId);
-      if (target?.scanned_serials?.length) {
-        for (const s of target.scanned_serials) {
+      if (target?.scanned_serials?.length || target?.scanned_qrs?.length) {
+        for (const s of target.scanned_serials || []) {
           scannedUnitIdsRef.current.delete(`${target.model_code}::${s}`);
+        }
+        for (const q of target.scanned_qrs || []) {
+          for (const k of buildUnitUniquenessKeys({
+            modelCode: q.model_code || target.model_code,
+            qrData: q.qr_data || target.qr_data || '',
+            serialNumber: q.serial_number,
+            rawQr: q.raw_qr || '',
+          })) {
+            scannedUnitIdsRef.current.delete(k);
+          }
         }
         setScannedUnitIds(new Set(scannedUnitIdsRef.current));
       }
@@ -1752,11 +1900,25 @@ function NewDispatchContent() {
   const isStep1Valid = Boolean(vehicleNumber.trim() && destination.trim() && dispatchDate && !isSamePlant);
   const isStep2Valid = items.length > 0 && totalQuantity > 0 && items.every((i) => (Number(i.quantity) || 0) > 0);
 
-  // Format remarks to include verified unique box serial numbers, dispatch type tag, and multi-plant metadata
+  // Format remarks to include verified unique box serial numbers + QR code data + model code
   const getCompiledRemarks = () => {
     const serialEntries = items
-      .filter((i) => i.scanned_serials?.length > 0)
-      .map((i) => `${i.model_code}: ${i.scanned_serials.map((s) => `#${s}`).join(', ')}`);
+      .filter((i) => i.scanned_serials?.length > 0 || i.scanned_qrs?.length > 0)
+      .map((i) => {
+        const modelInfo = modelsCatalog.find((m) => m.id === i.model_id || m.code === i.model_code);
+        const lineQrData = (i.qr_data || modelInfo?.qr_data || i.model_code || '').trim();
+        const header = lineQrData && lineQrData !== i.model_code
+          ? `${i.model_code} | ${lineQrData}`
+          : i.model_code;
+
+        const qrMapBySn = new Map((i.scanned_qrs || []).map((q) => [q.serial_number, q]));
+        const formattedTokens = (i.scanned_serials || []).map((sn) => {
+          const qrEntry = qrMapBySn.get(sn);
+          const rawQr = qrEntry?.raw_qr ? qrEntry.raw_qr.replace(/[()]/g, '').trim() : '';
+          return rawQr ? `#${sn} (${rawQr})` : `#${sn}`;
+        });
+        return `${header}: ${formattedTokens.join(', ')}`;
+      });
 
     let finalRemarks = cleanPlantRemarks(remarks);
     if (serialEntries.length > 0) {
@@ -1835,9 +1997,11 @@ function NewDispatchContent() {
             items: items.map((item) => ({
               model_id: item.model_id,
               model_code: item.model_code,
+              qr_data: item.qr_data || '',
               quantity: parseInt(item.quantity, 10) || 1,
               loaded_plant: originPlant,
               scanned_serials: item.scanned_serials || [],
+              scanned_qrs: item.scanned_qrs || [],
             })),
           }),
         });
@@ -1877,8 +2041,10 @@ function NewDispatchContent() {
             items: items.map((item) => ({
               model_id: item.model_id,
               model_code: item.model_code,
+              qr_data: item.qr_data || '',
               quantity: parseInt(item.quantity, 10) || 1,
               scanned_serials: item.scanned_serials || [],
+              scanned_qrs: item.scanned_qrs || [],
             })),
             auto_confirm: false,
           }),
@@ -2030,9 +2196,11 @@ function NewDispatchContent() {
             items: items.map((item) => ({
               model_id: item.model_id,
               model_code: item.model_code,
+              qr_data: item.qr_data || '',
               quantity: parseInt(item.quantity, 10) || 1,
               loaded_plant: originPlant,
               scanned_serials: item.scanned_serials || [],
+              scanned_qrs: item.scanned_qrs || [],
             })),
           }),
         });
@@ -2079,8 +2247,10 @@ function NewDispatchContent() {
             items: items.map((item) => ({
               model_id: item.model_id,
               model_code: item.model_code,
+              qr_data: item.qr_data || '',
               quantity: parseInt(item.quantity, 10) || 1,
               scanned_serials: item.scanned_serials || [],
+              scanned_qrs: item.scanned_qrs || [],
             })),
             auto_confirm: true,
             plan_id: linkedPlanId || null,
