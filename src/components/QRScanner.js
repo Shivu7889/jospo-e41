@@ -6,7 +6,7 @@ export default function QRScanner({
   onScan,
   onError,
   isActive = true,
-  defaultCooldown = 1.5,
+  defaultCooldown = 2,
   suppressAudio = false,
 }) {
   const containerIdRef = useRef(`qr-reader-container-${Math.random().toString(36).substring(2, 9)}`);
@@ -31,6 +31,10 @@ export default function QRScanner({
   const [cameras, setCameras] = useState([]);
   const [selectedCameraId, setSelectedCameraId] = useState('');
   const [cooldownDuration, setCooldownDuration] = useState(defaultCooldown); // seconds
+  const cooldownRef = useRef(defaultCooldown);
+  useEffect(() => {
+    cooldownRef.current = cooldownDuration;
+  }, [cooldownDuration]);
 
   // Audio feedback for successful scan
   const triggerAudioFeedback = useCallback(() => {
@@ -111,6 +115,17 @@ export default function QRScanner({
     // 1. HARD CAMERA LOCK: If the camera is still pointing at the exact same QR code, DO NOT re-trigger!
     // As long as the physical box stays in the viewfinder, it will NEVER scan again.
     if (activeInViewCodeRef.current === cleanText) {
+      lastDetectionTimeRef.current = now;
+      return;
+    }
+
+    // 1b. Cooldown guard: prevent same QR flickering out and back in within cooldownDuration
+    const cooldownMs = Math.max(1500, (Number(cooldownRef.current) || 2) * 1000);
+    if (
+      lastScannedRef.current.code === cleanText &&
+      now - lastScannedRef.current.time < cooldownMs
+    ) {
+      activeInViewCodeRef.current = cleanText;
       lastDetectionTimeRef.current = now;
       return;
     }
@@ -211,9 +226,10 @@ export default function QRScanner({
           handleDecodedTextRef.current?.(decodedText);
         },
         (scanError) => {
-          // If no QR code has been in view for > 1200ms, unlock activeInViewCodeRef
+          // If no QR code has been in view for > cooldown duration, unlock activeInViewCodeRef
           // so another box (or this box after moving away) can scan cleanly
-          if (activeInViewCodeRef.current && Date.now() - lastDetectionTimeRef.current > 1200) {
+          const unlockMs = Math.max(1500, (Number(cooldownRef.current) || 2) * 1000);
+          if (activeInViewCodeRef.current && Date.now() - lastDetectionTimeRef.current > unlockMs) {
             activeInViewCodeRef.current = null;
           }
         }

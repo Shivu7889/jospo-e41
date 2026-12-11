@@ -67,7 +67,7 @@ export async function GET(request) {
     const skipMfgPlant = isFeatureDisabled('models_mfg_plant');
     let cmQuery = supabase
       .from('cooler_models')
-      .select(skipMfgPlant ? 'id, name, code, description, is_active' : 'id, name, code, description, is_active, manufacturing_plant')
+      .select(skipMfgPlant ? 'id, name, code, qr_data, description, is_active' : 'id, name, code, qr_data, description, is_active, manufacturing_plant')
       .eq('is_active', true)
       .order('code', { ascending: true });
 
@@ -99,7 +99,7 @@ export async function GET(request) {
       markFeatureDisabled('models_mfg_plant');
       let fbQuery = supabase
         .from('cooler_models')
-        .select('id, name, code, description, is_active')
+        .select('id, name, code, qr_data, description, is_active')
         .eq('is_active', true)
         .order('code', { ascending: true });
       if (modelIdFilter) fbQuery = fbQuery.eq('id', modelIdFilter);
@@ -139,6 +139,7 @@ export async function GET(request) {
         model_id: m.id,
         model_name: m.name,
         model_code: m.code,
+        qr_data: m.qr_data || null,
         manufacturing_plant: mfgPlant,
         // In D4, indicate if model is locally transferred from E41 G2 / C116 or manufactured at D4
         is_transferred_to_hub: targetPlant === 'D4' && mfgPlant !== 'D4',
