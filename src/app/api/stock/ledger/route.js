@@ -29,7 +29,7 @@ export async function GET(request) {
     const forceRefresh = searchParams.get('refresh') === 'true';
 
     const isOwner = isOwnerUser(employee);
-    const isOwnerOrAdmin = isOwner || employee.role === 'admin' || employee.role === 'dispatch';
+    const isOwnerOrAdmin = isOwner || employee.role === 'admin';
     const targetPlant = isOwnerOrAdmin
       ? (plantParam ? (plantParam === ALL_PLANTS_ID ? ALL_PLANTS_ID : normalizePlant(plantParam)) : (normalizePlant(employee?.plant) || ALL_PLANTS_ID))
       : normalizePlant(employee?.plant);
@@ -76,10 +76,20 @@ export async function GET(request) {
     let resolvedTotal = page === 1 && entries.length < pageSize ? entries.length : (count || entries.length);
 
     if (error) {
-      // Fallback to stock_transactions table if stock_ledger view is unavailable
-      let fbQuery = supabase
-        .from('stock_transactions')
-        .select(`
+      // Fallback to stock_transactions table if stock_ledger view lacks plant or doesn't exist
+      const selectStr = modelCode
+        ? `
+          id,
+          created_at,
+          transaction_type,
+          quantity,
+          plant,
+          notes,
+          reference_id,
+          cooler_models!inner (name, code),
+          employees (name)
+        `
+        : `
           id,
           created_at,
           transaction_type,
@@ -89,15 +99,22 @@ export async function GET(request) {
           reference_id,
           cooler_models (name, code),
           employees (name)
-        `, { count: 'estimated' })
+        `;
+
+      let fbQuery = supabase
+        .from('stock_transactions')
+        .select(selectStr, { count: 'estimated' })
         .order('created_at', { ascending: false });
 
       if (targetPlant && targetPlant !== ALL_PLANTS_ID) {
         fbQuery = fbQuery.eq('plant', targetPlant);
       } else {
-        fbQuery = fbQuery.neq('plant', 'F37');
+        fbQuery = fbQuery.or('plant.is.null,plant.neq.F37');
       }
-      fbQuery = fbQuery.neq('plant', 'F37_RM');
+      fbQuery = fbQuery.or('plant.is.null,plant.neq.F37_RM');
+      if (modelCode) {
+        fbQuery = fbQuery.eq('cooler_models.code', modelCode);
+      }
       if (txType) {
         fbQuery = fbQuery.eq('transaction_type', txType);
       }
@@ -111,22 +128,20 @@ export async function GET(request) {
       const { data: rawTx, count: rawCount, error: fbErr } = await fbQuery.range(fromIndex, toIndex);
       if (fbErr) throw fbErr;
 
-      entries = (rawTx || [])
-        .map((tx) => ({
-          id: tx.id,
-          created_at: tx.created_at,
-          model_name: tx.cooler_models?.name || 'Unknown',
-          model_code: tx.cooler_models?.code || '—',
-          cooler_models: tx.cooler_models || null,
-          employees: tx.employees || null,
-          transaction_type: tx.transaction_type,
-          quantity: tx.quantity,
-          plant: tx.plant || 'E41 G2',
-          notes: tx.notes,
-          employee_name: tx.employees?.name || 'Employee',
-          reference_id: tx.reference_id,
-        }))
-        .filter((row) => !modelCode || row.model_code === modelCode);
+      entries = (rawTx || []).map((tx) => ({
+        id: tx.id,
+        created_at: tx.created_at,
+        model_name: tx.cooler_models?.name || 'Unknown',
+        model_code: tx.cooler_models?.code || '—',
+        cooler_models: tx.cooler_models || null,
+        employees: tx.employees || null,
+        transaction_type: tx.transaction_type,
+        quantity: tx.quantity,
+        plant: tx.plant || 'E41 G2',
+        notes: tx.notes,
+        employee_name: tx.employees?.name || 'Employee',
+        reference_id: tx.reference_id,
+      }));
 
       resolvedTotal = page === 1 && entries.length < pageSize ? entries.length : (rawCount || entries.length);
     }

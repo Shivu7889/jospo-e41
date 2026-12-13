@@ -538,7 +538,7 @@ export default function DashboardPage() {
                       <p className="text-xs text-gray-500">Model-wise breakdown of assembly entries</p>
                     </div>
                   </div>
-                  {['admin', 'production'].includes(role) && (
+                  {['owner', 'admin', 'production'].includes(role) && (
                     <Link
                       href="/production"
                       className="text-xs font-semibold text-primary-600 hover:text-primary-800"
@@ -599,7 +599,7 @@ export default function DashboardPage() {
                       <p className="text-xs text-gray-500">Last 5 outgoing cooler shipments</p>
                     </div>
                   </div>
-                  {['admin', 'dispatch'].includes(role) && (
+                  {['owner', 'admin', 'dispatch'].includes(role) && (
                     <Link
                       href="/dispatch"
                       className="text-xs font-semibold text-primary-600 hover:text-primary-800"

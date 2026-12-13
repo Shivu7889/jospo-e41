@@ -221,13 +221,23 @@ export async function POST(request) {
       );
     }
 
+    const normalizedAssignPlant = role === 'owner'
+      ? 'ALL'
+      : (['E41 G2', 'D4', 'C116', 'F37', 'ALL'].includes(plant) ? plant : 'E41 G2');
+    if (role !== 'owner' && role !== 'admin' && normalizedAssignPlant === 'ALL') {
+      return NextResponse.json(
+        { error: 'Only Owner or Admin accounts can be assigned "ALL" plants access.' },
+        { status: 400 }
+      );
+    }
+
     // 3. Insert or Upsert into employees table
     const insertPayload = {
       id: authUserId,
       name: name.trim(),
       email: cleanEmail,
       role,
-      plant: role === 'owner' ? 'ALL' : plant,
+      plant: normalizedAssignPlant,
       is_active: is_active !== undefined ? is_active : true,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
@@ -314,7 +324,16 @@ export async function PATCH(request) {
     if (typeof is_active === 'boolean') updateFields.is_active = is_active;
     if (role && ['owner', 'admin', 'production', 'dispatch'].includes(role)) updateFields.role = role;
     if (name && name.trim()) updateFields.name = name.trim();
-    if (plant && ['E41 G2', 'D4', 'C116', 'F37', 'ALL'].includes(plant)) updateFields.plant = plant;
+    if (plant && ['E41 G2', 'D4', 'C116', 'F37', 'ALL'].includes(plant)) {
+      const targetRole = updateFields.role || role;
+      if (plant === 'ALL' && targetRole && !['owner', 'admin'].includes(targetRole)) {
+        return NextResponse.json(
+          { error: 'Only Owner or Admin accounts can be assigned "ALL" plants access.' },
+          { status: 400 }
+        );
+      }
+      updateFields.plant = plant;
+    }
 
     let { data, error } = await supabase
       .from('employees')

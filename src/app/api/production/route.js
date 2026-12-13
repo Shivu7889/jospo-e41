@@ -6,6 +6,7 @@ import { normalizePlant, resolveModelManufacturingPlant, ALL_PLANTS_ID } from '@
 
 import { clearStockCache } from '@/app/api/stock/route';
 import { getCached, setCached, invalidateCache } from '@/lib/serverCache';
+import { fetchAggregatedStockByPlant } from '@/lib/stockQuery';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,6 +14,19 @@ const PRODUCTION_CACHE_TTL = 15 * 1000;
 
 export function clearProductionCache() {
   invalidateCache('prod_', 'dashboard_', 'reports_', 'models_', 'stock_', 'ledger_', 'agg_stock_');
+}
+
+async function getPlantStockForModel(db, modelId, plant) {
+  const targetPlant = normalizePlant(plant || 'E41 G2');
+  const stockMapByPlant = await fetchAggregatedStockByPlant(db, true);
+  return stockMapByPlant?.[targetPlant]?.[modelId] ?? 0;
+}
+
+function resolveProductionEntryPlant(entry, fallback = 'E41 G2') {
+  if (entry?.plant) return normalizePlant(entry.plant);
+  const m = String(entry?.remarks || '').match(/\[Plant:\s*([^\]]+)\]/i);
+  if (m && m[1]) return normalizePlant(m[1]);
+  return normalizePlant(fallback);
 }
 
 /**
@@ -557,7 +571,6 @@ export async function PUT(request) {
     const { employee, supabase: db } = auth;
 
     const isAdmin = employee.role === 'admin' || employee.role === 'owner';
-    const isProduction = employee.role === 'production';
 
     const body = await request.json();
     const {
@@ -573,6 +586,12 @@ export async function PUT(request) {
     const thekedarName = (contractor_name || 'General Assembly').trim();
     const targetPlant = normalizePlant(plant || employee.plant || 'E41 G2');
     const targetDate = production_date || getTodayIST();
+    if (!isAdmin && employee.plant && employee.plant !== 'ALL' && normalizePlant(employee.plant) !== targetPlant) {
+      return NextResponse.json(
+        { success: false, error: `Unauthorized: You can only modify production for ${normalizePlant(employee.plant)} plant.` },
+        { status: 403 }
+      );
+    }
     const cleanManpower = manpower !== undefined && manpower !== '' && !isNaN(Number(manpower))
       ? parseInt(manpower, 10)
       : null;
@@ -652,18 +671,112 @@ export async function PUT(request) {
       }
     }
 
+    // Verify authorization & plant-accurate negative-stock guards for all modified/deleted existing entries
+    const touchedIds = [
+      ...entries.map((e) => e.id).filter(Boolean),
+      ...(Array.isArray(deleted_ids) ? deleted_ids.filter(Boolean) : []),
+    ];
+    const existingById = new Map();
+    if (touchedIds.length > 0) {
+      let { data: existingRows, error: exErr } = await db
+        .from('production_entries')
+        .select('id, model_id, quantity, production_date, created_at, employee_id, plant, remarks')
+        .in('id', touchedIds);
+
+      if (exErr && (exErr.code === 'PGRST204' || exErr.message?.includes('plant'))) {
+        const fbEx = await db
+          .from('production_entries')
+          .select('id, model_id, quantity, production_date, created_at, employee_id, remarks')
+          .in('id', touchedIds);
+        existingRows = fbEx.data;
+        exErr = fbEx.error;
+      }
+      if (exErr) throw new Error(exErr.message || 'Failed to verify existing production entries.');
+      for (const row of existingRows || []) {
+        existingById.set(row.id, row);
+        const rowPlant = resolveProductionEntryPlant(row, targetPlant);
+        if (!isAdmin) {
+          if (row.employee_id && row.employee_id !== employee.id) {
+            return NextResponse.json(
+              { success: false, error: 'Permission denied: You can only edit sheet entries that you personally logged.' },
+              { status: 403 }
+            );
+          }
+          if (!isEntryFromToday(row)) {
+            return NextResponse.json(
+              { success: false, error: 'Locked: Production entries can only be edited on the day they were created.' },
+              { status: 403 }
+            );
+          }
+          if (employee.plant && employee.plant !== 'ALL' && rowPlant !== normalizePlant(employee.plant)) {
+            return NextResponse.json(
+              { success: false, error: `Unauthorized: Entry belongs to ${rowPlant} plant.` },
+              { status: 403 }
+            );
+          }
+        }
+      }
+
+      // Compute net stock delta per model at targetPlant to ensure reductions/deletes don't drive plant stock < 0
+      const deltaByModel = {};
+      if (Array.isArray(deleted_ids)) {
+        for (const delId of deleted_ids) {
+          const prev = existingById.get(delId);
+          if (prev) deltaByModel[prev.model_id] = (deltaByModel[prev.model_id] || 0) - Number(prev.quantity || 0);
+        }
+      }
+      for (const item of entries) {
+        const q = Number(item.quantity);
+        if (item.id && existingById.has(item.id)) {
+          const prev = existingById.get(item.id);
+          if (prev.model_id === item.model_id) {
+            deltaByModel[item.model_id] = (deltaByModel[item.model_id] || 0) + (q - Number(prev.quantity || 0));
+          } else {
+            deltaByModel[prev.model_id] = (deltaByModel[prev.model_id] || 0) - Number(prev.quantity || 0);
+            deltaByModel[item.model_id] = (deltaByModel[item.model_id] || 0) + q;
+          }
+        } else if (!item.id) {
+          deltaByModel[item.model_id] = (deltaByModel[item.model_id] || 0) + q;
+        }
+      }
+
+      const reductions = Object.entries(deltaByModel).filter(([, d]) => d < 0);
+      if (reductions.length > 0) {
+        const stockMapByPlant = await fetchAggregatedStockByPlant(db, true);
+        for (const [mId, netDelta] of reductions) {
+          const availableAtPlant = stockMapByPlant?.[targetPlant]?.[mId] ?? 0;
+          if (availableAtPlant + netDelta < 0) {
+            const mCode = modelsMap[mId]?.code || 'model';
+            return NextResponse.json(
+              {
+                success: false,
+                error: `Cannot reduce/remove ${mCode} by ${Math.abs(netDelta)} units at ${targetPlant}: only ${availableAtPlant} units currently in stock (already dispatched).`,
+              },
+              { status: 400 }
+            );
+          }
+        }
+      }
+    }
+
     // 1. Handle deleted rows
     if (Array.isArray(deleted_ids) && deleted_ids.length > 0) {
-      await db
+      const { error: stockDelErr } = await db
         .from('stock_transactions')
         .delete()
         .in('reference_id', deleted_ids)
         .eq('transaction_type', 'production');
+      if (stockDelErr) {
+        throw new Error(`Failed to remove stock transactions: ${stockDelErr.message}`);
+      }
 
-      await db
+      const { error: prodDelErr } = await db
         .from('production_entries')
         .delete()
         .in('id', deleted_ids);
+      if (prodDelErr) {
+        throw new Error(`Failed to delete production entries: ${prodDelErr.message}`);
+      }
     }
 
     // 2. Handle updates & inserts for entries
@@ -780,7 +893,12 @@ export async function PUT(request) {
         if (stockErr && (stockErr.message?.includes('plant') || stockErr.code === 'PGRST204')) {
           delete stockPayload.plant;
           stockPayload.notes = `[Plant: ${targetPlant}] ${stockNote}`;
-          await db.from('stock_transactions').insert(stockPayload);
+          const fbStockRes = await db.from('stock_transactions').insert(stockPayload);
+          stockErr = fbStockRes.error;
+        }
+        if (stockErr) {
+          await db.from('production_entries').delete().eq('id', newEntry.id);
+          throw new Error(`Failed to record stock transaction: ${stockErr.message}`);
         }
       }
     }
@@ -842,13 +960,26 @@ export async function PATCH(request) {
         .select('id, production_date, quantity, remarks, contractor_name');
 
       if (updateErr) {
-        const { data: fallback, error: fbErr } = await db
+        const { data: prevRows } = await db
           .from('production_entries')
-          .update({ remarks: `[Thekedar: ${cleanContractor}]` })
-          .in('id', ids)
-          .select('id, production_date, quantity, remarks');
-        if (fbErr) throw fbErr;
-        updated = fallback;
+          .select('id, remarks')
+          .in('id', ids);
+        const updatedFallback = [];
+        for (const r of prevRows || []) {
+          const stripped = String(r.remarks || '')
+            .replace(/\[(?:Thekedar|Contractor):\s*[^\]]+\]/gi, '')
+            .trim();
+          const nextRem = stripped ? `[Thekedar: ${cleanContractor}] ${stripped}` : `[Thekedar: ${cleanContractor}]`;
+          const { data: uRow, error: fbErr } = await db
+            .from('production_entries')
+            .update({ remarks: nextRem })
+            .eq('id', r.id)
+            .select('id, production_date, quantity, remarks')
+            .single();
+          if (fbErr) throw fbErr;
+          if (uRow) updatedFallback.push(uRow);
+        }
+        updated = updatedFallback;
       }
 
       clearProductionCache();
@@ -866,16 +997,27 @@ export async function PATCH(request) {
       return NextResponse.json({ success: false, error: 'Production entry ID is required.' }, { status: 400 });
     }
 
-    // Fetch the existing production entry to verify ownership and creation date
-    const { data: targetEntry, error: fetchErr } = await db
+    // Fetch the existing production entry to verify ownership, plant, and creation date
+    let { data: targetEntry, error: fetchErr } = await db
       .from('production_entries')
-      .select('id, model_id, quantity, production_date, remarks, employee_id, created_at, contractor_name')
+      .select('id, model_id, quantity, production_date, remarks, employee_id, created_at, contractor_name, plant')
       .eq('id', id)
       .single();
+
+    if (fetchErr && (fetchErr.code === 'PGRST204' || fetchErr.message?.includes('plant'))) {
+      const fbFetch = await db
+        .from('production_entries')
+        .select('id, model_id, quantity, production_date, remarks, employee_id, created_at, contractor_name')
+        .eq('id', id)
+        .single();
+      targetEntry = fbFetch.data;
+      fetchErr = fbFetch.error;
+    }
 
     if (fetchErr || !targetEntry) {
       return NextResponse.json({ success: false, error: 'Production entry not found.' }, { status: 404 });
     }
+    const entryPlant = resolveProductionEntryPlant(targetEntry, employee.plant || 'E41 G2');
 
     // Strict Permissions:
     // If not Admin, user MUST be the employee who logged it, AND entry MUST be from today!
@@ -917,20 +1059,15 @@ export async function PATCH(request) {
         );
       }
 
-      // Negative stock guard: if reducing quantity, verify stock doesn't fall below zero
+      // Plant-accurate negative stock guard: if reducing quantity, verify plant stock doesn't fall below zero
       if (q < targetEntry.quantity) {
         const reduction = targetEntry.quantity - q;
-        const { data: stockRow } = await db
-          .from('current_stock')
-          .select('current_stock')
-          .eq('model_id', targetEntry.model_id)
-          .maybeSingle();
-        const available = stockRow?.current_stock ?? 0;
+        const available = await getPlantStockForModel(db, targetEntry.model_id, entryPlant);
         if (available < reduction) {
           return NextResponse.json(
             {
               success: false,
-              error: `Cannot reduce quantity by ${reduction} units. Current available stock is only ${available} units (some units may have already been dispatched).`,
+              error: `Cannot reduce quantity by ${reduction} units at ${entryPlant}. Current plant stock is only ${available} units (some units may have already been dispatched).`,
             },
             { status: 400 }
           );
@@ -951,18 +1088,13 @@ export async function PATCH(request) {
         return NextResponse.json({ success: false, error: 'Selected cooler model not found.' }, { status: 400 });
       }
 
-      // Negative stock guard: verify current stock of original model has at least targetEntry.quantity
-      const { data: origStockRow } = await db
-        .from('current_stock')
-        .select('current_stock')
-        .eq('model_id', targetEntry.model_id)
-        .maybeSingle();
-      const origAvailable = origStockRow?.current_stock ?? 0;
+      // Plant-accurate negative stock guard: verify current stock of original model at entryPlant
+      const origAvailable = await getPlantStockForModel(db, targetEntry.model_id, entryPlant);
       if (origAvailable < targetEntry.quantity) {
         return NextResponse.json(
           {
             success: false,
-            error: `Cannot change model. Current available stock of original model is only ${origAvailable} units, which is less than the entry's ${targetEntry.quantity} units (some units were already dispatched).`,
+            error: `Cannot change model. Current stock at ${entryPlant} for original model is only ${origAvailable} units, which is less than the entry's ${targetEntry.quantity} units (some units were already dispatched).`,
           },
           { status: 400 }
         );
@@ -1004,17 +1136,21 @@ export async function PATCH(request) {
       }
     }
 
-    // Format remarks to retain Thekedar & Manpower tags for backward compatibility
+    // Format remarks to retain Plant, Thekedar & Manpower tags for backward compatibility
     let cleanRemarks = remarks !== undefined ? (remarks || '').trim() : (targetEntry.remarks || '');
     cleanRemarks = cleanRemarks
       .replace(/\[(?:Thekedar|Contractor):\s*[^\]]+\]/gi, '')
       .replace(/\[(?:Manpower|Workers|Labors|Labour):\s*[^\]]+\]/gi, '')
+      .replace(/\[Plant:\s*[^\]]+\]/gi, '')
       .trim();
     if (newContractor && newContractor !== 'General Assembly') {
       cleanRemarks = cleanRemarks ? `[Thekedar: ${newContractor}] ${cleanRemarks}` : `[Thekedar: ${newContractor}]`;
     }
     if (newManpower && newManpower > 0) {
       cleanRemarks = cleanRemarks ? `[Manpower: ${newManpower}] ${cleanRemarks}` : `[Manpower: ${newManpower}]`;
+    }
+    if (entryPlant) {
+      cleanRemarks = `[Plant: ${entryPlant}] ${cleanRemarks}`.trim();
     }
     updatePayload.remarks = cleanRemarks || null;
 
@@ -1055,9 +1191,9 @@ export async function PATCH(request) {
       throw new Error(updateErr?.message || 'Failed to update production entry');
     }
 
-    // 2. Synchronize stock_transactions to keep inventory ledger exact
+    // 2. Synchronize stock_transactions to keep inventory ledger exact (with plant attribution)
     const modelCode = updatedEntry.cooler_models?.code || 'Units';
-    const stockNote = `Production: +${newQuantity} units of ${modelCode} (Thekedar: ${newContractor}${newManpower ? `, Manpower: ${newManpower}` : ''})`;
+    const stockNote = `Production: +${newQuantity} units of ${modelCode} at ${entryPlant} (Thekedar: ${newContractor}${newManpower ? `, Manpower: ${newManpower}` : ''})`;
 
     const { data: existingTx } = await db
       .from('stock_transactions')
@@ -1067,25 +1203,29 @@ export async function PATCH(request) {
       .maybeSingle();
 
     if (existingTx) {
-      await db
-        .from('stock_transactions')
-        .update({
-          model_id: newModelId,
-          quantity: newQuantity,
-          notes: stockNote,
-        })
-        .eq('id', existingTx.id);
+      let txPatch = { model_id: newModelId, quantity: newQuantity, plant: entryPlant, notes: stockNote };
+      const { error: txErr } = await db.from('stock_transactions').update(txPatch).eq('id', existingTx.id);
+      if (txErr && (txErr.message?.includes('plant') || txErr.code === 'PGRST204')) {
+        delete txPatch.plant;
+        txPatch.notes = `[Plant: ${entryPlant}] ${stockNote}`;
+        await db.from('stock_transactions').update(txPatch).eq('id', existingTx.id);
+      }
     } else {
-      await db
-        .from('stock_transactions')
-        .insert({
-          model_id: newModelId,
-          transaction_type: 'production',
-          quantity: newQuantity,
-          reference_id: id,
-          employee_id: employee.id,
-          notes: stockNote,
-        });
+      let txIns = {
+        model_id: newModelId,
+        transaction_type: 'production',
+        quantity: newQuantity,
+        reference_id: id,
+        employee_id: employee.id,
+        plant: entryPlant,
+        notes: stockNote,
+      };
+      const { error: txErr } = await db.from('stock_transactions').insert(txIns);
+      if (txErr && (txErr.message?.includes('plant') || txErr.code === 'PGRST204')) {
+        delete txIns.plant;
+        txIns.notes = `[Plant: ${entryPlant}] ${stockNote}`;
+        await db.from('stock_transactions').insert(txIns);
+      }
     }
 
     clearProductionCache();
@@ -1145,16 +1285,27 @@ export async function DELETE(request) {
       return NextResponse.json({ success: false, error: 'Production entry ID is required.' }, { status: 400 });
     }
 
-    // Fetch existing entry to check ownership and creation date
-    const { data: targetEntry, error: fetchErr } = await db
+    // Fetch existing entry to check ownership, plant, and creation date
+    let { data: targetEntry, error: fetchErr } = await db
       .from('production_entries')
-      .select('id, quantity, production_date, employee_id, created_at, model_id, cooler_models(code, name)')
+      .select('id, quantity, production_date, employee_id, created_at, model_id, plant, remarks, cooler_models(code, name)')
       .eq('id', id)
       .single();
+
+    if (fetchErr && (fetchErr.code === 'PGRST204' || fetchErr.message?.includes('plant'))) {
+      const fbDelFetch = await db
+        .from('production_entries')
+        .select('id, quantity, production_date, employee_id, created_at, model_id, remarks, cooler_models(code, name)')
+        .eq('id', id)
+        .single();
+      targetEntry = fbDelFetch.data;
+      fetchErr = fbDelFetch.error;
+    }
 
     if (fetchErr || !targetEntry) {
       return NextResponse.json({ success: false, error: 'Production entry not found.' }, { status: 404 });
     }
+    const delEntryPlant = resolveProductionEntryPlant(targetEntry, employee.plant || 'E41 G2');
 
     // Strict Permissions:
     // If not Admin, user MUST be the employee who logged it, AND entry MUST be from today!
@@ -1180,18 +1331,13 @@ export async function DELETE(request) {
       }
     }
 
-    // Negative stock guard: verify current available stock does not drop below zero
-    const { data: stockRow } = await db
-      .from('current_stock')
-      .select('current_stock')
-      .eq('model_id', targetEntry.model_id)
-      .maybeSingle();
-    const available = stockRow?.current_stock ?? 0;
+    // Plant-accurate negative stock guard: verify plant available stock does not drop below zero
+    const available = await getPlantStockForModel(db, targetEntry.model_id, delEntryPlant);
     if (available < targetEntry.quantity) {
       return NextResponse.json(
         {
           success: false,
-          error: `Cannot delete entry: only ${available} units available in stock, but this entry added ${targetEntry.quantity} units. Some units have already been dispatched.`,
+          error: `Cannot delete entry: only ${available} units available at ${delEntryPlant}, but this entry added ${targetEntry.quantity} units. Some units have already been dispatched.`,
         },
         { status: 400 }
       );
@@ -1205,7 +1351,7 @@ export async function DELETE(request) {
       .eq('transaction_type', 'production');
 
     if (stockDelErr) {
-      console.warn('Warning deleting stock transaction for production entry:', stockDelErr);
+      throw new Error(`Failed to remove stock transaction before deleting entry: ${stockDelErr.message}`);
     }
 
     // 2. Delete production entry

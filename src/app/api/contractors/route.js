@@ -241,10 +241,18 @@ export async function DELETE(request) {
       query = query.eq('plant', normalizePlant(plant));
     }
 
-    const { error: updateError } = await query;
+    let { error: updateError } = await query;
+    if (updateError && (updateError.code === 'PGRST204' || updateError.message?.includes('plant'))) {
+      const fb = await supabase
+        .from('contractors')
+        .update({ is_active: false })
+        .eq('name', cleanName);
+      updateError = fb.error;
+    }
     if (updateError) throw updateError;
 
     clearContractorsCache();
+    invalidateCache('prod_', 'reports_');
 
     return NextResponse.json({
       success: true,

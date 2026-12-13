@@ -44,11 +44,10 @@ export default function ReportsPage() {
   const [dispatchStartDate, setDispatchStartDate] = useState(todayStr);
   const [dispatchEndDate, setDispatchEndDate] = useState(todayStr);
 
-  // 3. Monthly Summary Tab Filter States
-  const currentYear = new Date().getFullYear();
-  const currentMonth = new Date().getMonth() + 1;
-  const [selectedMonth, setSelectedMonth] = useState(currentMonth);
-  const [selectedYear, setSelectedYear] = useState(currentYear);
+  // 3. Monthly Summary Tab Filter States (IST)
+  const [istYearNum, istMonthNum] = todayStr.split('-').map((v) => parseInt(v, 10));
+  const [selectedMonth, setSelectedMonth] = useState(istMonthNum);
+  const [selectedYear, setSelectedYear] = useState(istYearNum);
 
   // Reassign Thekedar State (Admin only)
   const [editingRow, setEditingRow] = useState(null);

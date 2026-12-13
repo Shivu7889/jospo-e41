@@ -214,11 +214,21 @@ export async function authenticateRequest({ allowedRoles = null, requireActive =
   // Fast-path 2: Local ES256 JWT signature verification + parallel/single adminDb employee lookup
   const locallyVerifiedUser = await verifyJwtLocally(parsedSession);
   if (locallyVerifiedUser && adminSupabase) {
-    const { data: employee, error: empError } = await adminSupabase
+    let { data: employee, error: empError } = await adminSupabase
       .from('employees')
-      .select('id, name, email, role, plant, is_active')
+      .select('id, name, email, role, plant, is_active, is_owner')
       .eq('id', locallyVerifiedUser.id)
       .single();
+
+    if (empError && (empError.code === 'PGRST204' || empError.code === '42703' || empError.message?.includes('is_owner'))) {
+      const fbEmp = await adminSupabase
+        .from('employees')
+        .select('id, name, email, role, plant, is_active')
+        .eq('id', locallyVerifiedUser.id)
+        .single();
+      employee = fbEmp.data;
+      empError = fbEmp.error;
+    }
 
     if (!empError && employee) {
       if (cacheKey) {
@@ -246,7 +256,7 @@ export async function authenticateRequest({ allowedRoles = null, requireActive =
     hintedUserId
       ? db
           .from('employees')
-          .select('id, name, email, role, plant, is_active')
+          .select('id, name, email, role, plant, is_active, is_owner')
           .eq('id', hintedUserId)
           .single()
       : Promise.resolve(null),
@@ -270,11 +280,23 @@ export async function authenticateRequest({ allowedRoles = null, requireActive =
   let empError = hintedEmpRes?.error;
 
   if (!employee || employee.id !== user.id) {
-    const fallbackEmpRes = await db
+    let fallbackEmpRes = await db
       .from('employees')
-      .select('id, name, email, role, plant, is_active')
+      .select('id, name, email, role, plant, is_active, is_owner')
       .eq('id', user.id)
       .single();
+    if (
+      fallbackEmpRes.error &&
+      (fallbackEmpRes.error.code === 'PGRST204' ||
+        fallbackEmpRes.error.code === '42703' ||
+        fallbackEmpRes.error.message?.includes('is_owner'))
+    ) {
+      fallbackEmpRes = await db
+        .from('employees')
+        .select('id, name, email, role, plant, is_active')
+        .eq('id', user.id)
+        .single();
+    }
     employee = fallbackEmpRes.data;
     empError = fallbackEmpRes.error;
   }

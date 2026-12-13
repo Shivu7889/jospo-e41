@@ -62,7 +62,7 @@ export async function GET(request) {
 
     const dispTodayPromise = supabase
       .from('dispatches')
-      .select('id, from_location, remarks, dispatch_items(quantity)')
+      .select('id, from_location, remarks, dispatch_items(quantity, loaded_plant)')
       .eq('dispatch_date', todayStr)
       .eq('status', 'confirmed');
 
@@ -147,6 +147,16 @@ export async function GET(request) {
       prodEntries = fb.data || [];
     }
 
+    let dispTodayRows = dispTodayRes.data;
+    if (dispTodayRes.error && isMissingSchemaError(dispTodayRes.error)) {
+      const fbDisp = await supabase
+        .from('dispatches')
+        .select('id, from_location, remarks, dispatch_items(quantity)')
+        .eq('dispatch_date', todayStr)
+        .eq('status', 'confirmed');
+      dispTodayRows = fbDisp.data || [];
+    }
+
     let recentData = recentRes.data;
     if (recentRes.error && isMissingSchemaError(recentRes.error)) {
       markFeatureDisabled('disp_dest_plant');
@@ -226,7 +236,7 @@ export async function GET(request) {
 
     // 2. Calculate Today's Production & Grouped Table
     const modelById = {};
-    (modelsRes.data || []).forEach((m) => {
+    (rawModels || []).forEach((m) => {
       modelById[m.id] = m;
     });
 
@@ -264,19 +274,20 @@ export async function GET(request) {
       }
     });
 
-    // 3. Calculate Today's Dispatch
+    // 3. Calculate Today's Dispatch (attributed by each item's loaded_plant when co-loaded)
     let totalDispatchToday = 0;
-    (dispTodayRes.data || []).forEach((d) => {
-      let p = normalizePlant(d.from_location);
+    (dispTodayRows || []).forEach((d) => {
+      let originP = normalizePlant(d.from_location);
       if (!d.from_location && d.remarks) {
         const match = d.remarks.match(/\[Plant:\s*([^\]]+)\]/i);
-        if (match && match[1]) p = normalizePlant(match[1]);
+        if (match && match[1]) originP = normalizePlant(match[1]);
       }
-      if (targetPlant === ALL_PLANTS_ID ? p !== 'F37' : p === targetPlant) {
-        (d.dispatch_items || []).forEach((item) => {
-          totalDispatchToday += item.quantity || 0;
-        });
-      }
+      (d.dispatch_items || []).forEach((item) => {
+        const itemPlant = item.loaded_plant ? normalizePlant(item.loaded_plant) : originP;
+        if (targetPlant === ALL_PLANTS_ID ? itemPlant !== 'F37' : itemPlant === targetPlant) {
+          totalDispatchToday += Number(item.quantity) || 0;
+        }
+      });
     });
 
     // 4. Format Recent Dispatches
@@ -292,7 +303,7 @@ export async function GET(request) {
         total_production_today: totalProductionToday,
         total_silli_today: Number(totalSilliToday.toFixed(2)),
         total_dispatch_today: totalDispatchToday,
-        total_stock: Math.max(0, totalStock),
+        total_stock: totalStock,
         pending_dispatches: pendingRes.count || 0,
         total_models: visibleModels.length,
       },

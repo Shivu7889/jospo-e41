@@ -426,7 +426,7 @@ export default function PlanningPage() {
   };
 
   return (
-    <AppShell allowedRoles={['owner', 'admin', 'dispatch', 'production']}>
+    <AppShell allowedRoles={['owner', 'admin', 'dispatch']}>
       <div className="space-y-6">
         {/* Top Header & Overview */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-gray-200 pb-5">
@@ -459,7 +459,7 @@ export default function PlanningPage() {
 
             <button
               type="button"
-              onClick={() => fetchPlans(false)}
+              onClick={() => fetchPlans(true)}
               disabled={loading}
               className="btn-secondary text-xs py-2 px-3 inline-flex items-center space-x-1"
               title="Refresh plans"
@@ -835,13 +835,17 @@ export default function PlanningPage() {
                       )}
                     </div>
 
-                    {/* Start Loading Button */}
+                    {/* Start Loading / View Dispatch Button */}
                     <Link
-                      href={`/dispatch/new?plan_id=${plan.id}&destination=${encodeURIComponent(
-                        plan.destination
-                      )}&vehicle=${encodeURIComponent(plan.vehicle_number || '')}&plant=${encodeURIComponent(
-                        plan.plant === 'MULTI' ? 'E41 G2' : plan.plant
-                      )}&type=${encodeURIComponent(plan.dispatch_type)}`}
+                      href={
+                        isDone
+                          ? '/dispatch'
+                          : `/dispatch/new?plan_id=${plan.id}&destination=${encodeURIComponent(
+                              plan.destination
+                            )}&vehicle=${encodeURIComponent(plan.vehicle_number || '')}&plant=${encodeURIComponent(
+                              plan.plant === 'MULTI' ? 'E41 G2' : plan.plant
+                            )}&type=${encodeURIComponent(plan.dispatch_type)}`
+                      }
                       className={`btn-primary text-xs py-1.5 px-3.5 inline-flex items-center space-x-1.5 font-bold shadow-xs ${
                         isDone
                           ? 'bg-gray-600 hover:bg-gray-700'

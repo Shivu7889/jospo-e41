@@ -42,9 +42,18 @@ function cleanTransactionNote(note = '') {
 
 export async function GET(request) {
   try {
-    const auth = await authenticateRequest();
+    const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'production', 'dispatch'] });
     if (auth.error) return auth.error;
+    const { supabase, employee } = auth;
+    const isOwnerOrAdmin = isOwnerUser(employee) || employee?.role === 'admin';
+    if (!isOwnerOrAdmin && employee?.plant && normalizePlant(employee.plant) !== 'F37') {
+      return NextResponse.json(
+        { success: false, error: 'Unauthorized: F37 Raw Material access is restricted to F37 plant staff.' },
+        { status: 403 }
+      );
+    }
     const { searchParams } = new URL(request.url);
+
     const forceRefresh = searchParams.get('refresh') === 'true';
 
     if (!forceRefresh) {
@@ -54,7 +63,6 @@ export async function GET(request) {
       }
     }
 
-    const { supabase } = auth;
     const adminDb = createAdminSupabase();
     const db = adminDb || supabase;
 
@@ -95,15 +103,22 @@ export async function GET(request) {
       });
     }
 
-    // 2. Fetch all stock_transactions for these raw materials
-    const { data: txRows, error: txErr } = await db
-      .from('stock_transactions')
-      .select('id, model_id, transaction_type, quantity, notes, created_at, employee_id, employees(name)')
-      .in('model_id', rmIds)
-      .order('created_at', { ascending: false })
-      .limit(1000);
-
-    if (txErr) throw txErr;
+    // 2. Fetch ALL stock_transactions for these raw materials without 1,000-row truncation
+    let txRows = [];
+    let offset = 0;
+    while (true) {
+      const { data: chunk, error: txErr } = await db
+        .from('stock_transactions')
+        .select('id, model_id, transaction_type, quantity, notes, created_at, employee_id, employees(name)')
+        .in('model_id', rmIds)
+        .order('created_at', { ascending: false })
+        .range(offset, offset + 999);
+      if (txErr) throw txErr;
+      if (!chunk || chunk.length === 0) break;
+      txRows = txRows.concat(chunk);
+      if (chunk.length < 1000) break;
+      offset += 1000;
+    }
 
     const todayStr = getTodayIST();
     const statsById = {};
@@ -220,9 +235,16 @@ export async function GET(request) {
 
 export async function POST(request) {
   try {
-    const auth = await authenticateRequest();
+    const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'production', 'dispatch'] });
     if (auth.error) return auth.error;
     const { supabase, employee } = auth;
+    const isOwnerOrAdmin = isOwnerUser(employee) || employee?.role === 'admin';
+    if (!isOwnerOrAdmin && employee?.plant && normalizePlant(employee.plant) !== 'F37') {
+      return NextResponse.json(
+        { success: false, error: 'Unauthorized: Only F37 plant staff or Admin can manage raw materials.' },
+        { status: 403 }
+      );
+    }
     const adminDb = createAdminSupabase();
     const db = adminDb || supabase;
 
@@ -331,6 +353,22 @@ export async function POST(request) {
         );
       }
 
+      // Verify all material_ids actually belong to F37_RM raw materials
+      const matIds = Array.from(new Set(validEntries.map((e) => e.material_id)));
+      const { data: matRows, error: matErr } = await db
+        .from('cooler_models')
+        .select('id, code, manufacturing_plant, description')
+        .in('id', matIds);
+      if (matErr) throw matErr;
+      const rmSet = new Set((matRows || []).filter((m) => isRawMaterialModel(m)).map((m) => m.id));
+      const invalidId = matIds.find((mid) => !rmSet.has(mid));
+      if (invalidId) {
+        return NextResponse.json(
+          { success: false, error: 'Invalid raw material ID selected.' },
+          { status: 400 }
+        );
+      }
+
       const tag = isUse ? '[RM_USE]' : '[RM_IN]';
       const defaultNote = isUse ? 'Raw material used in production' : 'Raw material stock added';
       const finalNotes = `[F37_RM] ${tag} ${userNote || defaultNote}`.trim();
@@ -374,9 +412,16 @@ export async function POST(request) {
 
 export async function PATCH(request) {
   try {
-    const auth = await authenticateRequest();
+    const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'production', 'dispatch'] });
     if (auth.error) return auth.error;
     const { supabase, employee } = auth;
+    const isOwnerOrAdmin = isOwnerUser(employee) || employee?.role === 'admin';
+    if (!isOwnerOrAdmin && employee?.plant && normalizePlant(employee.plant) !== 'F37') {
+      return NextResponse.json(
+        { success: false, error: 'Unauthorized: Only F37 plant staff or Admin can update raw materials.' },
+        { status: 403 }
+      );
+    }
     const adminDb = createAdminSupabase();
     const db = adminDb || supabase;
 
@@ -401,17 +446,24 @@ export async function PATCH(request) {
 
     if (error) throw error;
 
-    // If current_stock is provided, adjust stock_transactions so balance matches new quantity
+    // If current_stock is provided, adjust stock_transactions (paginated) so balance matches new quantity
     if (current_stock !== undefined && current_stock !== null && current_stock !== '') {
       const targetQty = parseInt(current_stock, 10);
       if (!Number.isNaN(targetQty)) {
-        const { data: txRows, error: txFetchErr } = await db
-          .from('stock_transactions')
-          .select('quantity')
-          .eq('model_id', id);
-        if (txFetchErr) throw txFetchErr;
-
-        const existingQty = (txRows || []).reduce((sum, t) => sum + (Number(t.quantity) || 0), 0);
+        let existingQty = 0;
+        let offset = 0;
+        while (true) {
+          const { data: chunk, error: txFetchErr } = await db
+            .from('stock_transactions')
+            .select('quantity')
+            .eq('model_id', id)
+            .range(offset, offset + 999);
+          if (txFetchErr) throw txFetchErr;
+          if (!chunk || chunk.length === 0) break;
+          existingQty += chunk.reduce((sum, t) => sum + (Number(t.quantity) || 0), 0);
+          if (chunk.length < 1000) break;
+          offset += 1000;
+        }
         const diff = targetQty - existingQty;
 
         if (diff !== 0) {
@@ -453,9 +505,16 @@ export async function PATCH(request) {
 
 export async function DELETE(request) {
   try {
-    const auth = await authenticateRequest();
+    const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'production', 'dispatch'] });
     if (auth.error) return auth.error;
-    const { supabase } = auth;
+    const { supabase, employee } = auth;
+    const isOwnerOrAdmin = isOwnerUser(employee) || employee?.role === 'admin';
+    if (!isOwnerOrAdmin && employee?.plant && normalizePlant(employee.plant) !== 'F37') {
+      return NextResponse.json(
+        { success: false, error: 'Unauthorized: Only F37 plant staff or Admin can delete raw material entries.' },
+        { status: 403 }
+      );
+    }
     const adminDb = createAdminSupabase();
     const db = adminDb || supabase;
 
@@ -464,6 +523,32 @@ export async function DELETE(request) {
     const id = searchParams.get('id');
 
     if (logId) {
+      // Strictly verify the transaction belongs to an F37_RM raw material before deleting
+      const { data: txRow, error: txLookupErr } = await db
+        .from('stock_transactions')
+        .select('id, model_id, plant, notes, transaction_type')
+        .eq('id', logId)
+        .maybeSingle();
+      if (txLookupErr) throw txLookupErr;
+      if (!txRow) {
+        return NextResponse.json({ success: false, error: 'Log entry not found' }, { status: 404 });
+      }
+      const { data: matRow } = await db
+        .from('cooler_models')
+        .select('id, manufacturing_plant, description')
+        .eq('id', txRow.model_id)
+        .maybeSingle();
+      const isRmTx =
+        String(txRow.plant || '').toUpperCase() === 'F37_RM' ||
+        String(txRow.notes || '').includes('[F37_RM]') ||
+        isRawMaterialModel(matRow);
+      if (!isRmTx || txRow.transaction_type !== 'adjustment') {
+        return NextResponse.json(
+          { success: false, error: 'Forbidden: Only F37 raw material adjustment logs can be deleted here.' },
+          { status: 403 }
+        );
+      }
+
       const { error } = await db.from('stock_transactions').delete().eq('id', logId);
       if (error) throw error;
       invalidateCache('raw_materials_');
@@ -474,6 +559,12 @@ export async function DELETE(request) {
     }
 
     if (id) {
+      if (!isOwnerOrAdmin) {
+        return NextResponse.json(
+          { success: false, error: 'Only Admin or Owner can remove a raw material item.' },
+          { status: 403 }
+        );
+      }
       const { error } = await db
         .from('cooler_models')
         .update({ is_active: false, updated_at: new Date().toISOString() })

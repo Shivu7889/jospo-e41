@@ -122,12 +122,13 @@ export default function StockPage() {
 
   // Plant-wise stock totals for consolidated view
   const plantTotals = useMemo(() => {
-    const totals = { 'E41 G2': 0, 'D4': 0, 'C116': 0 };
+    const totals = { 'E41 G2': 0, 'D4': 0, 'C116': 0, 'F37': 0 };
     stockList.forEach((item) => {
       if (item.plant_breakdown) {
         totals['E41 G2'] += item.plant_breakdown['E41 G2'] || 0;
         totals['D4'] += item.plant_breakdown['D4'] || 0;
         totals['C116'] += item.plant_breakdown['C116'] || 0;
+        totals['F37'] += item.plant_breakdown['F37'] || 0;
       }
     });
     return totals;
@@ -165,10 +166,10 @@ export default function StockPage() {
     }
   }, [effectiveStockPlant, showToast]);
 
-  // 2. Fetch Stock Ledger via cached server API endpoint (avoids slow direct browser RLS view queries)
+  // 2. Fetch Stock Ledger via cached server API endpoint (scoped to effectiveStockPlant)
   const fetchStockLedger = useCallback(async (forceRefresh = false) => {
     const reqId = ++ledgerReqRef.current;
-    const plantAtReq = activePlant || ALL_PLANTS_ID;
+    const plantAtReq = effectiveStockPlant || activePlant || ALL_PLANTS_ID;
     try {
       const params = new URLSearchParams({
         plant: plantAtReq,
@@ -337,7 +338,7 @@ export default function StockPage() {
     });
 
     return list;
-  }, [stockList, stockSearchQuery, stockAvailabilityFilter, sortBy]);
+  }, [stockList, stockSearchQuery, stockAvailabilityFilter, sortBy, effectiveStockPlant]);
 
   // Export Current Stock to Excel
   const handleExportStockSummary = () => {
@@ -436,10 +437,11 @@ export default function StockPage() {
 
       // Purge local storage caches so user gets fresh view instantly
       if (typeof window !== 'undefined') {
-        sessionStorage.removeItem('jospo_cached_stock_list');
-        sessionStorage.removeItem('jospo_cached_stock_stats');
-        sessionStorage.removeItem('jospo_cached_stock_ledger');
-        sessionStorage.removeItem('jospo_dashboard_cache');
+        Object.keys(sessionStorage).forEach((k) => {
+          if (k.startsWith('jospo_cached_stock_') || k.startsWith('jospo_dashboard_cache')) {
+            sessionStorage.removeItem(k);
+          }
+        });
       }
 
       showToast(data.message || 'Stock adjustment recorded successfully', 'success');
@@ -977,9 +979,9 @@ export default function StockPage() {
                 )}
               </h2>
               <p className="text-xs text-gray-500 mt-0.5">
-                {activePlant === ALL_PLANTS_ID
+                {effectiveStockPlant === ALL_PLANTS_ID
                   ? 'Real-time on-hand inventory levels broken down across E41 G2, D4, and C116 facilities.'
-                  : `Real-time on-hand inventory levels for ${activePlant} facility.`}
+                  : `Real-time on-hand inventory levels for ${effectiveStockPlant} facility.`}
               </p>
             </div>
           </div>
@@ -1056,6 +1058,25 @@ export default function StockPage() {
                     {availabilityCounts.outOfStock}
                   </span>
                 </button>
+
+                {availabilityCounts.negativeStock > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setStockAvailabilityFilter('negative_stock')}
+                    className={`px-3 py-1.5 rounded-lg font-bold border transition-colors flex items-center space-x-1.5 ${
+                      stockAvailabilityFilter === 'negative_stock'
+                        ? 'bg-red-700 text-white border-red-800 shadow-xs'
+                        : 'bg-red-50 text-red-800 border-red-300 hover:bg-red-100'
+                    }`}
+                  >
+                    <span>⚠️ Overdraft (&lt;0)</span>
+                    <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+                      stockAvailabilityFilter === 'negative_stock' ? 'bg-white/20 text-white' : 'bg-red-200 text-red-900'
+                    }`}>
+                      {availabilityCounts.negativeStock}
+                    </span>
+                  </button>
+                )}
               </div>
 
               {/* Action Buttons: Print / Save PDF & Export Excel */}
@@ -1332,7 +1353,7 @@ export default function StockPage() {
         <PrintStockModal
           stockList={stockList}
           initialSearch={stockSearchQuery}
-          activePlant={activePlant}
+          activePlant={effectiveStockPlant}
           stats={stats}
           plantTotals={plantTotals}
           userName={employee?.name || user?.email?.split('@')[0] || 'Staff'}

@@ -32,15 +32,16 @@ function extractThekedar(row) {
 
 export async function GET(request) {
   try {
-    const auth = await authenticateRequest();
+    const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin'] });
     if (auth.error) return auth.error;
     const { supabase } = auth;
     const { searchParams } = new URL(request.url);
 
     const type = searchParams.get('type') || 'daily_production';
     const date = searchParams.get('date') || getTodayIST();
-    const month = parseInt(searchParams.get('month') || String(new Date().getMonth() + 1), 10);
-    const year = parseInt(searchParams.get('year') || String(new Date().getFullYear()), 10);
+    const [istY, istM] = getTodayIST().split('-').map((v) => parseInt(v, 10));
+    const month = parseInt(searchParams.get('month') || String(istM), 10);
+    const year = parseInt(searchParams.get('year') || String(istY), 10);
     const plant = searchParams.get('plant') || '';
     const forceRefresh = searchParams.get('refresh') === 'true';
 
@@ -54,27 +55,29 @@ export async function GET(request) {
 
     // 1. Daily Production Report
     if (type === 'daily_production') {
-      const { data, error } = await supabase
-        .from('production_entries')
-        .select(`
-          id,
-          quantity,
-          production_date,
-          remarks,
-          created_at,
-          cooler_models (
+      const { data, error } = await fetchAllPaginated(() =>
+        supabase
+          .from('production_entries')
+          .select(`
             id,
-            name,
-            code,
-            qr_data
-          ),
-          employees (
-            id,
-            name
-          )
-        `)
-        .eq('production_date', date)
-        .order('created_at', { ascending: false });
+            quantity,
+            production_date,
+            remarks,
+            created_at,
+            cooler_models (
+              id,
+              name,
+              code,
+              qr_data
+            ),
+            employees (
+              id,
+              name
+            )
+          `)
+          .eq('production_date', date)
+          .order('created_at', { ascending: false })
+      );
 
       if (error) {
         return NextResponse.json({ error: error.message }, { status: 400 });
@@ -115,37 +118,8 @@ export async function GET(request) {
       const startDate = searchParams.get('start_date') || searchParams.get('date') || date;
       const endDate = searchParams.get('end_date') || searchParams.get('date') || date;
 
-      let { data, error } = await supabase
-        .from('dispatches')
-        .select(`
-          id,
-          vehicle_number,
-          from_location,
-          destination,
-          dispatch_date,
-          status,
-          remarks,
-          employees!dispatches_employee_id_fkey (
-            id,
-            name
-          ),
-          dispatch_items (
-            id,
-            quantity,
-            cooler_models (
-              id,
-              name,
-              code
-            )
-          )
-        `)
-        .gte('dispatch_date', startDate)
-        .lte('dispatch_date', endDate)
-        .order('dispatch_date', { ascending: false })
-        .order('created_at', { ascending: false });
-
-      if (error && (error.message?.includes('relationship') || error.code === 'PGRST200')) {
-        const fallback = await supabase
+      let { data, error } = await fetchAllPaginated(() =>
+        supabase
           .from('dispatches')
           .select(`
             id,
@@ -155,9 +129,14 @@ export async function GET(request) {
             dispatch_date,
             status,
             remarks,
+            employees!dispatches_employee_id_fkey (
+              id,
+              name
+            ),
             dispatch_items (
               id,
               quantity,
+              loaded_plant,
               cooler_models (
                 id,
                 name,
@@ -165,10 +144,41 @@ export async function GET(request) {
               )
             )
           `)
+          .eq('status', 'confirmed')
           .gte('dispatch_date', startDate)
           .lte('dispatch_date', endDate)
           .order('dispatch_date', { ascending: false })
-          .order('created_at', { ascending: false });
+          .order('created_at', { ascending: false })
+      );
+
+      if (error && (error.message?.includes('relationship') || error.message?.includes('loaded_plant') || error.code === 'PGRST200' || error.code === 'PGRST204')) {
+        const fallback = await fetchAllPaginated(() =>
+          supabase
+            .from('dispatches')
+            .select(`
+              id,
+              vehicle_number,
+              from_location,
+              destination,
+              dispatch_date,
+              status,
+              remarks,
+              dispatch_items (
+                id,
+                quantity,
+                cooler_models (
+                  id,
+                  name,
+                  code
+                )
+              )
+            `)
+            .eq('status', 'confirmed')
+            .gte('dispatch_date', startDate)
+            .lte('dispatch_date', endDate)
+            .order('dispatch_date', { ascending: false })
+            .order('created_at', { ascending: false })
+        );
         data = fallback.data;
         error = fallback.error;
       }
@@ -177,27 +187,20 @@ export async function GET(request) {
         return NextResponse.json({ error: error.message }, { status: 400 });
       }
 
-      // Flatten dispatch items for tabular display
+      // Flatten confirmed dispatch items for tabular display (attributed by item.loaded_plant when co-loaded)
       const rows = [];
       let totalQuantity = 0;
 
       (data || []).forEach((d) => {
         const originPlant = resolvePlantFromRecord(d);
         const destPlant = resolveDestinationPlant(d);
-
         const targetPlant = plant && plant !== ALL_PLANTS_ID ? normalizePlant(plant) : null;
-        if (targetPlant) {
-          // Do not show inward entry (inter-plant transfers arriving at this plant)
-          if (destPlant && destPlant === targetPlant) return;
-          // Outward dispatch only from this plant
-          if (originPlant !== targetPlant) return;
-        } else if (originPlant === 'F37') {
-          return;
-        }
+        if (targetPlant && destPlant && destPlant === targetPlant) return;
 
         const cleanRem = cleanPlantRemarks(d.remarks || '');
 
         if (!d.dispatch_items || d.dispatch_items.length === 0) {
+          if (targetPlant ? originPlant !== targetPlant : originPlant === 'F37') return;
           rows.push({
             dispatch_id: d.id,
             vehicle_number: d.vehicle_number,
@@ -214,10 +217,12 @@ export async function GET(request) {
           });
         } else {
           d.dispatch_items.forEach((item) => {
+            const itemPlant = item.loaded_plant ? normalizePlant(item.loaded_plant) : originPlant;
+            if (targetPlant ? itemPlant !== targetPlant : itemPlant === 'F37') return;
             rows.push({
               dispatch_id: d.id,
               vehicle_number: d.vehicle_number,
-              from_location: originPlant,
+              from_location: itemPlant,
               destination: d.destination,
               destination_plant: destPlant,
               dispatch_date: d.dispatch_date,
@@ -228,9 +233,7 @@ export async function GET(request) {
               employee_name: d.employees?.name || 'Staff',
               remarks: cleanRem,
             });
-            if (d.status === 'confirmed') {
-              totalQuantity += item.quantity;
-            }
+            totalQuantity += Number(item.quantity) || 0;
           });
         }
       });
@@ -278,7 +281,8 @@ export async function GET(request) {
               destination,
               remarks,
               dispatch_items (
-                quantity
+                quantity,
+                loaded_plant
               )
             `
                 : `
@@ -290,7 +294,8 @@ export async function GET(request) {
               dispatch_type,
               remarks,
               dispatch_items (
-                quantity
+                quantity,
+                loaded_plant
               )
             `
             )
@@ -354,17 +359,16 @@ export async function GET(request) {
 
       (dispData || []).forEach((d) => {
         const originPlant = resolvePlantFromRecord(d);
-        if (targetPlant) {
-          const destPlant = resolveDestinationPlant(d);
-          if (destPlant && destPlant === targetPlant) return;
-          if (originPlant !== targetPlant) return;
-        } else if (originPlant === 'F37') {
-          return;
-        }
-        const totalDisp = (d.dispatch_items || []).reduce(
-          (sum, item) => sum + (item.quantity || 0),
-          0
-        );
+        const destPlant = resolveDestinationPlant(d);
+        if (targetPlant && destPlant && destPlant === targetPlant) return;
+
+        let totalDisp = 0;
+        (d.dispatch_items || []).forEach((item) => {
+          const itemPlant = item.loaded_plant ? normalizePlant(item.loaded_plant) : originPlant;
+          if (targetPlant ? itemPlant === targetPlant : itemPlant !== 'F37') {
+            totalDisp += Number(item.quantity) || 0;
+          }
+        });
         if (dailyMap[d.dispatch_date]) {
           dailyMap[d.dispatch_date].dispatch += totalDisp;
         }
@@ -517,41 +521,41 @@ export async function GET(request) {
         )
       `;
 
-      let prodQuery = supabase
-        .from('production_entries')
-        .select(`contractor_name, ${selectQuery}`)
-        .gte('production_date', startDate)
-        .lte('production_date', endDate)
-        .order('production_date', { ascending: false })
-        .order('created_at', { ascending: false });
-
-      if (selectedModelId !== 'all') {
-        prodQuery = prodQuery.eq('model_id', selectedModelId);
-      }
-
       const [prodMainRes, modelsRes, contractorsRes] = await Promise.all([
-        prodQuery,
+        fetchAllPaginated(() => {
+          let q = supabase
+            .from('production_entries')
+            .select(isFeatureDisabled('prod_plant') ? `contractor_name, ${selectQuery}` : `contractor_name, plant, ${selectQuery}`)
+            .gte('production_date', startDate)
+            .lte('production_date', endDate)
+            .order('production_date', { ascending: false })
+            .order('created_at', { ascending: false });
+          if (selectedModelId !== 'all') {
+            q = q.eq('model_id', selectedModelId);
+          }
+          return q;
+        }),
         supabase.from('cooler_models').select('id, name, code, manufacturing_plant, description').order('name'),
         supabase.from('contractors').select('name, plant').eq('is_active', true),
       ]);
 
       let { data, error } = prodMainRes;
 
-      // Fallback if contractor_name column doesn't exist yet
-      if (error && (error.message?.includes('contractor_name') || error.code === 'PGRST204')) {
-        let fallbackQuery = supabase
-          .from('production_entries')
-          .select(selectQuery)
-          .gte('production_date', startDate)
-          .lte('production_date', endDate)
-          .order('production_date', { ascending: false })
-          .order('created_at', { ascending: false });
-
-        if (selectedModelId !== 'all') {
-          fallbackQuery = fallbackQuery.eq('model_id', selectedModelId);
-        }
-
-        const fallbackResult = await fallbackQuery;
+      // Fallback if contractor_name or plant column doesn't exist yet
+      if (error && (error.message?.includes('contractor_name') || error.message?.includes('plant') || error.code === 'PGRST204')) {
+        const fallbackResult = await fetchAllPaginated(() => {
+          let fbQ = supabase
+            .from('production_entries')
+            .select(selectQuery)
+            .gte('production_date', startDate)
+            .lte('production_date', endDate)
+            .order('production_date', { ascending: false })
+            .order('created_at', { ascending: false });
+          if (selectedModelId !== 'all') {
+            fbQ = fbQ.eq('model_id', selectedModelId);
+          }
+          return fbQ;
+        });
         data = fallbackResult.data;
         error = fallbackResult.error;
       }

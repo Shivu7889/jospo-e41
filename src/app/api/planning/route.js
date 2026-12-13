@@ -15,7 +15,7 @@ const PLANNING_CACHE_TTL = 15 * 1000;
  */
 export async function GET(request) {
   try {
-    const auth = await authenticateRequest();
+    const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'dispatch'] });
     if (auth.error) return auth.error;
     const { supabase } = auth;
     const adminDb = createAdminSupabase() || supabase;
@@ -432,8 +432,14 @@ export async function PATCH(request) {
 
     if (updateErr) throw updateErr;
 
-    // If items are provided, replace line items
+    // If items are provided, replace line items (resolving model manufacturing plant when item.plant omitted)
     if (Array.isArray(items)) {
+      const mIds = Array.from(new Set(items.map((it) => it.model_id).filter(Boolean)));
+      const { data: mRows } = mIds.length > 0
+        ? await adminDb.from('cooler_models').select('id, manufacturing_plant, description').in('id', mIds)
+        : { data: [] };
+      const mMap = new Map((mRows || []).map((m) => [m.id, resolveModelManufacturingPlant(m)]));
+
       await adminDb.from('dispatch_plan_items').delete().eq('plan_id', id);
 
       const validItems = items
@@ -441,7 +447,7 @@ export async function PATCH(request) {
         .map((it) => ({
           plan_id: id,
           model_id: it.model_id,
-          plant: it.plant ? normalizePlant(it.plant) : 'E41 G2',
+          plant: it.plant ? normalizePlant(it.plant) : (mMap.get(it.model_id) || 'E41 G2'),
           planned_quantity: parseInt(it.planned_quantity, 10),
         }));
 

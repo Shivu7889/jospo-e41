@@ -316,7 +316,7 @@ export async function POST(request) {
  */
 export async function PATCH(request) {
   try {
-    const auth = await authenticateRequest({ allowedRoles: ['admin', 'owner', 'production'] });
+    const auth = await authenticateRequest({ allowedRoles: ['admin', 'owner'] });
     if (auth.error) return auth.error;
     const { supabase } = auth;
     const adminDb = createAdminSupabase() || supabase;
@@ -444,7 +444,7 @@ export async function PATCH(request) {
  */
 export async function DELETE(request) {
   try {
-    const auth = await authenticateRequest({ allowedRoles: ['admin', 'owner', 'production'] });
+    const auth = await authenticateRequest({ allowedRoles: ['admin', 'owner'] });
     if (auth.error) return auth.error;
     const { supabase } = auth;
     const adminDb = createAdminSupabase() || supabase;

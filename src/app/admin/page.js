@@ -415,9 +415,11 @@ export default function AdminPage() {
       // Clear client session caches so /stock and /dashboard reflect updated inventory immediately
       if (typeof window !== 'undefined') {
         try {
-          sessionStorage.removeItem('jospo_cached_stock_list');
-          sessionStorage.removeItem('jospo_cached_stock_stats');
-          sessionStorage.removeItem('jospo_dashboard_cache');
+          Object.keys(sessionStorage).forEach((k) => {
+            if (k.startsWith('jospo_cached_stock_') || k.startsWith('jospo_dashboard_cache')) {
+              sessionStorage.removeItem(k);
+            }
+          });
         } catch (e) {}
       }
 

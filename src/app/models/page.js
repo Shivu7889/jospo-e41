@@ -7,7 +7,7 @@ import LoadingSpinner from '@/components/LoadingSpinner';
 import DataTable from '@/components/DataTable';
 import { useToast } from '@/components/Toast';
 import { usePlant } from '@/contexts/PlantContext';
-import { ALL_PLANTS_ID, getPlantMeta, extractPadsPerSilli, normalizePlant, resolveModelManufacturingPlant } from '@/lib/plants';
+import { ALL_PLANTS_ID, getPlantMeta, extractPadsPerSilli, cleanModelDescription, normalizePlant, resolveModelManufacturingPlant } from '@/lib/plants';
 
 const QRGenerator = dynamic(() => import('@/components/QRGenerator'), { ssr: false });
 const BatchQRPrintModal = dynamic(() => import('@/components/BatchQRPrintModal'), { ssr: false });
@@ -309,7 +309,7 @@ export default function ModelsPage() {
     setEditingModel(model);
     setEditName(model.name || '');
     setEditCode(model.code || '');
-    setEditDescription(model.description || '');
+    setEditDescription(cleanModelDescription(model.description || ''));
     setEditQrData(model.qr_data || '');
     setEditManufacturingPlant(model.manufacturing_plant || activePlant || 'E41 G2');
     setEditPadsPerSilli(String(extractPadsPerSilli(model)));
@@ -423,16 +423,19 @@ export default function ModelsPage() {
       {
         key: 'name',
         label: 'Model Name & Description',
-        render: (val, row) => (
-          <div>
-            <div className="font-semibold text-gray-900">{val}</div>
-            {row.description ? (
-              <div className="text-xs text-gray-500 truncate max-w-xs">{row.description}</div>
-            ) : (
-              <div className="text-xs text-gray-400 italic">No description</div>
-            )}
-          </div>
-        ),
+        render: (val, row) => {
+          const cleanDesc = cleanModelDescription(row.description || '');
+          return (
+            <div>
+              <div className="font-semibold text-gray-900">{val}</div>
+              {cleanDesc ? (
+                <div className="text-xs text-gray-500 truncate max-w-xs">{cleanDesc}</div>
+              ) : (
+                <div className="text-xs text-gray-400 italic">No description</div>
+              )}
+            </div>
+          );
+        },
       },
     ];
 
@@ -499,7 +502,9 @@ export default function ModelsPage() {
         render: (val) => {
           const stock = Number(val ?? 0);
           let badgeColor = 'text-emerald-700 bg-emerald-50 border-emerald-200';
-          if (stock === 0) {
+          if (stock < 0) {
+            badgeColor = 'text-red-800 bg-red-100 border-red-300 font-extrabold';
+          } else if (stock === 0) {
             badgeColor = 'text-rose-700 bg-rose-50 border-rose-200';
           } else if (stock < 10) {
             badgeColor = 'text-amber-700 bg-amber-50 border-amber-200';
@@ -953,7 +958,7 @@ export default function ModelsPage() {
               {/* Refresh Button */}
               <button
                 type="button"
-                onClick={fetchModels}
+                onClick={() => fetchModels()}
                 disabled={loading}
                 className="btn-secondary text-xs py-2 px-3 inline-flex items-center space-x-1"
                 title="Refresh models list"

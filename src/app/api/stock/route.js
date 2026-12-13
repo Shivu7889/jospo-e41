@@ -82,7 +82,7 @@ export async function GET(request) {
 
     let dispQuery = supabase
       .from('dispatches')
-      .select('id, from_location, remarks, dispatch_items(quantity)')
+      .select('id, from_location, remarks, dispatch_items(quantity, loaded_plant)')
       .eq('dispatch_date', todayStr)
       .eq('status', 'confirmed');
 
@@ -111,7 +111,15 @@ export async function GET(request) {
     }
 
     const todayProdData = prodResult.data || [];
-    const todayDispatchData = dispResult.data || [];
+    let todayDispatchData = dispResult.data || [];
+    if (dispResult.error && isMissingSchemaError(dispResult.error)) {
+      const fbDisp = await supabase
+        .from('dispatches')
+        .select('id, from_location, remarks, dispatch_items(quantity)')
+        .eq('dispatch_date', todayStr)
+        .eq('status', 'confirmed');
+      todayDispatchData = fbDisp.data || [];
+    }
 
     // Filter models visible in stock for this plant
     // Shows models manufactured at targetPlant or models with physical stock (>0)
@@ -140,6 +148,7 @@ export async function GET(request) {
         model_name: m.name,
         model_code: m.code,
         qr_data: m.qr_data || null,
+        is_active: m.is_active !== false,
         manufacturing_plant: mfgPlant,
         // In D4, indicate if model is locally transferred from E41 G2 / C116 or manufactured at D4
         is_transferred_to_hub: targetPlant === 'D4' && mfgPlant !== 'D4',
@@ -172,16 +181,17 @@ export async function GET(request) {
 
     let todayDispatch = 0;
     (todayDispatchData || []).forEach((d) => {
-      let p = normalizePlant(d.from_location);
+      let originP = normalizePlant(d.from_location);
       if (!d.from_location && d.remarks) {
         const match = d.remarks.match(/\[Plant:\s*([^\]]+)\]/i);
-        if (match && match[1]) p = normalizePlant(match[1]);
+        if (match && match[1]) originP = normalizePlant(match[1]);
       }
-      if (targetPlant === ALL_PLANTS_ID ? p !== 'F37' : p === targetPlant) {
-        (d.dispatch_items || []).forEach((item) => {
-          todayDispatch += item.quantity || 0;
-        });
-      }
+      (d.dispatch_items || []).forEach((item) => {
+        const itemPlant = item.loaded_plant ? normalizePlant(item.loaded_plant) : originP;
+        if (targetPlant === ALL_PLANTS_ID ? itemPlant !== 'F37' : itemPlant === targetPlant) {
+          todayDispatch += Number(item.quantity) || 0;
+        }
+      });
     });
 
     const resultPayload = {
@@ -189,7 +199,7 @@ export async function GET(request) {
       target_plant: targetPlant,
       currentStock,
       stats: {
-        totalStock: Math.max(0, totalStock),
+        totalStock,
         todayProduction,
         todayDispatch,
         activeModelsCount: visibleModels.length,

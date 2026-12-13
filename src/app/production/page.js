@@ -172,7 +172,10 @@ export default function ProductionPage() {
     const reqId = ++modelsReqRef.current;
     const plantAtReq = activePlant;
     try {
-      const plantParam = plantAtReq && plantAtReq !== ALL_PLANTS_ID ? `&for_plant=${encodeURIComponent(plantAtReq)}&view=production` : '&view=production';
+      const plantParam =
+        plantAtReq && plantAtReq !== ALL_PLANTS_ID
+          ? `&for_plant=${encodeURIComponent(plantAtReq)}&view=production`
+          : '&for_plant=ALL&view=production';
       const res = await fetch(`/api/models?active_only=true${plantParam}`);
       const data = await res.json();
       if (reqId !== modelsReqRef.current) return;
@@ -419,10 +422,11 @@ export default function ProductionPage() {
       setSavingEdit(false);
       if (typeof window !== 'undefined') {
         try {
-          sessionStorage.removeItem('jospo_dashboard_cache');
-          sessionStorage.removeItem('jospo_cached_stock_list');
-          sessionStorage.removeItem('jospo_cached_stock_stats');
-          sessionStorage.removeItem('jospo_cached_stock_ledger');
+          Object.keys(sessionStorage).forEach((k) => {
+            if (k.startsWith('jospo_dashboard_cache') || k.startsWith('jospo_cached_stock_')) {
+              sessionStorage.removeItem(k);
+            }
+          });
         } catch (e) {}
       }
       fetchTodayLog(productionDate);
@@ -454,10 +458,11 @@ export default function ProductionPage() {
       setDeleting(false);
       if (typeof window !== 'undefined') {
         try {
-          sessionStorage.removeItem('jospo_dashboard_cache');
-          sessionStorage.removeItem('jospo_cached_stock_list');
-          sessionStorage.removeItem('jospo_cached_stock_stats');
-          sessionStorage.removeItem('jospo_cached_stock_ledger');
+          Object.keys(sessionStorage).forEach((k) => {
+            if (k.startsWith('jospo_dashboard_cache') || k.startsWith('jospo_cached_stock_')) {
+              sessionStorage.removeItem(k);
+            }
+          });
         } catch (e) {}
       }
       fetchTodayLog(productionDate);
@@ -467,6 +472,42 @@ export default function ProductionPage() {
     } finally {
       setDeleting(false);
     }
+  };
+
+  // Open Thekedar Production Sheet with an extra blank model row ("Add Missed Model" from edit modal)
+  const handleOpenAddMissedModal = (thekedarName, manpowerVal, plantVal) => {
+    const cleanTh = (thekedarName || 'General Assembly').trim();
+    const targetPl = plantVal || entryPlant;
+    const matchingGroup = groupedByThekedar.find(
+      (g) =>
+        (g.thekedar || 'General Assembly') === cleanTh &&
+        (!g.plant || !targetPl || normalizePlant(g.plant) === normalizePlant(targetPl))
+    );
+    if (matchingGroup) {
+      const existingRows = (matchingGroup.entries || []).map((entry) => ({
+        id: entry.id,
+        tempId: `row-${entry.id}-${Math.random().toString(36).substring(2, 6)}`,
+        model_id: entry.model_id,
+        quantity: entry.quantity,
+      }));
+      setThekedarSheetEdit({
+        thekedar: matchingGroup.thekedar,
+        plant: matchingGroup.plant || targetPl,
+        manpower: matchingGroup.manpower ?? (manpowerVal || ''),
+        remarks: matchingGroup.entries?.[0]?.display_remarks || matchingGroup.entries?.[0]?.remarks || '',
+        date: productionDate,
+        rows: [
+          ...existingRows,
+          { id: null, tempId: `new-${Date.now()}`, model_id: '', quantity: '' },
+        ],
+        deletedIds: [],
+      });
+      return;
+    }
+    setContractorName(cleanTh === 'General Assembly' ? '' : cleanTh);
+    if (manpowerVal !== undefined && manpowerVal !== null) setManpower(String(manpowerVal));
+    if (plantVal) setEntryPlant(plantVal);
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   // Open Thekedar Production Sheet Edit Modal
@@ -580,10 +621,11 @@ export default function ProductionPage() {
       setSavingSheetEdit(false);
       if (typeof window !== 'undefined') {
         try {
-          sessionStorage.removeItem('jospo_dashboard_cache');
-          sessionStorage.removeItem('jospo_cached_stock_list');
-          sessionStorage.removeItem('jospo_cached_stock_stats');
-          sessionStorage.removeItem('jospo_cached_stock_ledger');
+          Object.keys(sessionStorage).forEach((k) => {
+            if (k.startsWith('jospo_dashboard_cache') || k.startsWith('jospo_cached_stock_')) {
+              sessionStorage.removeItem(k);
+            }
+          });
         } catch (e) {}
       }
       fetchTodayLog(productionDate);
@@ -827,10 +869,11 @@ export default function ProductionPage() {
       // Purge stale cross-page SWR caches so Dashboard & Stock show updated totals
       if (typeof window !== 'undefined') {
         try {
-          sessionStorage.removeItem('jospo_dashboard_cache');
-          sessionStorage.removeItem('jospo_cached_stock_list');
-          sessionStorage.removeItem('jospo_cached_stock_stats');
-          sessionStorage.removeItem('jospo_cached_stock_ledger');
+          Object.keys(sessionStorage).forEach((k) => {
+            if (k.startsWith('jospo_dashboard_cache') || k.startsWith('jospo_cached_stock_')) {
+              sessionStorage.removeItem(k);
+            }
+          });
         } catch (e) {}
       }
 
@@ -1411,16 +1454,21 @@ export default function ProductionPage() {
                                 </span>
                               </h3>
 
-                              {/* The ONE Edit button at the name of each Thekedar */}
-                              <button
-                                type="button"
-                                onClick={() => handleOpenThekedarBatchEdit(category)}
-                                className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-sm transition-colors border border-amber-700/20 active:scale-95"
-                                title={`Edit production sheet for ${category.thekedar} (change quantities, remove or add models)`}
-                              >
-                                <span>✏️</span>
-                                <span>Edit Sheet</span>
-                              </button>
+                              {/* Edit Sheet button: Admin/Owner always, Production staff only if sheet contains their own today's entries */}
+                              {(isAdmin ||
+                                (category.entries || []).some(
+                                  (r) => isEntryFromToday(r) && (!r.employee_id || r.employee_id === employee?.id)
+                                )) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenThekedarBatchEdit(category)}
+                                  className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-sm transition-colors border border-amber-700/20 active:scale-95"
+                                  title={`Edit production sheet for ${category.thekedar} (change quantities, remove or add models)`}
+                                >
+                                  <span>✏️</span>
+                                  <span>Edit Sheet</span>
+                                </button>
+                              )}
                             </div>
                           </div>
                         </div>
@@ -1459,7 +1507,7 @@ export default function ProductionPage() {
                           {category.entries.map((row, idx) => {
                             const isToday = isEntryFromToday(row);
                             const isAuthor = !row.employee_id || row.employee_id === employee?.id;
-                            const canModify = isAdmin || (isToday && isAuthor) || isF37;
+                            const canModify = isAdmin || (isToday && isAuthor);
                             const matchedModel = isF37 ? models.find((m) => m.id === row.model_id) : null;
                             const rowRate = isF37 ? extractPadsPerSilli(matchedModel) : 1;
                             const rowSilliCount = isF37 ? Number((Number(row.quantity || 0) / rowRate).toFixed(2)) : 0;
