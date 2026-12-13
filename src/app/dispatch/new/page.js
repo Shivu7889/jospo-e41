@@ -404,7 +404,6 @@ function NewDispatchContent() {
   const tabIdRef = useRef(`tab-${Math.random().toString(36).slice(2, 9)}`);
   const broadcastChannelRef = useRef(null);
   const [tabHasFocus, setTabHasFocus] = useState(true);
-  const [selectedBridgePort, setSelectedBridgePort] = useState('');
 
   const {
     scannerArmed,
@@ -415,15 +414,6 @@ function NewDispatchContent() {
     serialConnecting,
     connectSerialScanner,
     disconnectSerialScanner,
-    bridgeRunning,
-    bridgeConnectionState,
-    bridgeActivePort,
-    bridgeAvailablePorts,
-    bridgeLastError,
-    bridgeChecking,
-    syncFromBridge,
-    connectBridgePort,
-    disconnectBridgePort,
     queuedScans,
     queuedCount,
     applyQueuedScans,
@@ -982,30 +972,22 @@ function NewDispatchContent() {
     };
   }, [editId]);
 
-  // Register active dispatch page as live consumer for queued/background scans (COM, Bridge, or closed tab)
+  // Register active dispatch page as live consumer for queued/background COM scans
   useEffect(() => {
     if (!registerScanConsumer) return;
     if (currentStep !== 2 || normalizePlant(fromLocation) === 'F37') return;
 
     const unregister = registerScanConsumer(async (code, opts) => {
       if (handleScanRef.current) {
-        await handleScanRef.current(code, { ...opts, fromQueue: true });
+        return await handleScanRef.current(code, { ...opts, fromQueue: true });
       }
+      return true;
     });
 
     return () => {
       unregister?.();
     };
   }, [registerScanConsumer, currentStep, fromLocation]);
-
-  // Default selected bridge port to active or first available port
-  useEffect(() => {
-    if (bridgeActivePort) {
-      setSelectedBridgePort(bridgeActivePort);
-    } else if (!selectedBridgePort && Array.isArray(bridgeAvailablePorts) && bridgeAvailablePorts.length > 0) {
-      setSelectedBridgePort(bridgeAvailablePorts[0]);
-    }
-  }, [bridgeActivePort, bridgeAvailablePorts, selectedBridgePort]);
 
   // Tab focus & visibility recovery: clear stale keystroke buffers on leave, reclaim gun input focus on return
   useEffect(() => {
@@ -3860,10 +3842,6 @@ function NewDispatchContent() {
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300">
                         ⏸️ Paused (Stray Scans Ignored)
                       </span>
-                    ) : bridgeRunning && bridgeConnectionState === 'connected' ? (
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
-                        🟢 Armed · Desktop Bridge ({bridgeActivePort})
-                      </span>
                     ) : serialConnected ? (
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
                         🟢 Armed · Background COM Active
@@ -3898,23 +3876,6 @@ function NewDispatchContent() {
                       }
                     >
                       {scannerArmed ? '⏸️ Pause Scanner' : '▶️ Resume Scanning'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => syncFromBridge?.(true)}
-                      disabled={bridgeChecking}
-                      className={`text-xs font-semibold px-2.5 py-1 rounded-lg border transition-colors ${
-                        bridgeRunning
-                          ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
-                          : 'bg-gray-50 border-gray-300 text-gray-700 hover:bg-gray-100'
-                      }`}
-                      title="Detect or refresh local Jospo Background Scanner Bridge (works even when browser tab is closed)"
-                    >
-                      {bridgeChecking
-                        ? 'Checking Bridge...'
-                        : bridgeRunning
-                        ? '🖥️ Bridge Running'
-                        : '🖥️ Desktop Bridge'}
                     </button>
                     {serialSupported && (
                       <button
@@ -3951,59 +3912,6 @@ function NewDispatchContent() {
                   </div>
                 </div>
 
-                {/* Desktop Bridge Port Controls (when local bridge service is running) */}
-                {bridgeRunning && (
-                  <div className="bg-emerald-50/70 border border-emerald-200 rounded-lg p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-bold text-emerald-900">
-                        {bridgeConnectionState === 'connected'
-                          ? `✅ Background Agent listening on ${bridgeActivePort}`
-                          : '⚠️ Desktop Bridge ready — select scanner COM/USB port:'}
-                      </span>
-                      {bridgeLastError && (
-                        <span className="text-[11px] text-rose-700 font-medium">{bridgeLastError}</span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      {bridgeConnectionState === 'connected' ? (
-                        <button
-                          type="button"
-                          onClick={() => disconnectBridgePort?.()}
-                          className="px-2.5 py-1 rounded bg-white border border-emerald-300 text-emerald-900 font-semibold hover:bg-emerald-100"
-                        >
-                          Disconnect Port
-                        </button>
-                      ) : (
-                        <>
-                          <select
-                            value={selectedBridgePort}
-                            onChange={(e) => setSelectedBridgePort(e.target.value)}
-                            className="bg-white border border-emerald-300 rounded px-2 py-1 text-xs font-mono text-gray-800"
-                          >
-                            {bridgeAvailablePorts?.length > 0 ? (
-                              bridgeAvailablePorts.map((p) => (
-                                <option key={p} value={p}>
-                                  {p}
-                                </option>
-                              ))
-                            ) : (
-                              <option value="">No COM/USB ports found</option>
-                            )}
-                          </select>
-                          <button
-                            type="button"
-                            disabled={!selectedBridgePort}
-                            onClick={() => connectBridgePort?.(selectedBridgePort)}
-                            className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-bold disabled:opacity-50"
-                          >
-                            Connect Port
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                )}
-
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
@@ -4033,9 +3941,9 @@ function NewDispatchContent() {
 
                 <p className="text-[11px] text-gray-500 leading-snug">
                   <strong className="text-gray-700">2-Gun Auto Setup:</strong> Gun 1 normal QR scan = <span className="text-emerald-700 font-semibold">Add</span>. Configure Gun 2 prefix as <code className="px-1 py-0.5 bg-gray-100 rounded text-rose-700 font-mono">-</code> or <code className="px-1 py-0.5 bg-gray-100 rounded text-rose-700 font-mono">SUB|</code> for instant hands-free <span className="text-rose-700 font-semibold">Subtract</span>.
-                  {!bridgeRunning && !serialConnected && (
+                  {!serialConnected && serialSupported && (
                     <span className="block mt-1 text-sky-700">
-                      💡 <strong>Tab close ya Desktop switch karke bhi scan karne ke liye:</strong> Gun ko <strong>USB-COM / SPP</strong> mode me lagakar <code className="px-1 py-0.5 bg-sky-50 rounded font-mono text-sky-900">scanner-bridge/Start-Jospo-Scanner</code> run karein (ya Chrome me <strong>🔌 Background Gun (COM)</strong> connect karein).
+                      💡 <strong>Tab / Desktop switch ya browser minimize karke scan karne ke liye:</strong> Gun ko <strong>USB-COM / SPP</strong> mode me switch karke Chrome/Edge me <strong>🔌 Background Gun (COM)</strong> connect karein.
                     </span>
                   )}
                 </p>

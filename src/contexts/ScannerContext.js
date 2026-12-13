@@ -13,10 +13,8 @@ import { useToast } from '@/components/Toast';
 
 const ScannerContext = createContext(null);
 
-const BRIDGE_BASE_URL = 'http://127.0.0.1:47821';
 const BG_QUEUE_STORAGE_KEY = 'jospo_bg_scan_queue_v1';
 const SERIAL_AUTOCONNECT_KEY = 'jospo_serial_gun_autoconnect';
-const BRIDGE_AUTODETECT_KEY = 'jospo_bridge_enabled';
 const SCANNER_ARMED_KEY = 'jospo_scanner_armed_v1';
 
 export function ScannerProvider({ children }) {
@@ -31,14 +29,6 @@ export function ScannerProvider({ children }) {
   const [serialConnected, setSerialConnected] = useState(false);
   const [serialConnecting, setSerialConnecting] = useState(false);
 
-  // Desktop Background Scanner Bridge (127.0.0.1:47821) state
-  const [bridgeRunning, setBridgeRunning] = useState(false);
-  const [bridgeConnectionState, setBridgeConnectionState] = useState('disconnected');
-  const [bridgeActivePort, setBridgeActivePort] = useState('');
-  const [bridgeAvailablePorts, setBridgeAvailablePorts] = useState([]);
-  const [bridgeLastError, setBridgeLastError] = useState('');
-  const [bridgeChecking, setBridgeChecking] = useState(false);
-
   // Queued scans caught while Dispatch page wasn't open / active
   const [queuedScans, setQueuedScans] = useState([]);
 
@@ -50,7 +40,6 @@ export function ScannerProvider({ children }) {
   const scanConsumerRef = useRef(null);
   const queueRef = useRef([]);
   const isDrainingRef = useRef(false);
-  const handledBridgeIdsRef = useRef(new Set());
   const channelRef = useRef(null);
   const tabIdRef = useRef(`scn-${Math.random().toString(36).slice(2, 9)}`);
 
@@ -87,24 +76,12 @@ export function ScannerProvider({ children }) {
     } catch {}
   }, []);
 
-  const ackBridgeIds = useCallback(async (ids) => {
-    if (!Array.isArray(ids) || ids.length === 0) return;
-    try {
-      await fetch(`${BRIDGE_BASE_URL}/ack`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids }),
-      });
-    } catch {}
-  }, []);
-
   const drainQueue = useCallback(async () => {
     if (isDrainingRef.current) return;
     if (!scanConsumerRef.current) return;
     if (queueRef.current.length === 0) return;
 
     isDrainingRef.current = true;
-    const bridgeIdsToAck = [];
     let busyRetries = 0;
     try {
       while (queueRef.current.length > 0 && scanConsumerRef.current) {
@@ -127,9 +104,6 @@ export function ScannerProvider({ children }) {
           busyRetries = 0;
           const remaining = queueRef.current.slice(1);
           persistQueue(remaining);
-          if (nextItem.bridgeId) {
-            bridgeIdsToAck.push(nextItem.bridgeId);
-          }
         } catch (err) {
           console.warn('Error draining queued scan:', err);
           const remaining = queueRef.current.slice(1);
@@ -138,11 +112,8 @@ export function ScannerProvider({ children }) {
       }
     } finally {
       isDrainingRef.current = false;
-      if (bridgeIdsToAck.length > 0) {
-        ackBridgeIds(bridgeIdsToAck);
-      }
     }
-  }, [persistQueue, ackBridgeIds]);
+  }, [persistQueue]);
 
   const receiveExternalScan = useCallback(
     (rawCode, meta = {}) => {
@@ -156,7 +127,6 @@ export function ScannerProvider({ children }) {
         id: meta.id || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         code: clean,
         source: meta.source || 'gun',
-        bridgeId: meta.bridgeId || null,
         scannedAt: meta.scannedAt || new Date().toISOString(),
       };
 
@@ -172,23 +142,12 @@ export function ScannerProvider({ children }) {
     [persistQueue, drainQueue, playBackgroundBeep]
   );
 
-  const BRIDGE_CONSUMER_LOCK_KEY = 'jospo_scanner_consumer_heartbeat_v1';
-
+  // Register active consumer (used by /dispatch/new Step 2).
   const registerScanConsumer = useCallback((fn) => {
     scanConsumerRef.current = fn;
-    try {
-      if (typeof window !== 'undefined') {
-        localStorage.setItem(BRIDGE_CONSUMER_LOCK_KEY, String(Date.now()));
-      }
-    } catch {}
     return () => {
       if (scanConsumerRef.current === fn) {
         scanConsumerRef.current = null;
-        try {
-          if (typeof window !== 'undefined') {
-            localStorage.removeItem(BRIDGE_CONSUMER_LOCK_KEY);
-          }
-        } catch {}
       }
     };
   }, []);
@@ -197,7 +156,7 @@ export function ScannerProvider({ children }) {
     await drainQueue();
   }, [drainQueue]);
 
-  const armScanner = useCallback(async () => {
+  const armScanner = useCallback(() => {
     scannerArmedRef.current = true;
     setScannerArmed(true);
     if (typeof window !== 'undefined') {
@@ -210,13 +169,10 @@ export function ScannerProvider({ children }) {
         });
       } catch {}
     }
-    try {
-      await fetch(`${BRIDGE_BASE_URL}/arm`, { method: 'POST' });
-    } catch {}
   }, []);
 
   const disarmScanner = useCallback(
-    async ({ clearQueue = false } = {}) => {
+    ({ clearQueue = false } = {}) => {
       scannerArmedRef.current = false;
       setScannerArmed(false);
       if (clearQueue) {
@@ -232,25 +188,13 @@ export function ScannerProvider({ children }) {
           });
         } catch {}
       }
-      try {
-        await fetch(`${BRIDGE_BASE_URL}/disarm`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ clearQueue }),
-        });
-      } catch {}
     },
     [persistQueue]
   );
 
-  const clearQueuedScans = useCallback(async () => {
+  const clearQueuedScans = useCallback(() => {
     persistQueue([]);
-    if (bridgeRunning) {
-      try {
-        await fetch(`${BRIDGE_BASE_URL}/clear`, { method: 'POST' });
-      } catch {}
-    }
-  }, [persistQueue, bridgeRunning]);
+  }, [persistQueue]);
 
   // Hydrate armed flag, browser queue & cross-tab BroadcastChannel
   useEffect(() => {
@@ -452,182 +396,6 @@ export function ScannerProvider({ children }) {
     };
   }, [connectSerialScanner, disconnectSerialScanner]);
 
-  // ==================== DESKTOP BRIDGE (127.0.0.1:47821) ====================
-  const syncFromBridge = useCallback(
-    async (manual = false) => {
-      if (manual) setBridgeChecking(true);
-      try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 1500);
-        const statusRes = await fetch(`${BRIDGE_BASE_URL}/status`, {
-          signal: controller.signal,
-        });
-        clearTimeout(timer);
-
-        if (!statusRes.ok) throw new Error('Bridge unreachable');
-        const statusData = await statusRes.json();
-
-        setBridgeRunning(true);
-        setBridgeConnectionState(statusData.connectionState || 'disconnected');
-        setBridgeActivePort(statusData.activePort || '');
-        setBridgeAvailablePorts(Array.isArray(statusData.availablePorts) ? statusData.availablePorts : []);
-        setBridgeLastError(statusData.lastError || '');
-
-        try {
-          localStorage.setItem(BRIDGE_AUTODETECT_KEY, '1');
-        } catch {}
-
-        // Keep Desktop Bridge armed state synced with website
-        if (scannerArmedRef.current && !statusData.armed) {
-          fetch(`${BRIDGE_BASE_URL}/arm`, { method: 'POST' }).catch(() => {});
-        } else if (!scannerArmedRef.current && statusData.armed) {
-          fetch(`${BRIDGE_BASE_URL}/disarm`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ clearQueue: false }),
-          }).catch(() => {});
-        }
-
-        if (scanConsumerRef.current) {
-          try {
-            localStorage.setItem(BRIDGE_CONSUMER_LOCK_KEY, String(Date.now()));
-          } catch {}
-        }
-
-        const otherTabConsumingBridge = (() => {
-          if (scanConsumerRef.current) return false;
-          try {
-            const ts = Number(localStorage.getItem(BRIDGE_CONSUMER_LOCK_KEY) || 0);
-            return ts > 0 && Date.now() - ts < 6000;
-          } catch {
-            return false;
-          }
-        })();
-
-        if (statusData.pendingCount > 0 && scannerArmedRef.current && !otherTabConsumingBridge) {
-          const scansRes = await fetch(`${BRIDGE_BASE_URL}/scans`);
-          if (scansRes.ok) {
-            const scansData = await scansRes.json();
-            const incoming = Array.isArray(scansData.scans) ? scansData.scans : [];
-            const ackDirectly = [];
-            for (const item of incoming) {
-              if (!item?.id || handledBridgeIdsRef.current.has(item.id)) continue;
-              handledBridgeIdsRef.current.add(item.id);
-              if (scanConsumerRef.current) {
-                receiveExternalScan(item.code, {
-                  id: `bridge-${item.id}`,
-                  bridgeId: item.id,
-                  source: 'bridge',
-                  scannedAt: item.scannedAt,
-                });
-              } else {
-                receiveExternalScan(item.code, {
-                  id: `bridge-${item.id}`,
-                  bridgeId: item.id,
-                  source: 'bridge',
-                  scannedAt: item.scannedAt,
-                });
-                ackDirectly.push(item.id);
-              }
-            }
-            if (ackDirectly.length > 0 && !scanConsumerRef.current) {
-              // Keep browser localStorage queue persisted even if acknowledged on bridge
-              ackBridgeIds(ackDirectly);
-            }
-          }
-        }
-
-        if (manual) {
-          showToast(
-            statusData.connectionState === 'connected'
-              ? `🟢 Desktop Bridge connected (${statusData.activePort})`
-              : '🟢 Desktop Bridge detected! Select your scanner COM port below.',
-            'success'
-          );
-        }
-        return true;
-      } catch {
-        setBridgeRunning(false);
-        setBridgeConnectionState('disconnected');
-        if (manual) {
-          showToast(
-            'Desktop Bridge not running on this PC yet. Start Start-Jospo-Scanner script first.',
-            'warning'
-          );
-        }
-        return false;
-      } finally {
-        if (manual) setBridgeChecking(false);
-      }
-    },
-    [receiveExternalScan, ackBridgeIds, showToast]
-  );
-
-  const connectBridgePort = useCallback(
-    async (portName, baudRate = 9600) => {
-      try {
-        const res = await fetch(`${BRIDGE_BASE_URL}/connect`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ port: portName, baudRate }),
-        });
-        const data = await res.json();
-        await syncFromBridge(false);
-        if (data.success) {
-          showToast(`🟢 Background Scanner connected on ${portName}`, 'success');
-        } else {
-          showToast(data.lastError || `Could not open port ${portName}`, 'error');
-        }
-        return data.success;
-      } catch {
-        showToast('Desktop Bridge is not running.', 'error');
-        return false;
-      }
-    },
-    [syncFromBridge, showToast]
-  );
-
-  const disconnectBridgePort = useCallback(async () => {
-    try {
-      await fetch(`${BRIDGE_BASE_URL}/disconnect`, { method: 'POST' });
-      await syncFromBridge(false);
-    } catch {}
-  }, [syncFromBridge]);
-
-  // Initial check & continuous polling when Desktop Bridge is active/enabled
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    let shouldPoll = false;
-    try {
-      shouldPoll = localStorage.getItem(BRIDGE_AUTODETECT_KEY) === '1';
-    } catch {}
-
-    // Always try one lightweight check on boot (in case user started Bridge for the first time)
-    syncFromBridge(false).then((detected) => {
-      if (detected) shouldPoll = true;
-    });
-
-    const interval = setInterval(() => {
-      if (shouldPoll || bridgeRunning) {
-        syncFromBridge(false);
-      }
-    }, 1200);
-
-    const onReturn = () => {
-      if (document.visibilityState === 'visible') {
-        syncFromBridge(false);
-      }
-    };
-    window.addEventListener('focus', onReturn);
-    document.addEventListener('visibilitychange', onReturn);
-
-    return () => {
-      clearInterval(interval);
-      window.removeEventListener('focus', onReturn);
-      document.removeEventListener('visibilitychange', onReturn);
-    };
-  }, [bridgeRunning, syncFromBridge]);
-
   const value = useMemo(
     () => ({
       scannerArmed,
@@ -638,15 +406,6 @@ export function ScannerProvider({ children }) {
       serialConnecting,
       connectSerialScanner,
       disconnectSerialScanner,
-      bridgeRunning,
-      bridgeConnectionState,
-      bridgeActivePort,
-      bridgeAvailablePorts,
-      bridgeLastError,
-      bridgeChecking,
-      syncFromBridge,
-      connectBridgePort,
-      disconnectBridgePort,
       queuedScans,
       queuedCount: queuedScans.length,
       applyQueuedScans,
@@ -662,15 +421,6 @@ export function ScannerProvider({ children }) {
       serialConnecting,
       connectSerialScanner,
       disconnectSerialScanner,
-      bridgeRunning,
-      bridgeConnectionState,
-      bridgeActivePort,
-      bridgeAvailablePorts,
-      bridgeLastError,
-      bridgeChecking,
-      syncFromBridge,
-      connectBridgePort,
-      disconnectBridgePort,
       queuedScans,
       applyQueuedScans,
       clearQueuedScans,

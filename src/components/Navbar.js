@@ -65,10 +65,7 @@ export default function Navbar() {
   const { employee, user, signOut } = useAuth();
   const { activePlant, setActivePlant, isOwner, allPlants, inboundTransfersCount } = usePlant();
   const scanner = useScanner();
-  const isBgScannerActive = Boolean(
-    scanner?.serialConnected ||
-      (scanner?.bridgeRunning && scanner?.bridgeConnectionState === 'connected')
-  );
+  const isBgScannerActive = Boolean(scanner?.serialConnected);
   const isScannerArmed = Boolean(scanner?.scannerArmed);
   const queuedScansCount = scanner?.queuedCount || 0;
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
