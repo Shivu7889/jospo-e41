@@ -71,18 +71,26 @@ export function isInboundEnabledForPlant(plantId) {
 }
 
 /**
- * Normalizes any plant string (e.g. 'Jospo E41', 'E41', 'E41 G2', 'D4', 'C116', 'F37')
- * into the canonical ID: 'E41 G2', 'D4', 'C116', 'F37', or 'ALL'.
+ * Matches an explicit plant string into 'E41 G2' | 'D4' | 'C116' | 'F37' | 'ALL', or returns null if unrecognized.
  */
-export function normalizePlant(plantStr) {
-  if (!plantStr) return DEFAULT_PLANT_ID;
+export function matchExplicitPlant(plantStr) {
+  if (!plantStr) return null;
   const str = String(plantStr).trim().toUpperCase();
+  if (!str) return null;
   if (str === 'ALL') return ALL_PLANTS_ID;
   if (str.includes('F37') || str.includes('F-37') || str.includes('HONEYCOMB')) return 'F37';
   if (str.includes('D4')) return 'D4';
   if (str.includes('C116') || str.includes('C-116')) return 'C116';
   if (str.includes('E41') || str.includes('E-41') || str.includes('JOSPO')) return 'E41 G2';
-  return DEFAULT_PLANT_ID;
+  return null;
+}
+
+/**
+ * Normalizes any plant string (e.g. 'Jospo E41', 'E41', 'E41 G2', 'D4', 'C116', 'F37')
+ * into the canonical ID: 'E41 G2', 'D4', 'C116', 'F37', or 'ALL'.
+ */
+export function normalizePlant(plantStr) {
+  return matchExplicitPlant(plantStr) || DEFAULT_PLANT_ID;
 }
 
 /**
@@ -92,8 +100,7 @@ export function isOwnerUser(employee) {
   if (!employee) return false;
   if (employee.role === 'owner') return true;
   if (employee.is_owner === true) return true;
-  if (employee.plant === 'ALL') return true;
-  // If user is admin and plant is explicitly 'ALL' or not restricted
+  // Only admins with plant === 'ALL' or unrestricted plant have cross-plant owner scope
   if (employee.role === 'admin' && (!employee.plant || employee.plant === 'ALL')) {
     return true;
   }
@@ -179,23 +186,27 @@ export function resolvePlantFromRecord(record, defaultPlant = DEFAULT_PLANT_ID) 
  * Constraint: Origin plant and destination plant can NEVER be the same.
  */
 export function resolveDestinationPlant(dispatch) {
-  const originPlant = dispatch?.from_location ? normalizePlant(dispatch.from_location) : null;
+  const originPlant = dispatch?.from_location ? matchExplicitPlant(dispatch.from_location) || normalizePlant(dispatch.from_location) : null;
+  const explicitType = String(dispatch?.dispatch_type || '').toLowerCase().trim();
+  if (explicitType === 'party' && !dispatch?.destination_plant && !dispatch?.remarks?.includes('[DestPlant:')) {
+    return null;
+  }
 
   let candidate = null;
   if (dispatch?.destination_plant) {
-    candidate = normalizePlant(dispatch.destination_plant);
+    candidate = matchExplicitPlant(dispatch.destination_plant);
   } else if (dispatch?.remarks) {
     const match = dispatch.remarks.match(/\[DestPlant:\s*([^\]]+)\]/i);
     if (match && match[1]) {
-      candidate = normalizePlant(match[1]);
+      candidate = matchExplicitPlant(match[1]);
     }
   }
 
-  // Try matching destination text
-  if (!candidate && dispatch?.destination) {
-    const norm = normalizePlant(dispatch.destination);
-    if (['E41 G2', 'D4', 'C116', 'F37'].includes(norm)) {
-      candidate = norm;
+  // Try matching destination text ONLY when it explicitly names an internal plant
+  if (!candidate && dispatch?.destination && explicitType !== 'party') {
+    const matched = matchExplicitPlant(dispatch.destination);
+    if (matched && ['E41 G2', 'D4', 'C116', 'F37'].includes(matched)) {
+      candidate = matched;
     }
   }
 
@@ -211,19 +222,22 @@ export function resolveDestinationPlant(dispatch) {
  * Resolve transfer status: 'in_transit' | 'received' | 'completed'
  */
 export function resolveTransferStatus(dispatch) {
-  // If explicitly received with receipt timestamp or received status with received_at
   if (dispatch?.received_at) {
     return 'received';
   }
-  if (dispatch?.transfer_status === 'received' && dispatch?.received_at) {
+  if (dispatch?.transfer_status === 'received') {
     return 'received';
   }
-  if (dispatch?.remarks?.includes('[TransferStatus: received]') && dispatch?.received_at) {
+  if (dispatch?.remarks?.includes('[TransferStatus: received]')) {
     return 'received';
   }
 
-  // If it's a confirmed dispatch with destination plant different from origin,
-  // it is ALWAYS in_transit until someone actually clicks Verify & Accept!
+  const explicitType = String(dispatch?.dispatch_type || '').toLowerCase().trim();
+  if (explicitType === 'party' && !dispatch?.destination_plant) {
+    return 'completed';
+  }
+
+  // Confirmed local transfer with destination plant different from origin is in_transit until verified & accepted
   const destPlant = resolveDestinationPlant(dispatch);
   const originPlant = normalizePlant(dispatch?.from_location);
   if (dispatch?.status === 'confirmed' && destPlant && destPlant !== originPlant) {

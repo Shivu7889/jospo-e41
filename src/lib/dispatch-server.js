@@ -6,6 +6,16 @@ import {
 } from './dispatch';
 
 /**
+ * Sanitizes user search input before interpolating into PostgREST .or() filters.
+ */
+export function sanitizePostgrestSearch(rawValue = '') {
+  return String(rawValue || '')
+    .replace(/[(),.*"\\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
  * Compute current Indian Financial Year suffix (e.g. "26-27" for Apr 2026 - Mar 2027) in IST
  */
 function getIndianFyCode() {
@@ -139,8 +149,9 @@ export function buildSerialEntriesFromItems(items = [], modelInfoById = new Map(
     const metaCode = typeof modelMeta === 'string' ? modelMeta : modelMeta?.code;
     const metaQrData = typeof modelMeta === 'object' ? modelMeta?.qr_data : '';
 
-    const defaultCode = (item.model_code || metaCode || '').trim();
-    const defaultQrData = (item.qr_data || metaQrData || defaultCode || '').trim();
+    // Always prefer authoritative DB model_code and qr_data to prevent client spoofing
+    const defaultCode = (metaCode || item.model_code || '').trim();
+    const defaultQrData = (metaQrData || item.qr_data || defaultCode || '').trim();
     const plant = item.loaded_plant || fallbackPlant;
 
     const qrBySn = new Map();
@@ -157,8 +168,8 @@ export function buildSerialEntriesFromItems(items = [], modelInfoById = new Map(
       const serialNumber = String(rawSn || '').replace(/^[#\-_\s]+/, '').trim().toUpperCase();
       if (!serialNumber) continue;
       const qrMeta = qrBySn.get(serialNumber) || {};
-      const code = String(qrMeta.model_code || defaultCode).trim();
-      const qrData = String(qrMeta.qr_data || defaultQrData).trim();
+      const code = String(metaCode || qrMeta.model_code || defaultCode).trim();
+      const qrData = String(metaQrData || qrMeta.qr_data || defaultQrData).trim();
       const rawQr = String(qrMeta.raw_qr || '').trim();
 
       const uniqueKey = formatQrSerialUniqueKey(qrData, code, serialNumber);
@@ -253,7 +264,7 @@ export async function checkCrossTruckSerialConflicts(adminDb, serialEntries = []
       .in('serial_number', serialNumbers)
       .eq('is_active', true)
       .neq('dispatches.status', 'cancelled')
-      .limit(20);
+      .limit(500);
     if (Array.isArray(snConflicts) && snConflicts.length > 0) {
       conflicts = [...(conflicts || []), ...snConflicts];
     }

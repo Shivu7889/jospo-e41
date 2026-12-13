@@ -49,10 +49,10 @@ export async function POST(request, { params }) {
       return NextResponse.json({ error: 'Dispatch not found' }, { status: 404 });
     }
 
-    // 2. Validate dispatch is a confirmed transfer
+    // 2. Validate dispatch is a confirmed local inter-plant transfer
     const destPlant = resolveDestinationPlant(dispatch);
     const dType = resolveDispatchType(dispatch);
-    if (dType !== 'local' && !destPlant) {
+    if (dType !== 'local' || !destPlant) {
       return NextResponse.json(
         { error: 'Only inter-plant stock transfers can be accepted into plant stock' },
         { status: 400 }
@@ -147,7 +147,7 @@ export async function POST(request, { params }) {
           .update({ remarks: updatedRemarks, updated_at: nowIso })
           .eq('id', id)
           .eq('status', 'confirmed')
-          .not('remarks', 'ilike', '%[TransferStatus: received]%')
+          .or('remarks.is.null,remarks.not.ilike.%[TransferStatus: received]%')
           .select('id')
           .maybeSingle();
         if (fbRes.error) throw fbRes.error;
@@ -163,7 +163,7 @@ export async function POST(request, { params }) {
         .update({ remarks: updatedRemarks, updated_at: nowIso })
         .eq('id', id)
         .eq('status', 'confirmed')
-        .not('remarks', 'ilike', '%[TransferStatus: received]%')
+        .or('remarks.is.null,remarks.not.ilike.%[TransferStatus: received]%')
         .select('id')
         .maybeSingle();
       if (fbRes.error) throw fbRes.error;
@@ -212,7 +212,9 @@ export async function POST(request, { params }) {
         await adminDb
           .from('dispatches')
           .update({
-            ...('transfer_status' in dispatch ? { transfer_status: 'in_transit', received_at: null, received_by: null } : {}),
+            ...('transfer_status' in dispatch
+              ? { transfer_status: 'in_transit', received_at: null, received_by: null, receipt_notes: null }
+              : {}),
             remarks: dispatch.remarks,
             updated_at: new Date().toISOString(),
           })

@@ -32,11 +32,21 @@ export async function POST(request, { params }) {
       );
     }
 
-    const { data: dispatch, error: fetchErr } = await adminDb
+    let { data: dispatch, error: fetchErr } = await adminDb
       .from('dispatches')
       .select('*, dispatch_items(id, model_id, quantity, loaded_plant)')
       .eq('id', id)
       .single();
+
+    if (fetchErr && (fetchErr.code === 'PGRST204' || fetchErr.code === '42703' || fetchErr.message?.includes('loaded_plant'))) {
+      const fbFetch = await adminDb
+        .from('dispatches')
+        .select('*, dispatch_items(id, model_id, quantity)')
+        .eq('id', id)
+        .single();
+      dispatch = fbFetch.data;
+      fetchErr = fbFetch.error;
+    }
 
     if (fetchErr || !dispatch) {
       return NextResponse.json({ success: false, error: 'Dispatch not found.' }, { status: 404 });
@@ -84,22 +94,47 @@ export async function POST(request, { params }) {
       );
     }
 
-    // Build reversal rows: restore deducted origin stock + reverse any destination transfer_in stock if transfer was received
-    const reversalRows = items.map((item) => {
-      const plant = item.loaded_plant
-        ? normalizePlant(item.loaded_plant)
-        : resolveItemLoadedPlant(item, dispatch) || fallbackPlant;
+    // Restore exact original dispatch stock deductions (falling back to dispatch_items if ledger rows absent)
+    const { data: dispatchStockRows } = await adminDb
+      .from('stock_transactions')
+      .select('model_id, quantity, plant, notes')
+      .eq('reference_id', id)
+      .eq('transaction_type', 'dispatch');
 
-      return {
-        model_id: item.model_id,
-        transaction_type: 'dispatch_reversal',
-        quantity: Math.abs(Number(item.quantity) || 0),
-        reference_id: id,
-        employee_id: employee.id,
-        plant,
-        notes: `Dispatch cancelled (${plant}): ${reason}`,
-      };
-    });
+    let reversalRows = [];
+    if (Array.isArray(dispatchStockRows) && dispatchStockRows.length > 0) {
+      reversalRows = dispatchStockRows
+        .filter((tx) => Number(tx.quantity) < 0)
+        .map((tx) => {
+          const notePlant = tx.notes?.match(/\[Plant:\s*([^\]]+)\]/i)?.[1];
+          const plant = normalizePlant(tx.plant || notePlant || fallbackPlant);
+          return {
+            model_id: tx.model_id,
+            transaction_type: 'dispatch_reversal',
+            quantity: Math.abs(Number(tx.quantity)),
+            reference_id: id,
+            employee_id: employee.id,
+            plant,
+            notes: `Dispatch cancelled (${plant}): ${reason}`,
+          };
+        });
+    } else {
+      reversalRows = items.map((item) => {
+        const plant = item.loaded_plant
+          ? normalizePlant(item.loaded_plant)
+          : resolveItemLoadedPlant(item, dispatch) || fallbackPlant;
+
+        return {
+          model_id: item.model_id,
+          transaction_type: 'dispatch_reversal',
+          quantity: Math.abs(Number(item.quantity) || 0),
+          reference_id: id,
+          employee_id: employee.id,
+          plant,
+          notes: `Dispatch cancelled (${plant}): ${reason}`,
+        };
+      });
+    }
 
     if (isLocalTransfer && transferStatus === 'received' && destPlant) {
       for (const item of items) {
@@ -115,23 +150,27 @@ export async function POST(request, { params }) {
       }
     }
 
-    // Also reverse any prior co-load offloaded transfer_in credits tied to this dispatch
+    // Also reverse any co-load offloaded transfer_in credits (or fallback adjustment Transfer-In rows) tied to this dispatch
     const { data: transferInRows } = await adminDb
       .from('stock_transactions')
-      .select('model_id, quantity, plant')
+      .select('model_id, quantity, plant, transaction_type, notes')
       .eq('reference_id', id)
-      .eq('transaction_type', 'transfer_in');
+      .in('transaction_type', ['transfer_in', 'adjustment']);
 
     if (Array.isArray(transferInRows) && transferInRows.length > 0 && !(isLocalTransfer && transferStatus === 'received')) {
       for (const tRow of transferInRows) {
-        if (Number(tRow.quantity) > 0) {
+        const isTransferCredit =
+          tRow.transaction_type === 'transfer_in' ||
+          (tRow.transaction_type === 'adjustment' && String(tRow.notes || '').includes('[Transfer-In]'));
+        if (isTransferCredit && Number(tRow.quantity) > 0) {
+          const notePlant = tRow.notes?.match(/\[Plant:\s*([^\]]+)\]/i)?.[1];
           reversalRows.push({
             model_id: tRow.model_id,
             transaction_type: 'dispatch_reversal',
             quantity: -Math.abs(Number(tRow.quantity)),
             reference_id: id,
             employee_id: employee.id,
-            plant: normalizePlant(tRow.plant || fallbackPlant),
+            plant: normalizePlant(tRow.plant || notePlant || fallbackPlant),
             notes: `Co-load offloaded stock reversed on cancellation: ${reason}`,
           });
         }

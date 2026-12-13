@@ -50,6 +50,18 @@ export async function POST(request, { params }) {
     if (items.length === 0) {
       return NextResponse.json({ error: 'No items in dispatch to confirm' }, { status: 400 });
     }
+    for (const it of items) {
+      const q = Number(it.quantity);
+      if (!Number.isInteger(q) || q <= 0) {
+        return NextResponse.json({ error: 'Dispatch contains invalid item quantity.' }, { status: 400 });
+      }
+      if (!isOwnerOrAdmin && employee.plant && it.loaded_plant && normalizePlant(it.loaded_plant) !== normalizePlant(employee.plant)) {
+        return NextResponse.json(
+          { error: `Unauthorized: Item plant (${normalizePlant(it.loaded_plant)}) does not match your plant (${normalizePlant(employee.plant)}).` },
+          { status: 403 }
+        );
+      }
+    }
 
     // 2. Atomically claim draft -> confirmed BEFORE inserting stock transactions (prevents double deduction race)
     const nowIso = new Date().toISOString();
@@ -101,7 +113,7 @@ export async function POST(request, { params }) {
     const stockEntries = items.map((it) => ({
       model_id: it.model_id,
       transaction_type: 'dispatch',
-      quantity: -Math.abs(Number(it.quantity) || 1),
+      quantity: -Math.abs(Number(it.quantity)),
       reference_id: id,
       employee_id: employeeId,
       plant: it.loaded_plant ? normalizePlant(it.loaded_plant) : originPlant,
@@ -122,7 +134,12 @@ export async function POST(request, { params }) {
       // Roll back status claim if stock insertion failed
       await adminDb
         .from('dispatches')
-        .update({ status: 'draft', confirmed_at: null, updated_at: new Date().toISOString() })
+        .update({
+          status: 'draft',
+          confirmed_at: null,
+          ...('transfer_status' in dispatch ? { transfer_status: dispatch.transfer_status || null } : {}),
+          updated_at: new Date().toISOString(),
+        })
         .eq('id', id)
         .eq('status', 'confirmed');
       console.error('Failed to record dispatch stock transactions:', stockErr);

@@ -4,12 +4,12 @@
  * and Multi-Plant Co-Loading (Shared Vehicle across E41, D4, C116)
  */
 
-import { normalizePlant, resolveModelManufacturingPlant, resolveDestinationPlant, ALL_PLANTS_ID } from './plants';
+import { normalizePlant, matchExplicitPlant, resolveModelManufacturingPlant, resolveDestinationPlant, ALL_PLANTS_ID } from './plants';
 
 export function resolveDispatchType(dispatch) {
   const fromPlant = dispatch?.from_location ? normalizePlant(dispatch.from_location) : null;
   const dest = dispatch?.destination_plant || dispatch?.destination;
-  const destNorm = dest ? normalizePlant(dest) : null;
+  const destNorm = dest ? matchExplicitPlant(dest) : null;
 
   // An inter-plant transfer CANNOT have the same origin and destination plant
   if (fromPlant && destNorm && fromPlant === destNorm) {
@@ -21,7 +21,7 @@ export function resolveDispatchType(dispatch) {
     if (dt === 'local') return 'local';
     if (dt === 'party') return 'party';
   }
-  // Check if destination is another internal manufacturing plant
+  // Check if destination explicitly names another internal manufacturing plant
   if (destNorm && ['E41 G2', 'D4', 'C116', 'F37'].includes(destNorm)) {
     return 'local';
   }
@@ -126,7 +126,7 @@ export function resolveItemLoadedPlant(item, dispatch) {
     if (d4Match && d4Match[1].includes(item.model_id)) return 'D4';
     const c116Match = dispatch.remarks.match(/\[Loaded_C116:\s*([^\]]+)\]/i);
     if (c116Match && c116Match[1].includes(item.model_id)) return 'C116';
-    const e41Match = dispatch.remarks.match(/\[Loaded_E41:\s*([^\]]+)\]/i);
+    const e41Match = dispatch.remarks.match(/\[Loaded_E41(?:\s*G2)?:\s*([^\]]+)\]/i);
     if (e41Match && e41Match[1].includes(item.model_id)) return 'E41 G2';
   }
   // If model's known manufacturing plant matches second_plant or third_plant of this co-loading dispatch:
@@ -267,6 +267,9 @@ export function cleanDispatchRemarks(remarks) {
   if (!remarks) return '';
   return remarks
     .replace(/\[Type:\s*(Local|Party)\]/gi, '')
+    .replace(/\[Plant:\s*[^\]]+\]/gi, '')
+    .replace(/\[DestPlant:\s*[^\]]+\]/gi, '')
+    .replace(/\[TransferStatus:\s*[^\]]+\]/gi, '')
     .replace(/\[CoLoading:\s*(true|false)\]/gi, '')
     .replace(/\[NextPlant:\s*[^\]]+\]/gi, '')
     .replace(/\[CoLoadingStatus:\s*[^\]]+\]/gi, '')
@@ -274,6 +277,8 @@ export function cleanDispatchRemarks(remarks) {
     .replace(/\[ThirdPlant:\s*[^\]]+\]/gi, '')
     .replace(/\[Loaded_[^:]+:\s*[^\]]+\]/gi, '')
     .replace(/\[ERP_META:[^\]]+\]/gi, '')
+    .replace(/^\s+/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
 

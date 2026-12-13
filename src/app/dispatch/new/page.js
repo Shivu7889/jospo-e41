@@ -23,6 +23,10 @@ import {
   cleanDispatchRemarks,
   resolveDispatchLogistics,
   resolveDispatchSerialsList,
+  isCoLoadingDispatch,
+  resolveCoLoadingStatus,
+  resolveNextLoadingPlant,
+  resolveItemLoadedPlant,
   buildUnitUniquenessKeys,
   formatQrSerialUniqueKey,
 } from '@/lib/dispatch';
@@ -178,6 +182,10 @@ function NewDispatchContent() {
   const todayStr = useMemo(() => getTodayIST(), []);
   const [vehicleNumber, setVehicleNumber] = useState('');
   const [fromLocation, setFromLocation] = useState(defaultPlant);
+  const fromLocationRef = useRef(fromLocation);
+  useEffect(() => {
+    fromLocationRef.current = fromLocation;
+  }, [fromLocation]);
   const [destination, setDestination] = useState('');
   const [dispatchDate, setDispatchDate] = useState(todayStr);
   const [remarks, setRemarks] = useState('');
@@ -441,7 +449,7 @@ function NewDispatchContent() {
     try {
       let loadedModels = [];
       let loadedStocks = {};
-      const plantToLoad = normalizePlant(targetPlant || fromLocation);
+      const plantToLoad = normalizePlant(targetPlant || fromLocationRef.current);
 
       // 1. Try fetching via API stock route scoped to the origin plant
       try {
@@ -561,10 +569,17 @@ function NewDispatchContent() {
     } catch (err) {
       console.error('Error preloading models & stock:', err);
     }
-  }, [supabase, fromLocation]);
+  }, [supabase]);
 
-  // Load existing draft if editing
+  const loadedEditIdRef = useRef(null);
+  const [editSecondPlant, setEditSecondPlant] = useState(null);
+  const [editThirdPlant, setEditThirdPlant] = useState(null);
+  const [editCoLoadingStatus, setEditCoLoadingStatus] = useState('not_applicable');
+
+  // Load existing draft/confirmed dispatch if editing
   const loadExistingDraft = useCallback(async (id) => {
+    if (!id || loadedEditIdRef.current === id) return;
+    loadedEditIdRef.current = id;
     try {
       setLoadingInitial(true);
       const res = await fetch(`/api/dispatch/${encodeURIComponent(id)}`);
@@ -573,6 +588,12 @@ function NewDispatchContent() {
       const dispatch = json.data;
       if (!dispatch) throw new Error('Dispatch record not found');
 
+      if (dispatch.status === 'cancelled') {
+        showToast('Cancelled dispatches cannot be edited.', 'warning');
+        router.push('/dispatch');
+        return;
+      }
+
       const isAdmin = employee?.role === 'admin' || employee?.role === 'owner';
       if (dispatch.status !== 'draft' && !isAdmin) {
         showToast('Only draft dispatches can be edited.', 'warning');
@@ -580,15 +601,26 @@ function NewDispatchContent() {
         return;
       }
 
+      const normalizedDispatchPlant = normalizePlant(dispatch.from_location || 'E41 G2');
       setExistingDispatchStatus(dispatch.status);
       setDispatchType(resolveDispatchType(dispatch));
 
       setVehicleNumber(dispatch.vehicle_number || '');
-      setFromLocation(dispatch.from_location || 'Jospo E41');
+      setFromLocation(normalizedDispatchPlant);
+      loadModelsAndStock(normalizedDispatchPlant);
       setDestination(dispatch.destination || '');
       setDispatchDate(dispatch.dispatch_date || todayStr);
       const rawCleanRemarks = cleanDispatchRemarks(dispatch.remarks) || '';
       setRemarks(rawCleanRemarks.split('Verified Box Serials:')[0].trim());
+
+      // Restore co-loading flags so Admin/Owner edits don't destroy multi-plant routing
+      const existingCoLoad = isCoLoadingDispatch(dispatch);
+      setIsCoLoading(existingCoLoad);
+      setEditCoLoadingStatus(existingCoLoad ? resolveCoLoadingStatus(dispatch) : 'not_applicable');
+      setEditSecondPlant(dispatch.second_plant || null);
+      setEditThirdPlant(dispatch.third_plant || null);
+      const resolvedNext = resolveNextLoadingPlant(dispatch);
+      if (resolvedNext) setNextLoadingPlant(resolvedNext);
 
       // Restore Party Master & Logistics fields
       const log = resolveDispatchLogistics(dispatch);
@@ -645,7 +677,7 @@ function NewDispatchContent() {
       scannedUnitIdsRef.current = new Set(restoredUnitKeys);
       setScannedUnitIds(new Set(restoredUnitKeys));
 
-      // Load items
+      // Load items preserving each item's loaded_plant
       const loadedItems = (dispatch.dispatch_items || []).map((di) => {
         const mCode = di.cooler_models?.code || di.model_id;
         return {
@@ -654,6 +686,7 @@ function NewDispatchContent() {
           model_code: mCode,
           qr_data: di.cooler_models?.qr_data || mCode,
           quantity: di.quantity,
+          loaded_plant: resolveItemLoadedPlant(di, dispatch),
           available_stock: 0, // Will be updated by stockMap
           scanned_serials: serialsByCode[mCode] || [],
           scanned_qrs: qrsByCode[mCode] || [],
@@ -664,25 +697,27 @@ function NewDispatchContent() {
       // Auto move to step 2 if editing an existing dispatch
       setCurrentStep(2);
     } catch (err) {
+      loadedEditIdRef.current = null;
       console.error('Error loading dispatch:', err);
       showToast(err.message || 'Failed to load dispatch', 'error');
       router.push('/dispatch');
     } finally {
       setLoadingInitial(false);
     }
-  }, [supabase, showToast, router, todayStr, employee]);
+  }, [loadModelsAndStock, showToast, router, todayStr, employee]);
 
   // Initial data loading and active plant sync
   useEffect(() => {
+    if (editId) {
+      loadExistingDraft(editId);
+      return;
+    }
     if (activePlant && activePlant !== ALL_PLANTS_ID) {
       const plantId = normalizePlant(activePlant);
       setFromLocation(plantId);
       loadModelsAndStock(plantId);
     } else {
       loadModelsAndStock();
-    }
-    if (editId) {
-      loadExistingDraft(editId);
     }
   }, [editId, activePlant, loadModelsAndStock, loadExistingDraft]);
 
@@ -698,10 +733,10 @@ function NewDispatchContent() {
     }
   }, [stockMap]);
 
-  // Countdown timer on success redirect
+  // Countdown timer on success redirect (pauses automatically while Delivery Challan modal is open)
   useEffect(() => {
     let timer;
-    if (submissionSuccess) {
+    if (submissionSuccess && !showChallanModal) {
       timer = setInterval(() => {
         setCountdown((prev) => {
           if (prev <= 1) {
@@ -714,11 +749,11 @@ function NewDispatchContent() {
       }, 1000);
     }
     return () => clearInterval(timer);
-  }, [submissionSuccess, router]);
+  }, [submissionSuccess, showChallanModal, router]);
 
-  // Restore persistent draft on mount (survives tab close / accidental navigation / battery death)
+  // Restore persistent draft on mount (skip when editing existing dispatch or loading from a plan)
   useEffect(() => {
-    if (editId) {
+    if (editId || planIdParam) {
       isDraftInitializedRef.current = true;
       return;
     }
@@ -1392,8 +1427,11 @@ function NewDispatchContent() {
   // QR Scan Handler (supports Gun 1 Add/Load, Gun 2 Subtract/Remove, and Camera QR)
   const handleScan = async (qrData, options = {}) => {
     const { source = 'camera', fromQueue = false } = options;
+    if (scannerArmed === false) {
+      return false;
+    }
     const { operation: prefixOp, cleanCode } = extractScanOperation(qrData);
-    if (!cleanCode) return;
+    if (!cleanCode) return true;
 
     const effectiveOp = prefixOp || scanOperationModeRef.current || 'add';
 
@@ -1406,14 +1444,14 @@ function NewDispatchContent() {
         lastRawScanRef.current.op === effectiveOp &&
         nowMs - lastRawScanRef.current.time < rawBounceMs
       ) {
-        return;
+        return true;
       }
       lastRawScanRef.current = { code: cleanCode, op: effectiveOp, time: nowMs };
     }
 
-    // Mutex: Prevent concurrent / rapid double executions
+    // Mutex: Return false when busy so queued drains retry instead of dropping scans
     if (isProcessingScanRef.current) {
-      return;
+      return false;
     }
     isProcessingScanRef.current = true;
 
@@ -1454,19 +1492,26 @@ function NewDispatchContent() {
 
       const { matchedModel, modelCode, uniqueId, serialNumber, isUnique } = parsed;
 
-      // Resolve database row (or matchedModel fallback)
+      // Resolve real database row (never submit synthetic 'local-model-*' fallback IDs)
       let model = modelsCatalog.find((m) => m.code === modelCode || m.id === matchedModel.id);
-      if (!model) {
+      if (!model || String(model.id).startsWith('local-model-')) {
         try {
           const { data: dbModel } = await supabase
             .from('cooler_models')
             .select('*')
             .eq('code', modelCode)
-            .single();
-          model = dbModel || matchedModel;
+            .maybeSingle();
+          if (dbModel?.id) {
+            model = dbModel;
+          }
         } catch (err) {
-          model = matchedModel;
+          console.warn('Could not resolve model UUID:', err);
         }
+      }
+      if (!model || String(model.id).startsWith('local-model-')) {
+        playRejectTone();
+        showToast(`Database me model "${modelCode}" verify nahi hua. Internet check karke reload karein.`, 'error');
+        return;
       }
 
       // ==================== GUN 2: SUBTRACT / REMOVE BOX ====================
@@ -1970,6 +2015,10 @@ function NewDispatchContent() {
           }
         }
       } else if (e.key.length === 1) {
+        if (e.key === ' ') {
+          // Prevent Space key inside barcode data from clicking a focused button
+          e.preventDefault();
+        }
         if (now - lastKeyTimeRef.current > 300) {
           barcodeBufferRef.current = e.key;
         } else {
@@ -2079,9 +2128,8 @@ function NewDispatchContent() {
     });
   };
 
-  // Set quantity directly
+  // Set quantity directly (allow empty & intermediate typing; truncate excess serials on blur)
   const handleSetExactQuantity = (modelId, newQty) => {
-    // Allow empty string so user can clear and retype
     if (newQty === '' || newQty === undefined) {
       setItems((prev) =>
         prev.map((it) => (it.model_id === modelId ? { ...it, quantity: '' } : it))
@@ -2091,8 +2139,16 @@ function NewDispatchContent() {
     const val = parseInt(newQty, 10);
     if (isNaN(val) || val < 0) return;
     setItems((prev) =>
+      prev.map((item) => (item.model_id === modelId ? { ...item, quantity: val } : item))
+    );
+  };
+
+  const handleBlurQuantity = (modelId) => {
+    setItems((prev) =>
       prev.map((item) => {
         if (item.model_id !== modelId) return item;
+        let val = parseInt(item.quantity, 10);
+        if (isNaN(val) || val < 1) val = 1;
         let nextSerials = item.scanned_serials || [];
         let nextQrs = item.scanned_qrs || [];
         if (nextSerials.length > val) {
@@ -2238,8 +2294,10 @@ function NewDispatchContent() {
             dispatch_date: dispatchDate,
             dispatch_type: dispatchType,
             is_coloading: isCoLoad,
-            next_loading_plant: nextPlant,
-            coloading_status: isCoLoad ? 'part_loaded' : 'not_applicable',
+            next_loading_plant: isCoLoad && (editCoLoadingStatus || 'part_loaded') === 'part_loaded' ? nextPlant : null,
+            coloading_status: isCoLoad ? (editCoLoadingStatus || 'part_loaded') : 'not_applicable',
+            second_plant: isCoLoad ? editSecondPlant : null,
+            third_plant: isCoLoad ? editThirdPlant : null,
             party_id: dispatchType === 'party' ? partyId : null,
             party_gstin: dispatchType === 'party' ? partyGstin : '',
             party_phone: dispatchType === 'party' ? partyPhone : '',
@@ -2258,7 +2316,7 @@ function NewDispatchContent() {
               model_code: item.model_code,
               qr_data: item.qr_data || '',
               quantity: parseInt(item.quantity, 10) || 1,
-              loaded_plant: originPlant,
+              loaded_plant: item.loaded_plant || originPlant,
               scanned_serials: item.scanned_serials || [],
               scanned_qrs: item.scanned_qrs || [],
             })),
@@ -2322,9 +2380,9 @@ function NewDispatchContent() {
           localStorage.removeItem(DISPATCH_DRAFT_KEY);
           sessionStorage.removeItem('jospo_cached_dispatches');
           sessionStorage.removeItem('jospo_dashboard_cache');
-          sessionStorage.removeItem('jospo_cached_stock_list');
-          sessionStorage.removeItem('jospo_cached_stock_stats');
-          sessionStorage.removeItem('jospo_cached_stock_ledger');
+          Object.keys(sessionStorage).forEach((k) => {
+            if (k.startsWith('jospo_cached_stock_')) sessionStorage.removeItem(k);
+          });
         }
       } catch (e) {}
 
@@ -2439,8 +2497,10 @@ function NewDispatchContent() {
             dispatch_date: dispatchDate,
             dispatch_type: dispatchType,
             is_coloading: isCoLoad,
-            next_loading_plant: nextPlant,
-            coloading_status: isCoLoad ? 'part_loaded' : 'not_applicable',
+            next_loading_plant: isCoLoad && (editCoLoadingStatus || 'part_loaded') === 'part_loaded' ? nextPlant : null,
+            coloading_status: isCoLoad ? (editCoLoadingStatus || 'part_loaded') : 'not_applicable',
+            second_plant: isCoLoad ? editSecondPlant : null,
+            third_plant: isCoLoad ? editThirdPlant : null,
             party_id: dispatchType === 'party' ? partyId : null,
             party_gstin: dispatchType === 'party' ? partyGstin : '',
             party_phone: dispatchType === 'party' ? partyPhone : '',
@@ -2459,7 +2519,7 @@ function NewDispatchContent() {
               model_code: item.model_code,
               qr_data: item.qr_data || '',
               quantity: parseInt(item.quantity, 10) || 1,
-              loaded_plant: originPlant,
+              loaded_plant: item.loaded_plant || originPlant,
               scanned_serials: item.scanned_serials || [],
               scanned_qrs: item.scanned_qrs || [],
             })),
@@ -2532,9 +2592,9 @@ function NewDispatchContent() {
           localStorage.removeItem(DISPATCH_DRAFT_KEY);
           sessionStorage.removeItem('jospo_cached_dispatches');
           sessionStorage.removeItem('jospo_dashboard_cache');
-          sessionStorage.removeItem('jospo_cached_stock_list');
-          sessionStorage.removeItem('jospo_cached_stock_stats');
-          sessionStorage.removeItem('jospo_cached_stock_ledger');
+          Object.keys(sessionStorage).forEach((k) => {
+            if (k.startsWith('jospo_cached_stock_')) sessionStorage.removeItem(k);
+          });
         }
       } catch (e) {}
 
@@ -2585,164 +2645,186 @@ function NewDispatchContent() {
   // SUCCESS SCREEN
   if (submissionSuccess) {
     return (
-      <div className="max-w-xl mx-auto py-12 px-4 text-center">
-        <div className="card p-8 shadow-2xl border-emerald-200">
-          <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center text-3xl mx-auto mb-4 animate-bounce">
-            ✓
-          </div>
-          <h2 className="text-2xl font-extrabold text-gray-900 mb-1">
-            {submissionSuccess.isCoLoading ? 'Part-Load Dispatched & Routed!' : 'Dispatch Confirmed!'}
-          </h2>
-          <p className="text-sm text-gray-600 mb-6">
-            {submissionSuccess.isCoLoading
-              ? `Origin stock deducted. Vehicle is now routed to ${submissionSuccess.nextLoadingPlant} Plant to load remaining models.`
-              : 'Stock ledger has been atomically updated and vehicle record is locked.'}
-          </p>
+      <>
+        <div className={showChallanModal ? 'max-w-xl mx-auto py-12 px-4 text-center print:hidden' : 'max-w-xl mx-auto py-12 px-4 text-center'}>
+          <div className="card p-8 shadow-2xl border-emerald-200">
+            <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center text-3xl mx-auto mb-4 animate-bounce">
+              ✓
+            </div>
+            <h2 className="text-2xl font-extrabold text-gray-900 mb-1">
+              {submissionSuccess.isCoLoading ? 'Part-Load Dispatched & Routed!' : 'Dispatch Confirmed!'}
+            </h2>
+            <p className="text-sm text-gray-600 mb-6">
+              {submissionSuccess.isCoLoading
+                ? `Origin stock deducted. Vehicle is now routed to ${submissionSuccess.nextLoadingPlant} Plant to load remaining models.`
+                : 'Stock ledger has been atomically updated and vehicle record is locked.'}
+            </p>
 
-          <div className="bg-gray-50 border border-gray-200 rounded-2xl p-4 text-left text-sm space-y-2.5 mb-6">
-            {submissionSuccess.challanNumber && (
-              <div className="flex justify-between">
-                <span className="text-gray-500">Challan No:</span>
-                <span className="font-mono font-bold text-primary-700">{submissionSuccess.challanNumber}</span>
+            <div className="bg-gray-50 border border-gray-200 rounded-2xl p-4 text-left text-sm space-y-2.5 mb-6">
+              {submissionSuccess.challanNumber && (
+                <div className="flex justify-between">
+                  <span className="text-gray-500">Challan No:</span>
+                  <span className="font-mono font-bold text-primary-700">{submissionSuccess.challanNumber}</span>
+                </div>
+              )}
+              <div className="flex justify-between items-center">
+                <span className="text-gray-500">Dispatch Category:</span>
+                <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold ${
+                  submissionSuccess.dispatchType === 'local' ? 'bg-amber-100 text-amber-800' : 'bg-blue-100 text-blue-800'
+                }`}>
+                  {submissionSuccess.dispatchType === 'local' ? '🏭 Local Dispatch (Other Plant)' : '🏢 Party Dispatch'}
+                </span>
               </div>
-            )}
-            <div className="flex justify-between items-center">
-              <span className="text-gray-500">Dispatch Category:</span>
-              <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold ${
-                submissionSuccess.dispatchType === 'local' ? 'bg-amber-100 text-amber-800' : 'bg-blue-100 text-blue-800'
-              }`}>
-                {submissionSuccess.dispatchType === 'local' ? '🏭 Local Dispatch (Other Plant)' : '🏢 Party Dispatch'}
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-gray-500">Vehicle Number:</span>
-              <span className="font-mono font-bold text-gray-900">{submissionSuccess.vehicleNumber}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-gray-500">{submissionSuccess.dispatchType === 'local' ? 'Destination Plant:' : 'Destination:'}</span>
-              <span className="font-semibold text-gray-900">{submissionSuccess.destination}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-gray-500">Total Units Loaded:</span>
-              <span className="font-bold text-emerald-700">{submissionSuccess.totalQty} coolers</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-gray-500">Models Loaded:</span>
-              <span className="font-semibold text-gray-800">{submissionSuccess.itemsCount} model types</span>
-            </div>
-            {submissionSuccess.isCoLoading && (
-              <div className="pt-2 border-t border-gray-200">
-                <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-center space-x-2">
-                  <span className="text-lg">🚚</span>
-                  <div>
-                    <span className="font-bold block">Next Stop: {submissionSuccess.nextLoadingPlant} Plant</span>
-                    <span className="text-[11px] text-amber-800">
-                      Gaadi abhi {submissionSuccess.nextLoadingPlant} plant par jayegi aur baaki cooler models wahan load honge.
-                    </span>
+              <div className="flex justify-between">
+                <span className="text-gray-500">Vehicle Number:</span>
+                <span className="font-mono font-bold text-gray-900">{submissionSuccess.vehicleNumber}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-500">{submissionSuccess.dispatchType === 'local' ? 'Destination Plant:' : 'Destination:'}</span>
+                <span className="font-semibold text-gray-900">{submissionSuccess.destination}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-500">Total Units Loaded:</span>
+                <span className="font-bold text-emerald-700">{submissionSuccess.totalQty} coolers</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-500">Models Loaded:</span>
+                <span className="font-semibold text-gray-800">{submissionSuccess.itemsCount} model types</span>
+              </div>
+              {submissionSuccess.isCoLoading && (
+                <div className="pt-2 border-t border-gray-200">
+                  <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-center space-x-2">
+                    <span className="text-lg">🚚</span>
+                    <div>
+                      <span className="font-bold block">Next Stop: {submissionSuccess.nextLoadingPlant} Plant</span>
+                      <span className="text-[11px] text-amber-800">
+                        Gaadi abhi {submissionSuccess.nextLoadingPlant} plant par jayegi aur baaki cooler models wahan load honge.
+                      </span>
+                    </div>
                   </div>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
+
+            <p className="text-xs text-gray-500 mb-6">
+              {showChallanModal ? (
+                <span>Auto-redirect paused while Delivery Challan is open.</span>
+              ) : (
+                <>Redirecting to dispatch dashboard in <strong className="text-primary-600">{countdown}</strong> seconds...</>
+              )}
+            </p>
+
+            <div className="flex flex-col sm:flex-row gap-3 justify-center">
+              <button
+                type="button"
+                onClick={() => setShowChallanModal(true)}
+                className="btn-success text-sm py-2 px-5 inline-flex items-center justify-center space-x-1.5 font-bold shadow-md"
+              >
+                <span>🖨️ Print Delivery Challan</span>
+              </button>
+              <Link href="/dispatch" className="btn-primary text-sm py-2 px-5 text-center">
+                Go to Dispatch List
+              </Link>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowChallanModal(false);
+                  setCountdown(3);
+                  setSubmissionSuccess(null);
+                  setItems([]);
+                  scannedUnitIdsRef.current.clear();
+                  setScannedUnitIds(new Set());
+                  barcodeBufferRef.current = '';
+                  setLastScannedFeedback(null);
+                  setLastScannedModel(null);
+                  setIsCoLoading(false);
+                  setNextLoadingPlant(getOtherPlants(fromLocation)[0]?.id || 'D4');
+                  setLinkedPlanId(null);
+                  setActivePlanData(null);
+                  setVehicleNumber('');
+                  setDestination('');
+                  setPartyId(null);
+                  setPartyGstin('');
+                  setPartyPhone('');
+                  setPartyCity('');
+                  setPartyAddress('');
+                  setDriverName('');
+                  setDriverPhone('');
+                  setTransporterName('');
+                  setLrNumber('');
+                  setEwayBillNo('');
+                  setInvoiceNumber('');
+                  setSealNumber('');
+                  setRemarks('');
+                  setDispatchType('party');
+                  setCurrentStep(1);
+                }}
+                className="btn-secondary text-sm py-2 px-5"
+              >
+                Scan Another Vehicle
+              </button>
+            </div>
           </div>
-
-          <p className="text-xs text-gray-500 mb-6">
-            Redirecting to dispatch dashboard in <strong className="text-primary-600">{countdown}</strong> seconds...
-          </p>
-
-          <div className="flex flex-col sm:flex-row gap-3 justify-center">
-            <button
-              type="button"
-              onClick={() => setShowChallanModal(true)}
-              className="btn-success text-sm py-2 px-5 inline-flex items-center justify-center space-x-1.5 font-bold shadow-md"
-            >
-              <span>🖨️ Print Delivery Challan</span>
-            </button>
-            <Link href="/dispatch" className="btn-primary text-sm py-2 px-5 text-center">
-              Go to Dispatch List
-            </Link>
-            <button
-              type="button"
-              onClick={() => {
-                setSubmissionSuccess(null);
-                setItems([]);
-                setVehicleNumber('');
-                setDestination('');
-                setPartyId(null);
-                setPartyGstin('');
-                setPartyPhone('');
-                setPartyCity('');
-                setPartyAddress('');
-                setDriverName('');
-                setDriverPhone('');
-                setTransporterName('');
-                setLrNumber('');
-                setEwayBillNo('');
-                setInvoiceNumber('');
-                setSealNumber('');
-                setRemarks('');
-                setDispatchType('party');
-                setCurrentStep(1);
-              }}
-              className="btn-secondary text-sm py-2 px-5"
-            >
-              Scan Another Vehicle
-            </button>
-          </div>
-
-          {showChallanModal && (
-            <DeliveryChallanModal
-              dispatch={{
-                id: submissionSuccess.dispatchId,
-                challan_number: submissionSuccess.challanNumber,
-                dispatch_type: submissionSuccess.dispatchType,
-                vehicle_number: submissionSuccess.vehicleNumber,
-                destination: submissionSuccess.destination,
-                dispatch_date: dispatchDate,
-                from_location: fromLocation,
-                driver_name: driverName,
-                driver_phone: driverPhone,
-                transporter_name: transporterName,
-                lr_number: lrNumber,
-                eway_bill_no: ewayBillNo,
-                invoice_number: invoiceNumber,
-                seal_number: sealNumber,
-                parties: {
-                  id: partyId,
-                  name: submissionSuccess.destination,
-                  gstin: partyGstin,
-                  phone: partyPhone,
-                  city: partyCity,
-                  address: partyAddress,
-                },
-                employees: employee,
-                dispatch_items: items.map((it) => ({
-                  id: it.model_id,
-                  quantity: it.quantity,
-                  cooler_models: { code: it.model_code, name: it.model_name },
-                })),
-                dispatch_serials: items.flatMap((it) => {
-                  const qrMapBySn = new Map((it.scanned_qrs || []).map((q) => [q.serial_number, q]));
-                  return (it.scanned_serials || []).map((sn) => {
-                    const qrEntry = qrMapBySn.get(sn);
-                    const qrData = qrEntry?.qr_data || it.qr_data || '';
-                    const rawQr = qrEntry?.raw_qr || '';
-                    return {
-                      model_code: it.model_code,
-                      qr_data: qrData,
-                      raw_qr: rawQr,
-                      serial_number: sn,
-                      unique_key: formatQrSerialUniqueKey(qrData, it.model_code, sn) || `${it.model_code}::${sn}`,
-                      is_active: true,
-                    };
-                  });
-                }),
-                remarks,
-              }}
-              onClose={() => setShowChallanModal(false)}
-            />
-          )}
         </div>
-      </div>
+
+        {showChallanModal && (
+          <DeliveryChallanModal
+            dispatch={{
+              id: submissionSuccess.dispatchId,
+              challan_number: submissionSuccess.challanNumber,
+              dispatch_type: submissionSuccess.dispatchType,
+              is_coloading: submissionSuccess.isCoLoading,
+              coloading_status: submissionSuccess.isCoLoading ? 'part_loaded' : 'not_applicable',
+              next_loading_plant: submissionSuccess.nextLoadingPlant || null,
+              vehicle_number: submissionSuccess.vehicleNumber,
+              destination: submissionSuccess.destination,
+              dispatch_date: dispatchDate,
+              from_location: fromLocation,
+              driver_name: driverName,
+              driver_phone: driverPhone,
+              transporter_name: transporterName,
+              lr_number: lrNumber,
+              eway_bill_no: ewayBillNo,
+              invoice_number: invoiceNumber,
+              seal_number: sealNumber,
+              parties: {
+                id: partyId,
+                name: submissionSuccess.destination,
+                gstin: partyGstin,
+                phone: partyPhone,
+                city: partyCity,
+                address: partyAddress,
+              },
+              employees: employee,
+              dispatch_items: items.map((it) => ({
+                id: it.model_id,
+                quantity: it.quantity,
+                loaded_plant: it.loaded_plant || fromLocation,
+                cooler_models: { code: it.model_code, name: it.model_name },
+              })),
+              dispatch_serials: items.flatMap((it) => {
+                const qrMapBySn = new Map((it.scanned_qrs || []).map((q) => [q.serial_number, q]));
+                return (it.scanned_serials || []).map((sn) => {
+                  const qrEntry = qrMapBySn.get(sn);
+                  const qrData = qrEntry?.qr_data || it.qr_data || '';
+                  const rawQr = qrEntry?.raw_qr || '';
+                  return {
+                    model_code: it.model_code,
+                    qr_data: qrData,
+                    raw_qr: rawQr,
+                    serial_number: sn,
+                    unique_key: formatQrSerialUniqueKey(qrData, it.model_code, sn) || `${it.model_code}::${sn}`,
+                    loaded_plant: it.loaded_plant || fromLocation,
+                    is_active: true,
+                  };
+                });
+              }),
+              remarks,
+            }}
+            onClose={() => setShowChallanModal(false)}
+          />
+        )}
+      </>
     );
   }
 
@@ -3090,6 +3172,16 @@ function NewDispatchContent() {
                           key={p.id}
                           type="button"
                           onClick={() => {
+                            if (normalizePlant(fromLocation) !== p.id && items.length > 0 && !editId) {
+                              setItems([]);
+                              scannedUnitIdsRef.current.clear();
+                              setScannedUnitIds(new Set());
+                              setLastScannedFeedback(null);
+                              setLastScannedModel(null);
+                            }
+                            if (p.id === 'F37') {
+                              disarmScanner?.({ clearQueue: false });
+                            }
                             setFromLocation(p.id);
                             loadModelsAndStock(p.id);
                             if (dispatchType === 'local' && normalizePlant(destination) === p.id) {
@@ -4173,7 +4265,10 @@ function NewDispatchContent() {
                 {entryMode === 'scan' && (
                   <button
                     type="button"
-                    onClick={() => setEntryMode('manual')}
+                    onClick={() => {
+                      disarmScanner?.({ clearQueue: false });
+                      setEntryMode('manual');
+                    }}
                     className="text-xs text-indigo-700 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 font-bold py-1 px-2.5 rounded-lg transition-colors"
                   >
                     + Add Manually
@@ -4182,7 +4277,10 @@ function NewDispatchContent() {
                 {entryMode === 'manual' && (
                   <button
                     type="button"
-                    onClick={() => setEntryMode('scan')}
+                    onClick={() => {
+                      armScanner?.();
+                      setEntryMode('scan');
+                    }}
                     className="text-xs text-primary-700 bg-primary-50 border border-primary-200 hover:bg-primary-100 font-bold py-1 px-2.5 rounded-lg transition-colors"
                   >
                     📷 Open Scanner
@@ -4305,11 +4403,7 @@ function NewDispatchContent() {
                             min="1"
                             value={item.quantity}
                             onChange={(e) => handleSetExactQuantity(item.model_id, e.target.value)}
-                            onBlur={() => {
-                              if (item.quantity === '' || parseInt(item.quantity, 10) <= 0) {
-                                handleSetExactQuantity(item.model_id, '1');
-                              }
-                            }}
+                            onBlur={() => handleBlurQuantity(item.model_id)}
                             className="w-14 text-center font-bold text-sm text-gray-900 focus:outline-none border-x border-gray-200 py-1"
                           />
                           <button
@@ -4474,7 +4568,7 @@ function NewDispatchContent() {
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    {PLANTS.filter((p) => p.id !== normalizePlant(fromLocation)).map((otherPlant) => (
+                    {PLANTS.filter((p) => p.id !== 'F37' && p.id !== normalizePlant(fromLocation)).map((otherPlant) => (
                       <button
                         key={otherPlant.id}
                         type="button"

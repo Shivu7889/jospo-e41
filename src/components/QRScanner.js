@@ -36,6 +36,19 @@ export default function QRScanner({
     cooldownRef.current = cooldownDuration;
   }, [cooldownDuration]);
 
+  const isActiveRef = useRef(isActive);
+  useEffect(() => {
+    isActiveRef.current = isActive;
+  }, [isActive]);
+
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   // Audio feedback for successful scan
   const triggerAudioFeedback = useCallback(() => {
     try {
@@ -170,6 +183,7 @@ export default function QRScanner({
       setErrorMessage('');
 
       const { Html5Qrcode } = await import('html5-qrcode');
+      if (!mountedRef.current || !isActiveRef.current) return;
 
       if (!scannerRef.current) {
         scannerRef.current = new Html5Qrcode(containerIdRef.current, /* verbose */ false);
@@ -190,6 +204,7 @@ export default function QRScanner({
       // Discover cameras if not yet listed
       try {
         const devices = await Html5Qrcode.getCameras();
+        if (!mountedRef.current || !isActiveRef.current) return;
         if (devices && devices.length > 0) {
           setCameras(devices);
           if (!cameraIdToUse && !selectedCameraId) {
@@ -204,6 +219,8 @@ export default function QRScanner({
       } catch (camErr) {
         console.warn('Could not list cameras:', camErr);
       }
+
+      if (!mountedRef.current || !isActiveRef.current) return;
 
       const cameraConfig = cameraIdToUse
         ? { deviceId: { exact: cameraIdToUse } }
@@ -234,6 +251,15 @@ export default function QRScanner({
           }
         }
       );
+
+      if (!mountedRef.current || !isActiveRef.current) {
+        try {
+          await scanner.stop();
+          scanner.clear();
+        } catch (e) {}
+        isRunningRef.current = false;
+        return;
+      }
 
       isRunningRef.current = true;
       setScannerStatus('scanning');

@@ -105,22 +105,35 @@ export function ScannerProvider({ children }) {
 
     isDrainingRef.current = true;
     const bridgeIdsToAck = [];
+    let busyRetries = 0;
     try {
       while (queueRef.current.length > 0 && scanConsumerRef.current) {
         const nextItem = queueRef.current[0];
-        const remaining = queueRef.current.slice(1);
-        persistQueue(remaining);
 
         try {
-          await scanConsumerRef.current(nextItem.code, {
+          const handled = await scanConsumerRef.current(nextItem.code, {
             source: 'gun',
             fromQueue: true,
           });
+          if (handled === false) {
+            busyRetries += 1;
+            if (busyRetries >= 15) {
+              // Consumer remained busy/paused; preserve item at front of queue for next drain
+              break;
+            }
+            await new Promise((r) => setTimeout(r, 50));
+            continue;
+          }
+          busyRetries = 0;
+          const remaining = queueRef.current.slice(1);
+          persistQueue(remaining);
           if (nextItem.bridgeId) {
             bridgeIdsToAck.push(nextItem.bridgeId);
           }
         } catch (err) {
           console.warn('Error draining queued scan:', err);
+          const remaining = queueRef.current.slice(1);
+          persistQueue(remaining);
         }
       }
     } finally {
@@ -159,13 +172,23 @@ export function ScannerProvider({ children }) {
     [persistQueue, drainQueue, playBackgroundBeep]
   );
 
-  // Register active consumer (used by /dispatch/new Step 2).
-  // Pre-existing scans caught while tab was closed stay in queuedScans for explicit 1-click approval via applyQueuedScans().
+  const BRIDGE_CONSUMER_LOCK_KEY = 'jospo_scanner_consumer_heartbeat_v1';
+
   const registerScanConsumer = useCallback((fn) => {
     scanConsumerRef.current = fn;
+    try {
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(BRIDGE_CONSUMER_LOCK_KEY, String(Date.now()));
+      }
+    } catch {}
     return () => {
       if (scanConsumerRef.current === fn) {
         scanConsumerRef.current = null;
+        try {
+          if (typeof window !== 'undefined') {
+            localStorage.removeItem(BRIDGE_CONSUMER_LOCK_KEY);
+          }
+        } catch {}
       }
     };
   }, []);
@@ -465,7 +488,23 @@ export function ScannerProvider({ children }) {
           }).catch(() => {});
         }
 
-        if (statusData.pendingCount > 0 && scannerArmedRef.current) {
+        if (scanConsumerRef.current) {
+          try {
+            localStorage.setItem(BRIDGE_CONSUMER_LOCK_KEY, String(Date.now()));
+          } catch {}
+        }
+
+        const otherTabConsumingBridge = (() => {
+          if (scanConsumerRef.current) return false;
+          try {
+            const ts = Number(localStorage.getItem(BRIDGE_CONSUMER_LOCK_KEY) || 0);
+            return ts > 0 && Date.now() - ts < 6000;
+          } catch {
+            return false;
+          }
+        })();
+
+        if (statusData.pendingCount > 0 && scannerArmedRef.current && !otherTabConsumingBridge) {
           const scansRes = await fetch(`${BRIDGE_BASE_URL}/scans`);
           if (scansRes.ok) {
             const scansData = await scansRes.json();

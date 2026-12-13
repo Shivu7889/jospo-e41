@@ -11,6 +11,7 @@ import {
   resolveNextLoadingPlant,
   resolveSecondPlant,
   resolveItemLoadedPlant,
+  isDispatchRelevantToPlant,
 } from '@/lib/dispatch';
 import {
   resolveOrUpsertParty,
@@ -28,9 +29,9 @@ export const dynamic = 'force-dynamic';
 // GET: Get single dispatch by id with line items, party, serials, and employee info
 export async function GET(request, { params }) {
   try {
-    const auth = await authenticateRequest();
+    const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'dispatch'] });
     if (auth.error) return auth.error;
-    const { supabase } = auth;
+    const { supabase, employee } = auth;
     const adminDb = createAdminSupabase() || supabase;
     const { id } = params;
 
@@ -51,6 +52,8 @@ export async function GET(request, { params }) {
           id,
           model_id,
           model_code,
+          qr_data,
+          raw_qr,
           serial_number,
           unique_key,
           loaded_plant,
@@ -88,6 +91,9 @@ export async function GET(request, { params }) {
       (error.code === 'PGRST204' ||
         error.code === 'PGRST200' ||
         error.code === '42P01' ||
+        error.code === '42703' ||
+        error.message?.includes('qr_data') ||
+        error.message?.includes('raw_qr') ||
         error.message?.includes('loaded_plant') ||
         error.message?.includes('parties') ||
         error.message?.includes('dispatch_serials'))
@@ -159,6 +165,16 @@ export async function GET(request, { params }) {
       return NextResponse.json({ error: error.message }, { status: 404 });
     }
 
+    const isOwnerOrAdmin = isOwnerUser(employee) || employee?.role === 'admin';
+    if (!isOwnerOrAdmin && employee?.plant && employee.plant !== 'ALL') {
+      if (!isDispatchRelevantToPlant(data, employee.plant)) {
+        return NextResponse.json(
+          { error: `Unauthorized: You can only view dispatches linked to ${normalizePlant(employee.plant)} plant.` },
+          { status: 403 }
+        );
+      }
+    }
+
     return NextResponse.json({ data }, { status: 200 });
   } catch (err) {
     console.error('API /dispatch/[id] GET error:', err);
@@ -215,29 +231,6 @@ export async function PUT(request, { params }) {
       );
     }
 
-    const isRoutingUpdateOnly =
-      items === undefined &&
-      (body.is_coloading !== undefined || body.coloading_status !== undefined || body.next_loading_plant !== undefined);
-
-    if (!isOwnerOrAdmin && existing.status !== 'draft' && !isRoutingUpdateOnly) {
-      return NextResponse.json(
-        { error: 'Only Admins or Owners can edit confirmed dispatches.' },
-        { status: 403 }
-      );
-    }
-
-    if (
-      !isOwnerOrAdmin &&
-      !isRoutingUpdateOnly &&
-      auth.employee.plant &&
-      normalizePlant(existing.from_location || 'E41 G2') !== normalizePlant(auth.employee.plant)
-    ) {
-      return NextResponse.json(
-        { error: `Unauthorized: You can only modify dispatches from your assigned plant (${normalizePlant(auth.employee.plant)}).` },
-        { status: 403 }
-      );
-    }
-
     const {
       vehicle_number,
       from_location,
@@ -267,10 +260,62 @@ export async function PUT(request, { params }) {
       seal_number,
     } = body;
 
+    const ROUTING_ONLY_KEYS = new Set([
+      'is_coloading',
+      'coloading_status',
+      'next_loading_plant',
+      'second_plant',
+      'third_plant',
+    ]);
+    const bodyKeys = Object.keys(body || {}).filter((k) => body[k] !== undefined);
+    const isRoutingUpdateOnly =
+      items === undefined &&
+      bodyKeys.length > 0 &&
+      bodyKeys.every((k) => ROUTING_ONLY_KEYS.has(k));
+
+    if (!isOwnerOrAdmin && existing.status !== 'draft' && !isRoutingUpdateOnly) {
+      return NextResponse.json(
+        { error: 'Only Admins or Owners can edit confirmed dispatches.' },
+        { status: 403 }
+      );
+    }
+
+    if (
+      !isOwnerOrAdmin &&
+      !isRoutingUpdateOnly &&
+      auth.employee.plant &&
+      normalizePlant(existing.from_location || 'E41 G2') !== normalizePlant(auth.employee.plant)
+    ) {
+      return NextResponse.json(
+        { error: `Unauthorized: You can only modify dispatches from your assigned plant (${normalizePlant(auth.employee.plant)}).` },
+        { status: 403 }
+      );
+    }
+
+    if (
+      !isOwnerOrAdmin &&
+      from_location !== undefined &&
+      auth.employee.plant &&
+      normalizePlant(from_location) !== normalizePlant(auth.employee.plant)
+    ) {
+      return NextResponse.json(
+        { error: `Unauthorized: Cannot reassign dispatch origin plant to ${normalizePlant(from_location)}.` },
+        { status: 403 }
+      );
+    }
+
     const updateFields = {};
-    if (vehicle_number !== undefined) updateFields.vehicle_number = vehicle_number.trim().toUpperCase();
-    if (from_location !== undefined) updateFields.from_location = from_location.trim();
-    if (destination !== undefined) updateFields.destination = destination.trim();
+    if (vehicle_number !== undefined) {
+      const vTrim = String(vehicle_number || '').trim().toUpperCase();
+      if (!vTrim) return NextResponse.json({ error: 'Vehicle number cannot be empty.' }, { status: 400 });
+      updateFields.vehicle_number = vTrim;
+    }
+    if (from_location !== undefined) updateFields.from_location = normalizePlant(from_location);
+    if (destination !== undefined) {
+      const dTrim = String(destination || '').trim();
+      if (!dTrim) return NextResponse.json({ error: 'Destination cannot be empty.' }, { status: 400 });
+      updateFields.destination = dTrim;
+    }
     if (dispatch_date !== undefined) updateFields.dispatch_date = dispatch_date;
 
     // Only assign columns if they exist in schema
@@ -307,9 +352,11 @@ export async function PUT(request, { params }) {
 
     // Co-loading fields
     const effectiveIsCoLoading = is_coloading !== undefined ? Boolean(is_coloading) : isCoLoadingDispatch(existing);
-    const effectiveCoLoadingStatus = coloading_status !== undefined
-      ? coloading_status
-      : (effectiveIsCoLoading ? resolveCoLoadingStatus(existing) : null);
+    const effectiveCoLoadingStatus = !effectiveIsCoLoading
+      ? 'not_applicable'
+      : coloading_status !== undefined
+      ? (coloading_status || 'part_loaded')
+      : (resolveCoLoadingStatus(existing) || 'part_loaded');
 
     let effectiveNextLoadingPlant = null;
     if (effectiveIsCoLoading && effectiveCoLoadingStatus === 'part_loaded') {
@@ -364,6 +411,93 @@ export async function PUT(request, { params }) {
       });
       if (resolvedPartyId && 'party_id' in existing) {
         updateFields.party_id = resolvedPartyId;
+      }
+    }
+
+    // Pre-validate items, models, and cross-truck serial conflicts BEFORE mutating dispatch header
+    const originPlant = normalizePlant(updateFields.from_location || existing.from_location || 'E41 G2');
+    let normalizedItems = null;
+    let hasSerialPayload = false;
+    let serialEntries = [];
+
+    if (items !== undefined) {
+      if (!Array.isArray(items) || items.length === 0) {
+        return NextResponse.json({ error: 'Dispatch must contain at least one item.' }, { status: 400 });
+      }
+      if (
+        existing.status === 'confirmed' &&
+        resolveDispatchType(existing) === 'local' &&
+        resolveTransferStatus(existing) === 'received'
+      ) {
+        return NextResponse.json(
+          { error: 'Cannot edit quantities on an inter-plant transfer that has already been received.' },
+          { status: 400 }
+        );
+      }
+
+      // Validate and merge duplicate (model_id, loaded_plant) rows cleanly
+      const mergedMap = new Map();
+      for (const it of items) {
+        const qty = Number(it.quantity);
+        if (!it.model_id) {
+          return NextResponse.json({ error: 'Each item must have a valid model_id' }, { status: 400 });
+        }
+        if (!Number.isInteger(qty) || qty <= 0) {
+          return NextResponse.json({ error: 'Item quantity must be a positive integer' }, { status: 400 });
+        }
+        const itemPlant = normalizePlant(it.loaded_plant || originPlant);
+        const mergeKey = `${it.model_id}::${itemPlant}`;
+        if (mergedMap.has(mergeKey)) {
+          const prev = mergedMap.get(mergeKey);
+          prev.quantity += qty;
+          if (Array.isArray(it.scanned_serials)) {
+            prev.scanned_serials = [...(prev.scanned_serials || []), ...it.scanned_serials];
+          }
+          if (Array.isArray(it.scanned_qrs)) {
+            prev.scanned_qrs = [...(prev.scanned_qrs || []), ...it.scanned_qrs];
+          }
+        } else {
+          mergedMap.set(mergeKey, {
+            ...it,
+            quantity: qty,
+            loaded_plant: itemPlant,
+          });
+        }
+      }
+      normalizedItems = Array.from(mergedMap.values());
+
+      const uniqueModelIds = Array.from(new Set(normalizedItems.map((it) => it.model_id)));
+      const { data: modelRows, error: modelCheckErr } = await adminDb
+        .from('cooler_models')
+        .select('id, code, qr_data')
+        .in('id', uniqueModelIds);
+
+      if (modelCheckErr) {
+        return NextResponse.json({ error: `Failed to verify cooler models: ${modelCheckErr.message}` }, { status: 400 });
+      }
+      const modelCodeById = new Map((modelRows || []).map((m) => [m.id, { code: m.code, qr_data: m.qr_data }]));
+      const missingModelId = uniqueModelIds.find((mid) => !modelCodeById.has(mid));
+      if (missingModelId) {
+        return NextResponse.json({ error: `Invalid cooler model ID: ${missingModelId}` }, { status: 400 });
+      }
+
+      hasSerialPayload = normalizedItems.some(
+        (it) => Array.isArray(it.scanned_serials) || Array.isArray(it.scanned_qrs)
+      );
+      if (hasSerialPayload) {
+        serialEntries = buildSerialEntriesFromItems(normalizedItems, modelCodeById, effectiveFromPlant);
+        if (serialEntries.length > 0) {
+          const conflict = await checkCrossTruckSerialConflicts(adminDb, serialEntries, id);
+          if (conflict) {
+            return NextResponse.json(
+              {
+                error: `Duplicate Box Serial #${conflict.serial_number}: Already loaded in ${conflict.vehicle_number} (${conflict.challan_number}).`,
+                conflict,
+              },
+              { status: 409 }
+            );
+          }
+        }
       }
     }
 
@@ -482,76 +616,21 @@ export async function PUT(request, { params }) {
       return NextResponse.json({ error: updateError.message }, { status: 400 });
     }
 
-    // If items are provided, validate and update line items with stock & serial synchronization
-    if (Array.isArray(items)) {
-      if (
-        existing.status === 'confirmed' &&
-        resolveDispatchType(existing) === 'local' &&
-        resolveTransferStatus(existing) === 'received'
-      ) {
-        return NextResponse.json(
-          { error: 'Cannot edit quantities on an inter-plant transfer that has already been received.' },
-          { status: 400 }
-        );
-      }
-
-      for (const it of items) {
-        const qty = Number(it.quantity);
-        if (!it.model_id) {
-          return NextResponse.json({ error: 'Each item must have a valid model_id' }, { status: 400 });
-        }
-        if (!Number.isInteger(qty) || qty <= 0) {
-          return NextResponse.json({ error: 'Item quantity must be a positive integer' }, { status: 400 });
-        }
-      }
-
-      // Check serial & QR conflicts before replacing items
-      const hasSerialPayload = items.some(
-        (it) => Array.isArray(it.scanned_serials) || Array.isArray(it.scanned_qrs)
-      );
-      let serialEntries = [];
-      if (hasSerialPayload) {
-        const uniqueModelIds = Array.from(new Set(items.map((it) => it.model_id)));
-        const { data: modelRows } = await adminDb
-          .from('cooler_models')
-          .select('id, code, qr_data')
-          .in('id', uniqueModelIds);
-        const modelCodeById = new Map((modelRows || []).map((m) => [m.id, { code: m.code, qr_data: m.qr_data }]));
-        serialEntries = buildSerialEntriesFromItems(items, modelCodeById, effectiveFromPlant);
-        if (serialEntries.length > 0) {
-          const conflict = await checkCrossTruckSerialConflicts(adminDb, serialEntries, id);
-          if (conflict) {
-            return NextResponse.json(
-              {
-                error: `Duplicate Box Serial #${conflict.serial_number}: Already loaded in ${conflict.vehicle_number} (${conflict.challan_number}).`,
-                conflict,
-              },
-              { status: 409 }
-            );
-          }
-        }
-      }
-
-      // Fetch existing items with details
+    // If items were provided, replace line items, sync serials, and update stock ledger atomically
+    if (Array.isArray(normalizedItems)) {
       const { data: previousItems } = await adminDb
         .from('dispatch_items')
-        .select('id, model_id, quantity, loaded_plant, loaded_by')
+        .select('dispatch_id, model_id, quantity, loaded_plant, loaded_by')
         .eq('dispatch_id', id);
 
-      const originPlant = normalizePlant(updateFields.from_location || existing.from_location || 'E41 G2');
+      const lineItems = normalizedItems.map((it) => ({
+        dispatch_id: id,
+        model_id: it.model_id,
+        quantity: it.quantity,
+        loaded_plant: it.loaded_plant,
+        loaded_by: it.loaded_by || auth.employee.id,
+      }));
 
-      const lineItems = items.map((it) => {
-        const itemPlant = normalizePlant(it.loaded_plant || originPlant);
-        return {
-          dispatch_id: id,
-          model_id: it.model_id,
-          quantity: Number(it.quantity),
-          loaded_plant: itemPlant,
-          loaded_by: it.loaded_by || auth.employee.id,
-        };
-      });
-
-      // Safely replace line items
       const { error: delError } = await adminDb
         .from('dispatch_items')
         .delete()
@@ -573,7 +652,6 @@ export async function PUT(request, { params }) {
         }
 
         if (insertItemsError) {
-          // Rollback: restore previous items
           if (previousItems && previousItems.length > 0) {
             await adminDb.from('dispatch_items').insert(previousItems);
           }
@@ -581,12 +659,25 @@ export async function PUT(request, { params }) {
         }
       }
 
-      if (hasSerialPayload) {
-        await syncDispatchSerials(adminDb, id, serialEntries);
+      const serialSync = await syncDispatchSerials(adminDb, id, hasSerialPayload ? serialEntries : []);
+      if (serialSync?.error) {
+        await adminDb.from('dispatch_items').delete().eq('dispatch_id', id);
+        if (previousItems && previousItems.length > 0) {
+          await adminDb.from('dispatch_items').insert(previousItems);
+        }
+        return NextResponse.json(
+          { error: `Failed to sync scanned serial numbers: ${serialSync.error}` },
+          { status: 409 }
+        );
       }
 
-      // If dispatch is confirmed, synchronize stock transactions with exact plant attribution
       if (existing.status === 'confirmed') {
+        const { data: prevStockTxs } = await adminDb
+          .from('stock_transactions')
+          .select('model_id, transaction_type, quantity, reference_id, employee_id, plant, notes')
+          .eq('reference_id', id)
+          .eq('transaction_type', 'dispatch');
+
         await adminDb
           .from('stock_transactions')
           .delete()
@@ -609,7 +700,7 @@ export async function PUT(request, { params }) {
             .from('stock_transactions')
             .insert(stockTxs);
 
-          if (stockInsertError && stockInsertError.message?.includes('plant')) {
+          if (stockInsertError && (stockInsertError.message?.includes('plant') || stockInsertError.code === 'PGRST204' || stockInsertError.code === '42703')) {
             const fallbackTxs = stockTxs.map(({ plant, ...rest }) => ({
               ...rest,
               notes: `[Dispatch Updated] [Plant: ${plant}] (Vehicle: ${vNum})`,
@@ -619,6 +710,9 @@ export async function PUT(request, { params }) {
           }
 
           if (stockInsertError) {
+            if (prevStockTxs && prevStockTxs.length > 0) {
+              await adminDb.from('stock_transactions').insert(prevStockTxs);
+            }
             return NextResponse.json(
               { error: `Failed to update stock ledger for dispatch: ${stockInsertError.message}` },
               { status: 500 }
@@ -690,7 +784,7 @@ export async function DELETE(request, { params }) {
       );
     }
 
-    // If dispatch had stock transactions (confirmed or cancelled), remove them to restore stock
+    // If dispatch had stock transactions (confirmed or cancelled), remove them first and abort on failure
     if (existing.status !== 'draft') {
       const { error: stockDelErr } = await adminDb
         .from('stock_transactions')
@@ -698,7 +792,10 @@ export async function DELETE(request, { params }) {
         .eq('reference_id', id);
 
       if (stockDelErr) {
-        console.warn('Warning deleting stock transactions for dispatch:', stockDelErr);
+        return NextResponse.json(
+          { error: `Failed to reverse stock ledger before deleting dispatch: ${stockDelErr.message}` },
+          { status: 500 }
+        );
       }
     }
 

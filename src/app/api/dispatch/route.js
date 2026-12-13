@@ -1,15 +1,22 @@
 import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
 import { getTodayIST } from '@/lib/date';
-import { formatDispatchRemarks, formatDispatchErpMeta } from '@/lib/dispatch';
+import { formatDispatchRemarks, formatDispatchErpMeta, cleanDispatchRemarks } from '@/lib/dispatch';
 import {
   generateNextChallanNumber,
   resolveOrUpsertParty,
   buildSerialEntriesFromItems,
   checkCrossTruckSerialConflicts,
   syncDispatchSerials,
+  sanitizePostgrestSearch,
 } from '@/lib/dispatch-server';
-import { normalizePlant, isOwnerUser } from '@/lib/plants';
+import {
+  normalizePlant,
+  matchExplicitPlant,
+  isOwnerUser,
+  isRawMaterialModel,
+  resolveModelManufacturingPlant,
+} from '@/lib/plants';
 import { createAdminSupabase } from '@/lib/supabase-server';
 import { clearStockCache } from '@/app/api/stock/route';
 import { getCached, setCached, invalidateCache, isFeatureDisabled, markFeatureDisabled, isMissingSchemaError } from '@/lib/serverCache';
@@ -20,7 +27,7 @@ const DISPATCH_CACHE_TTL = 10 * 1000;
 // GET: List dispatches with items, models, parties, serials, and employee info
 export async function GET(request) {
   try {
-    const auth = await authenticateRequest();
+    const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'dispatch'] });
     if (auth.error) return auth.error;
     const { supabase } = auth;
     const adminDb = createAdminSupabase() || supabase;
@@ -59,6 +66,8 @@ export async function GET(request) {
           id,
           model_id,
           model_code,
+          qr_data,
+          raw_qr,
           serial_number,
           unique_key,
           loaded_plant,
@@ -123,7 +132,7 @@ export async function GET(request) {
       if (dateFrom) q = q.gte('dispatch_date', dateFrom);
       if (dateTo) q = q.lte('dispatch_date', dateTo);
       if (search) {
-        const cleanSearch = search.replace(/[%_,]/g, '');
+        const cleanSearch = sanitizePostgrestSearch(search);
         if (cleanSearch) {
           q = withExtendedRelations
             ? q.or(
@@ -218,8 +227,18 @@ export async function POST(request) {
       );
     }
 
-    const isCoLoad = normalizedType === 'party' && Boolean(is_coloading);
-    const nextPlant = isCoLoad && next_loading_plant ? next_loading_plant.trim() : null;
+    const isCoLoad = normalizedType === 'party' && Boolean(is_coloading) && normalizedFromPlant !== 'F37';
+    const nextPlantRaw = isCoLoad && next_loading_plant ? matchExplicitPlant(next_loading_plant) : null;
+    const nextPlant = nextPlantRaw && nextPlantRaw !== 'F37' && nextPlantRaw !== 'ALL' && nextPlantRaw !== normalizedFromPlant
+      ? nextPlantRaw
+      : null;
+
+    if (isCoLoad && !nextPlant) {
+      return NextResponse.json(
+        { error: 'Please select a valid secondary loading plant (different from origin and not F37).' },
+        { status: 400 }
+      );
+    }
 
     // 1. Validation
     if (!vehicle_number || !vehicle_number.trim()) {
@@ -234,30 +253,44 @@ export async function POST(request) {
 
     const employeeId = employee.id;
 
-    // Validate item quantities
+    // Validate item quantities & merge any duplicate model_id entries
+    const mergedByModel = new Map();
     for (const item of items) {
-      if (!item.model_id || !item.quantity || Number(item.quantity) <= 0) {
+      const qty = Number(item.quantity);
+      if (!item.model_id || !Number.isInteger(qty) || qty <= 0) {
         return NextResponse.json(
-          { error: 'All items must have a valid model_id and quantity > 0' },
+          { error: 'All items must have a valid model_id and positive integer quantity' },
           { status: 400 }
         );
       }
+      if (mergedByModel.has(item.model_id)) {
+        const prev = mergedByModel.get(item.model_id);
+        prev.quantity += qty;
+        if (Array.isArray(item.scanned_serials)) {
+          prev.scanned_serials = [...(prev.scanned_serials || []), ...item.scanned_serials];
+        }
+        if (Array.isArray(item.scanned_qrs)) {
+          prev.scanned_qrs = [...(prev.scanned_qrs || []), ...item.scanned_qrs];
+        }
+      } else {
+        mergedByModel.set(item.model_id, { ...item, quantity: qty });
+      }
     }
+    const normalizedItems = Array.from(mergedByModel.values());
 
-    // 2. Verify model existence & fetch model codes + qr_data for serial tracking in ONE batch query
-    const uniqueModelIds = Array.from(new Set(items.map((it) => it.model_id)));
+    // 2. Verify model existence, active flag & F37 isolation in ONE batch query
+    const uniqueModelIds = Array.from(new Set(normalizedItems.map((it) => it.model_id)));
     const { data: validModels, error: modelsErr } = await adminDb
       .from('cooler_models')
-      .select('id, code, qr_data')
+      .select('id, code, qr_data, manufacturing_plant, description, is_active')
       .in('id', uniqueModelIds);
 
-    if (auto_confirm && modelsErr) {
+    if (modelsErr) {
       return NextResponse.json({ error: modelsErr.message }, { status: 400 });
     }
 
-    const modelCodeById = new Map((validModels || []).map((m) => [m.id, { code: m.code, qr_data: m.qr_data }]));
-    const validSet = new Set((validModels || []).map((m) => m.id));
-    const missingId = uniqueModelIds.find((id) => !validSet.has(id));
+    const modelById = new Map((validModels || []).map((m) => [m.id, m]));
+    const missingId = uniqueModelIds.find((id) => !modelById.has(id));
     if (missingId) {
       return NextResponse.json(
         { error: `Could not verify model ID: ${missingId}` },
@@ -265,8 +298,26 @@ export async function POST(request) {
       );
     }
 
+    for (const m of validModels || []) {
+      if (m.is_active === false) {
+        return NextResponse.json({ error: `Model ${m.code} is inactive and cannot be dispatched.` }, { status: 400 });
+      }
+      if (isRawMaterialModel(m)) {
+        return NextResponse.json({ error: `Raw material ${m.code} cannot be dispatched as a cooler.` }, { status: 400 });
+      }
+      const mPlant = resolveModelManufacturingPlant(m);
+      if (normalizedFromPlant === 'F37' && mPlant !== 'F37') {
+        return NextResponse.json({ error: `Non-F37 model ${m.code} cannot be dispatched from F37.` }, { status: 400 });
+      }
+      if (normalizedFromPlant !== 'F37' && mPlant === 'F37') {
+        return NextResponse.json({ error: `F37 honeycomb model ${m.code} cannot be dispatched from ${normalizedFromPlant}.` }, { status: 400 });
+      }
+    }
+
+    const modelCodeById = new Map((validModels || []).map((m) => [m.id, { code: m.code, qr_data: m.qr_data }]));
+
     // 2.5 Build & verify cross-truck unique serial boxes BEFORE inserting
-    const serialEntries = buildSerialEntriesFromItems(items, modelCodeById, normalizedFromPlant);
+    const serialEntries = buildSerialEntriesFromItems(normalizedItems, modelCodeById, normalizedFromPlant);
     if (serialEntries.length > 0) {
       const conflict = await checkCrossTruckSerialConflicts(adminDb, serialEntries, null);
       if (conflict) {
@@ -295,13 +346,17 @@ export async function POST(request) {
       }),
     ]);
 
-    // 3. Insert dispatch record with dispatch_type, destination_plant, co-loading, logistics & fallback remarks
+    // 3. Insert dispatch record with dispatch_type, destination_plant, co-loading, logistics & sanitized remarks
     const initialTransferStatus = normalizedType === 'local' ? 'in_transit' : 'completed';
-    let compiledRemarks = formatDispatchRemarks(remarks, normalizedType, {
+    const sanitizedUserRemarks = cleanDispatchRemarks(remarks);
+    let compiledRemarks = formatDispatchRemarks(sanitizedUserRemarks, normalizedType, {
       isCoLoading: isCoLoad,
       nextLoadingPlant: nextPlant,
       status: isCoLoad ? 'part_loaded' : null,
     });
+    if (normalizedFromPlant) {
+      compiledRemarks = `[Plant: ${normalizedFromPlant}] ${compiledRemarks}`.trim();
+    }
     if (destPlant) {
       compiledRemarks = `[DestPlant: ${destPlant}] [TransferStatus: ${initialTransferStatus}] ${compiledRemarks}`.trim();
     }
@@ -403,7 +458,7 @@ export async function POST(request) {
     }
 
     // 4. Insert dispatch_items
-    const lineItems = items.map((it) => ({
+    const lineItems = normalizedItems.map((it) => ({
       dispatch_id: dispatchRecord.id,
       model_id: it.model_id,
       quantity: Number(it.quantity),
@@ -417,7 +472,7 @@ export async function POST(request) {
 
     if (itemsError && (itemsError.message?.includes('loaded_plant') || itemsError.code === 'PGRST204')) {
       // Fallback if loaded_plant column not added yet
-      const fallbackItems = items.map((it) => ({
+      const fallbackItems = normalizedItems.map((it) => ({
         dispatch_id: dispatchRecord.id,
         model_id: it.model_id,
         quantity: Number(it.quantity),
@@ -463,6 +518,9 @@ export async function POST(request) {
         .maybeSingle();
 
       if (claimErr || !claimed) {
+        await syncDispatchSerials(adminDb, dispatchRecord.id, []);
+        await adminDb.from('dispatch_items').delete().eq('dispatch_id', dispatchRecord.id);
+        await adminDb.from('dispatches').delete().eq('id', dispatchRecord.id);
         return NextResponse.json(
           { error: claimErr?.message || 'Could not confirm dispatch atomically.' },
           { status: 409 }
@@ -472,7 +530,7 @@ export async function POST(request) {
       const stockEntries = lineItems.map((it) => ({
         model_id: it.model_id,
         transaction_type: 'dispatch',
-        quantity: -Math.abs(Number(it.quantity) || 1),
+        quantity: -Math.abs(Number(it.quantity)),
         reference_id: dispatchRecord.id,
         employee_id: employeeId,
         plant: it.loaded_plant ? normalizePlant(it.loaded_plant) : originPlant,
@@ -490,10 +548,9 @@ export async function POST(request) {
       }
 
       if (stockErr) {
-        await adminDb
-          .from('dispatches')
-          .update({ status: 'draft', confirmed_at: null })
-          .eq('id', dispatchRecord.id);
+        await syncDispatchSerials(adminDb, dispatchRecord.id, []);
+        await adminDb.from('dispatch_items').delete().eq('dispatch_id', dispatchRecord.id);
+        await adminDb.from('dispatches').delete().eq('id', dispatchRecord.id);
         return NextResponse.json(
           { error: `Stock deduction error: ${stockErr.message}` },
           { status: 500 }
@@ -504,8 +561,8 @@ export async function POST(request) {
       clearStockCache();
     }
 
-    // 5.5 If linked to a dispatch plan, mark plan completed and link dispatch
-    if (plan_id) {
+    // 5.5 Only mark linked dispatch plan completed when dispatch is actually confirmed
+    if (plan_id && dispatchRecord.status === 'confirmed') {
       try {
         await adminDb
           .from('dispatch_plans')

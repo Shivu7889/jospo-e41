@@ -79,9 +79,11 @@ export default function DispatchListPage() {
     try {
       sessionStorage.removeItem('jospo_cached_dispatches');
       sessionStorage.removeItem('jospo_dashboard_cache');
-      sessionStorage.removeItem('jospo_cached_stock_list');
-      sessionStorage.removeItem('jospo_cached_stock_stats');
-      sessionStorage.removeItem('jospo_cached_stock_ledger');
+      Object.keys(sessionStorage).forEach((k) => {
+        if (k.startsWith('jospo_cached_stock_')) {
+          sessionStorage.removeItem(k);
+        }
+      });
     } catch (e) {}
   }, []);
 
@@ -220,7 +222,7 @@ export default function DispatchListPage() {
     }
     const timer = setTimeout(async () => {
       try {
-        const res = await fetch('/api/models?active_only=true&view=catalog');
+        const res = await fetch('/api/models?active_only=true&view=catalog&for_plant=ALL');
         if (res.ok) {
           const json = await res.json();
           const list = json.models || json.data || (Array.isArray(json) ? json : []);
@@ -354,7 +356,7 @@ export default function DispatchListPage() {
         const matchDriver = log.driver_name?.toLowerCase().includes(query);
         const matchDest = d.destination?.toLowerCase().includes(query);
         const matchFrom = d.from_location?.toLowerCase().includes(query);
-        const matchRemarks = d.remarks?.toLowerCase().includes(query);
+        const matchRemarks = cleanDispatchRemarks(d.remarks).toLowerCase().includes(query);
         const matchEmployee = d.employees?.name?.toLowerCase().includes(query);
         const matchSerial = (d.dispatch_serials || []).some(
           (s) =>
@@ -388,12 +390,9 @@ export default function DispatchListPage() {
     });
   }, [dispatches, activePlant, statusFilter, typeFilter, dateFrom, dateTo, searchTerm]);
 
-  // Incoming vehicles waiting for secondary co-loading at this plant
+  // Incoming vehicles waiting for secondary co-loading at this plant (active for cooler plants & All Plants)
   const incomingCoLoadVehicles = useMemo(() => {
-    // Only show if inbound is enabled for this plant
-    if (!isInboundEnabledForPlant(activePlant)) {
-      return [];
-    }
+    if (activePlant === 'F37') return [];
 
     return dispatches.filter((d) => {
       if (d.status !== 'confirmed') return false;
@@ -402,8 +401,7 @@ export default function DispatchListPage() {
       if (status !== 'part_loaded') return false;
 
       const nextPlant = resolveNextLoadingPlant(d);
-      // Skip if next plant does not have inbound/co-loading enabled yet
-      if (!isInboundEnabledForPlant(nextPlant)) return false;
+      if (!nextPlant || nextPlant === 'F37') return false;
 
       if (activePlant !== ALL_PLANTS_ID) {
         if (nextPlant !== activePlant) return false;
@@ -505,6 +503,7 @@ export default function DispatchListPage() {
       showToast(data.message || 'Transfer accepted and stock added successfully!', 'success');
       setAcceptTransferModal(null);
       setAcceptNotes('');
+      clearDispatchClientCaches();
       await Promise.all([fetchDispatches(true), refreshInboundTransfersCount()]);
     } catch (err) {
       console.error('Error accepting transfer:', err);
@@ -657,13 +656,13 @@ export default function DispatchListPage() {
         model_id: di.model_id,
         model_name: di.cooler_models?.name || 'Cooler Model',
         model_code: modelCode,
-        qr_data: di.cooler_models?.qr_code_data || rowSerialObjs[0]?.qr_data || '',
+        qr_data: di.cooler_models?.qr_data || rowSerialObjs[0]?.qr_data || '',
         quantity: di.quantity,
         loaded_plant: plant,
         scanned_serials: rowSerialObjs.map((s) => s.serial_number).filter(Boolean),
         scanned_qrs: rowSerialObjs.map((s) => ({
           serial_number: s.serial_number,
-          qr_data: s.qr_data || di.cooler_models?.qr_code_data || '',
+          qr_data: s.qr_data || di.cooler_models?.qr_data || '',
           raw_qr: s.raw_qr || '',
         })),
       };
@@ -677,19 +676,43 @@ export default function DispatchListPage() {
     setNewItemPlant(targetItemPlant);
   };
 
-  // Update item quantity
+  // Update item quantity (allow empty string mid-keystroke; clamp & trim serials when valid int provided)
   const handleUpdateItemQty = (index, deltaOrVal) => {
     setEditItems((prev) => {
       const next = [...prev];
       const item = { ...next[index] };
-      let newQty = typeof deltaOrVal === 'number' ? item.quantity + deltaOrVal : parseInt(deltaOrVal, 10);
-      if (isNaN(newQty) || newQty < 1) newQty = 1;
+      if (deltaOrVal === '' || deltaOrVal === undefined) {
+        item.quantity = '';
+        next[index] = item;
+        return next;
+      }
+      let newQty = typeof deltaOrVal === 'number' ? (parseInt(item.quantity, 10) || 0) + deltaOrVal : parseInt(deltaOrVal, 10);
+      if (isNaN(newQty)) return prev;
+      if (newQty < 1) newQty = 1;
       item.quantity = newQty;
-      if (Array.isArray(item.scanned_serials) && item.scanned_serials.length > newQty) {
+      if (typeof deltaOrVal === 'number' && Array.isArray(item.scanned_serials) && item.scanned_serials.length > newQty) {
         item.scanned_serials = item.scanned_serials.slice(0, newQty);
       }
-      if (Array.isArray(item.scanned_qrs) && item.scanned_qrs.length > newQty) {
+      if (typeof deltaOrVal === 'number' && Array.isArray(item.scanned_qrs) && item.scanned_qrs.length > newQty) {
         item.scanned_qrs = item.scanned_qrs.slice(0, newQty);
+      }
+      next[index] = item;
+      return next;
+    });
+  };
+
+  const handleBlurItemQty = (index) => {
+    setEditItems((prev) => {
+      const next = [...prev];
+      const item = { ...next[index] };
+      let qty = parseInt(item.quantity, 10);
+      if (isNaN(qty) || qty < 1) qty = 1;
+      item.quantity = qty;
+      if (Array.isArray(item.scanned_serials) && item.scanned_serials.length > qty) {
+        item.scanned_serials = item.scanned_serials.slice(0, qty);
+      }
+      if (Array.isArray(item.scanned_qrs) && item.scanned_qrs.length > qty) {
+        item.scanned_qrs = item.scanned_qrs.slice(0, qty);
       }
       next[index] = item;
       return next;
@@ -832,21 +855,20 @@ export default function DispatchListPage() {
         is_coloading: editIsCoLoading,
         coloading_status: editIsCoLoading ? editCoLoadingStatus : 'not_applicable',
         next_loading_plant: (editIsCoLoading && editCoLoadingStatus === 'part_loaded') ? editNextLoadingPlant : null,
-        second_plant: editSecondPlant || null,
-        third_plant: editThirdPlant || null,
-        items: editItems.map((it) => ({
-          model_id: it.model_id,
-          quantity: Number(it.quantity),
-          loaded_plant: it.loaded_plant,
-          ...(Array.isArray(it.scanned_serials) && it.scanned_serials.length > 0
-            ? {
-                scanned_serials: it.scanned_serials.slice(0, Number(it.quantity) || it.scanned_serials.length),
-                scanned_qrs: Array.isArray(it.scanned_qrs)
-                  ? it.scanned_qrs.slice(0, Number(it.quantity) || it.scanned_qrs.length)
-                  : [],
-              }
-            : {}),
-        })),
+        second_plant: editIsCoLoading ? (editSecondPlant || null) : null,
+        third_plant: editIsCoLoading ? (editThirdPlant || null) : null,
+        items: editItems.map((it) => {
+          const cap = Math.max(1, parseInt(it.quantity, 10) || 1);
+          const serials = Array.isArray(it.scanned_serials) ? it.scanned_serials.slice(0, cap) : [];
+          const qrs = Array.isArray(it.scanned_qrs) ? it.scanned_qrs.slice(0, cap) : [];
+          return {
+            model_id: it.model_id,
+            quantity: cap,
+            loaded_plant: it.loaded_plant,
+            scanned_serials: serials,
+            scanned_qrs: qrs,
+          };
+        }),
       };
 
       const res = await fetch(`/api/dispatch/${editDispatchModal.id}`, {
@@ -862,6 +884,7 @@ export default function DispatchListPage() {
 
       showToast(`Dispatch ${vNum} & warehouse inventory updated successfully!`, 'success');
       setEditDispatchModal(null);
+      clearDispatchClientCaches();
       await fetchDispatches(true);
     } catch (err) {
       console.error('Error updating dispatch:', err);
@@ -975,7 +998,7 @@ export default function DispatchListPage() {
 
   return (
     <AppShell allowedRoles={['admin', 'dispatch']}>
-      <div className="space-y-6">
+      <div className={challanModalDispatch ? 'space-y-6 print:hidden' : 'space-y-6'}>
         {/* Top Header */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
@@ -1562,8 +1585,9 @@ export default function DispatchListPage() {
                             <div className="flex items-center justify-end space-x-2">
                               {/* Co-Loading action for secondary/tertiary plant */}
                               {dispatch.status === 'confirmed' &&
-                                isCoLoadingDispatch(dispatch) && (
-                                  resolveCoLoadingStatus(dispatch) === 'part_loaded' ? (
+                                isCoLoadingDispatch(dispatch) &&
+                                (resolveCoLoadingStatus(dispatch) === 'part_loaded' ? (
+                                  (activePlant === ALL_PLANTS_ID || resolveNextLoadingPlant(dispatch) === activePlant) && (
                                     <button
                                       type="button"
                                       onClick={() => {
@@ -1575,11 +1599,13 @@ export default function DispatchListPage() {
                                     >
                                       <span>➕ Load Models</span>
                                     </button>
-                                  ) : (
+                                  )
+                                ) : (
+                                  (activePlant === ALL_PLANTS_ID || activePlant !== normalizePlant(dispatch.from_location)) && (
                                     <button
                                       type="button"
                                       onClick={() => {
-                                        const target = activePlant !== ALL_PLANTS_ID ? activePlant : (dispatch.second_plant || 'D4');
+                                        const target = activePlant !== ALL_PLANTS_ID ? activePlant : (resolveSecondPlant(dispatch) || 'D4');
                                         setCoLoadingTargetPlant(target);
                                         setCoLoadingModalData(dispatch);
                                       }}
@@ -1589,11 +1615,13 @@ export default function DispatchListPage() {
                                       <span>✏️ Edit {activePlant !== ALL_PLANTS_ID ? activePlant : 'Stop'} Load</span>
                                     </button>
                                   )
-                                )}
+                                ))}
 
-                              {/* Inbound Transfer Action: If this shipment arrives at this plant */}
+                              {/* Inbound Transfer Action: Only for true local transfers when inbound is enabled */}
                               {dispatch.status === 'confirmed' &&
+                                resolveDispatchType(dispatch) === 'local' &&
                                 resolveDestinationPlant(dispatch) &&
+                                isInboundEnabledForPlant(resolveDestinationPlant(dispatch)) &&
                                 (activePlant === ALL_PLANTS_ID || resolveDestinationPlant(dispatch) === activePlant) && (
                                   resolveTransferStatus(dispatch) === 'in_transit' ? (
                                     <button
@@ -1660,8 +1688,8 @@ export default function DispatchListPage() {
                                 </>
                               )}
 
-                              {/* Confirmed actions: Admin/Dispatch Edit & Admin Delete */}
-                              {dispatch.status === 'confirmed' && (isAdmin || employee?.role === 'dispatch') && (
+                              {/* Confirmed actions: Admin Edit, Cancel & Delete */}
+                              {dispatch.status === 'confirmed' && isAdmin && (
                                 <>
                                   <button
                                     type="button"
@@ -1672,44 +1700,40 @@ export default function DispatchListPage() {
                                     <span>✏️</span>
                                     <span>Edit</span>
                                   </button>
-                                  {isAdmin && (
-                                    <button
-                                      type="button"
-                                      onClick={() => setDeleteModalData(dispatch)}
-                                      className="px-2.5 py-1 text-xs font-semibold text-rose-700 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 rounded-md transition-colors border border-rose-200 inline-flex items-center space-x-1"
-                                      title="Delete Confirmed Dispatch"
-                                    >
-                                      <span>🗑️</span>
-                                      <span>Delete Dispatch</span>
-                                    </button>
-                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setCancelModalData(dispatch);
+                                      setCancelReason('');
+                                    }}
+                                    className="px-2.5 py-1 text-xs font-semibold text-amber-800 hover:text-amber-950 bg-amber-50 hover:bg-amber-100 rounded-md transition-colors border border-amber-200 inline-flex items-center space-x-1"
+                                    title="Cancel confirmed dispatch & reverse stock"
+                                  >
+                                    <span>🚫 Cancel</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setDeleteModalData(dispatch)}
+                                    className="px-2.5 py-1 text-xs font-semibold text-rose-700 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 rounded-md transition-colors border border-rose-200 inline-flex items-center space-x-1"
+                                    title="Delete Confirmed Dispatch"
+                                  >
+                                    <span>🗑️</span>
+                                    <span>Delete Dispatch</span>
+                                  </button>
                                 </>
                               )}
 
-                              {/* Cancelled actions: Admin/Dispatch Edit & Admin Delete */}
-                              {dispatch.status === 'cancelled' && (isAdmin || employee?.role === 'dispatch') && (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenEditDispatch(dispatch)}
-                                    className="px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:text-indigo-900 bg-indigo-50 hover:bg-indigo-100 rounded-md transition-colors border border-indigo-200 inline-flex items-center space-x-1"
-                                    title="Edit dispatch details"
-                                  >
-                                    <span>✏️</span>
-                                    <span>Edit</span>
-                                  </button>
-                                  {isAdmin && (
-                                    <button
-                                      type="button"
-                                      onClick={() => setDeleteModalData(dispatch)}
-                                      className="px-2.5 py-1 text-xs font-semibold text-rose-700 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 rounded-md transition-colors border border-rose-200 inline-flex items-center space-x-1"
-                                      title="Delete Cancelled Dispatch"
-                                    >
-                                      <span>🗑️</span>
-                                      <span>Delete Dispatch</span>
-                                    </button>
-                                  )}
-                                </>
+                              {/* Cancelled actions: Admin Delete only (cancelled dispatches cannot be edited) */}
+                              {dispatch.status === 'cancelled' && isAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => setDeleteModalData(dispatch)}
+                                  className="px-2.5 py-1 text-xs font-semibold text-rose-700 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 rounded-md transition-colors border border-rose-200 inline-flex items-center space-x-1"
+                                  title="Delete Cancelled Dispatch"
+                                >
+                                  <span>🗑️</span>
+                                  <span>Delete Dispatch</span>
+                                </button>
                               )}
                             </div>
                           </td>
@@ -2501,7 +2525,7 @@ export default function DispatchListPage() {
                               onChange={(e) => setEditNextLoadingPlant(e.target.value)}
                               className="input-field text-xs py-1 px-2.5 font-bold bg-white max-w-xs"
                             >
-                              {PLANTS.map((p) => (
+                              {PLANTS.filter((p) => p.id !== 'F37' && p.id !== normalizePlant(editFromLocation)).map((p) => (
                                 <option key={p.id} value={p.id}>{p.name} ({p.id})</option>
                               ))}
                             </select>
@@ -2611,6 +2635,7 @@ export default function DispatchListPage() {
                                     min="1"
                                     value={item.quantity}
                                     onChange={(e) => handleUpdateItemQty(idx, e.target.value)}
+                                    onBlur={() => handleBlurItemQty(idx)}
                                     className="w-16 input-field text-xs text-center font-bold py-1 px-1 font-mono"
                                   />
                                   <button
@@ -3031,7 +3056,7 @@ export default function DispatchListPage() {
                     Edit Draft
                   </Link>
                 )}
-                {(isAdmin || employee?.role === 'dispatch') && (
+                {(isAdmin || (employee?.role === 'dispatch' && viewDetailsModal.status === 'draft')) && viewDetailsModal.status !== 'cancelled' && (
                   <button
                     type="button"
                     onClick={() => {
@@ -3043,6 +3068,20 @@ export default function DispatchListPage() {
                   >
                     <span>✏️</span>
                     <span>Edit Dispatch &amp; Items</span>
+                  </button>
+                )}
+                {isAdmin && viewDetailsModal.status === 'confirmed' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const d = viewDetailsModal;
+                      setViewDetailsModal(null);
+                      setCancelModalData(d);
+                      setCancelReason('');
+                    }}
+                    className="px-3 py-2 text-xs font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-md transition-colors"
+                  >
+                    🚫 Cancel Dispatch
                   </button>
                 )}
                 {isAdmin && (
@@ -3060,7 +3099,9 @@ export default function DispatchListPage() {
                 )}
                 {/* Accept Inbound button in Details Modal */}
                 {viewDetailsModal.status === 'confirmed' &&
+                  resolveDispatchType(viewDetailsModal) === 'local' &&
                   resolveDestinationPlant(viewDetailsModal) &&
+                  isInboundEnabledForPlant(resolveDestinationPlant(viewDetailsModal)) &&
                   (activePlant === ALL_PLANTS_ID || resolveDestinationPlant(viewDetailsModal) === activePlant) &&
                   resolveTransferStatus(viewDetailsModal) === 'in_transit' && (
                     <button
@@ -3197,14 +3238,6 @@ export default function DispatchListPage() {
           </div>
         )}
 
-        {/* Modal: Printable Delivery Challan & Gate Pass */}
-        {challanModalDispatch && (
-          <DeliveryChallanModal
-            dispatch={challanModalDispatch}
-            onClose={() => setChallanModalDispatch(null)}
-          />
-        )}
-
         {/* Modal: Secondary Plant Co-Loading Modal */}
         {coLoadingModalData && (
           <CoLoadingModal
@@ -3221,6 +3254,7 @@ export default function DispatchListPage() {
             onSuccess={async () => {
               setCoLoadingModalData(null);
               setCoLoadingTargetPlant(null);
+              clearDispatchClientCaches();
               await fetchDispatches(true);
             }}
           />
@@ -3436,6 +3470,14 @@ export default function DispatchListPage() {
           </div>
         )}
       </div>
+
+      {/* Modal: Printable Delivery Challan & Gate Pass (outside print:hidden wrapper so only Challan prints) */}
+      {challanModalDispatch && (
+        <DeliveryChallanModal
+          dispatch={challanModalDispatch}
+          onClose={() => setChallanModalDispatch(null)}
+        />
+      )}
     </AppShell>
   );
 }

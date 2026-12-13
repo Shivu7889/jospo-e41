@@ -46,18 +46,24 @@ export default function CoLoadingModal({ dispatch, activePlant, currentPlant: pr
   const [unloadedItems, setUnloadedItems] = useState({}); // model_id -> quantity
   const [notes, setNotes] = useState('');
 
-  // Sync newItems when dispatch changes
+  // Track synced dispatch ID so background list refreshes don't wipe unsaved co-loading rows
+  const syncedDispatchIdRef = React.useRef(dispatch?.id || null);
   useEffect(() => {
-    if (plantExistingItems.length > 0) {
-      setNewItems(
-        plantExistingItems.map((it, idx) => ({
-          id: it.id || `coload-existing-${idx}`,
-          model_id: it.model_id,
-          quantity: it.quantity,
-        }))
-      );
+    if (dispatch?.id && dispatch.id !== syncedDispatchIdRef.current) {
+      syncedDispatchIdRef.current = dispatch.id;
+      if (plantExistingItems.length > 0) {
+        setNewItems(
+          plantExistingItems.map((it, idx) => ({
+            id: it.id || `coload-existing-${idx}`,
+            model_id: it.model_id,
+            quantity: it.quantity,
+          }))
+        );
+      } else {
+        setNewItems([{ id: `coload-${Date.now()}-1`, model_id: '', quantity: 1 }]);
+      }
     }
-  }, [plantExistingItems]);
+  }, [dispatch?.id, plantExistingItems]);
 
   // Fetch models manufacturable or stocked at current plant
   const fetchPlantModels = useCallback(async () => {
@@ -108,7 +114,7 @@ export default function CoLoadingModal({ dispatch, activePlant, currentPlant: pr
 
   const newTotalQty = useMemo(() => {
     if (skipLoading) return 0;
-    return newItems.reduce((acc, it) => acc + (Number(it.quantity) || 0), 0);
+    return newItems.reduce((acc, it) => acc + (it.model_id && Number(it.quantity) > 0 ? Number(it.quantity) : 0), 0);
   }, [newItems, skipLoading]);
 
   const grandTotalQty = existingTotalQty + newTotalQty;
@@ -127,9 +133,9 @@ export default function CoLoadingModal({ dispatch, activePlant, currentPlant: pr
     return Array.from(plants);
   }, [dispatch, currentPlant]);
 
-  // Unvisited plants (remaining candidates for Stop 3)
+  // Unvisited cooler plants (exclude honeycomb plant F37)
   const unvisitedPlants = useMemo(() => {
-    return PLANTS.filter((p) => !alreadyLoadedPlants.includes(p.id));
+    return PLANTS.filter((p) => p.id !== 'F37' && !alreadyLoadedPlants.includes(p.id));
   }, [alreadyLoadedPlants]);
 
   // Choice between finishing dispatch or sending to 3rd plant
@@ -206,6 +212,13 @@ export default function CoLoadingModal({ dispatch, activePlant, currentPlant: pr
     const validItems = skipLoading
       ? []
       : newItems.filter((it) => it.model_id && Number(it.quantity) > 0);
+
+    for (const it of validItems) {
+      if (!Number.isInteger(Number(it.quantity))) {
+        showToast('Quantity must be a whole number (no decimals).', 'warning');
+        return;
+      }
+    }
 
     const isFinal = unvisitedPlants.length === 0 ? true : isFinalStop;
     const designatedNextPlant = (!isFinal && nextPlant) ? nextPlant : null;
@@ -563,11 +576,19 @@ export default function CoLoadingModal({ dispatch, activePlant, currentPlant: pr
                           required
                         >
                           <option value="">-- Select Cooler Model ({currentPlant} Only) --</option>
-                          {availableModels.map((m) => (
-                            <option key={m.id} value={m.id}>
-                              {m.code} - {m.name} ({currentPlant} Stock: {m.current_stock ?? 0} pcs)
-                            </option>
-                          ))}
+                          {availableModels
+                            .filter((m) => {
+                              const loadedAtPriorStop = (dispatch?.dispatch_items || []).some(
+                                (ex) => ex.model_id === m.id && resolveItemLoadedPlant(ex, dispatch) !== currentPlant
+                              );
+                              const usedInOtherRow = newItems.some((row) => row.id !== item.id && row.model_id === m.id);
+                              return !loadedAtPriorStop && !usedInOtherRow;
+                            })
+                            .map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.code} - {m.name} ({currentPlant} Stock: {m.current_stock ?? 0} pcs)
+                              </option>
+                            ))}
                         </select>
                       </div>
 

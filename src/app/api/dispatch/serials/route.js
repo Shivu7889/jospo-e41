@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
 import { createAdminSupabase } from '@/lib/supabase-server';
 import { resolveDispatchChallanNumber, resolveDispatchSerialsList, buildUnitUniquenessKeys } from '@/lib/dispatch';
+import { sanitizePostgrestSearch } from '@/lib/dispatch-server';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,7 +16,7 @@ export const dynamic = 'force-dynamic';
  */
 export async function GET(request) {
   try {
-    const auth = await authenticateRequest();
+    const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'dispatch'] });
     if (auth.error) return auth.error;
     const { supabase } = auth;
     const adminDb = createAdminSupabase() || supabase;
@@ -28,20 +29,53 @@ export async function GET(request) {
     if (activeKeysOnly) {
       const activeKeys = {};
 
-      const { data: rows, error } = await adminDb
-        .from('dispatch_serials')
-        .select(`
-          unique_key,
-          serial_number,
-          model_code,
-          dispatch_id,
-          dispatches!inner(id, vehicle_number, destination, dispatch_date, status, remarks)
-        `)
-        .eq('is_active', true)
-        .neq('dispatches.status', 'cancelled')
-        .limit(5000);
+      // Paginate in 1000-row chunks (with extended qr_data/raw_qr columns and graceful fallback)
+      let useBaseCols = false;
+      let rows = [];
+      let fetchFailed = false;
+      for (let page = 0; page < 20; page++) {
+        const from = page * 1000;
+        const to = from + 999;
+        const selectStr = useBaseCols
+          ? 'unique_key, serial_number, model_code, dispatch_id, dispatches!inner(id, vehicle_number, destination, dispatch_date, status, remarks)'
+          : 'unique_key, serial_number, model_code, qr_data, raw_qr, dispatch_id, dispatches!inner(id, vehicle_number, destination, dispatch_date, status, remarks)';
 
-      if (!error && Array.isArray(rows)) {
+        let { data: chunk, error } = await adminDb
+          .from('dispatch_serials')
+          .select(selectStr)
+          .eq('is_active', true)
+          .neq('dispatches.status', 'cancelled')
+          .order('created_at', { ascending: false })
+          .range(from, to);
+
+        if (
+          error &&
+          !useBaseCols &&
+          (error.code === 'PGRST204' || error.code === '42703' || error.message?.includes('qr_data') || error.message?.includes('raw_qr'))
+        ) {
+          useBaseCols = true;
+          const fbRes = await adminDb
+            .from('dispatch_serials')
+            .select('unique_key, serial_number, model_code, dispatch_id, dispatches!inner(id, vehicle_number, destination, dispatch_date, status, remarks)')
+            .eq('is_active', true)
+            .neq('dispatches.status', 'cancelled')
+            .order('created_at', { ascending: false })
+            .range(from, to);
+          chunk = fbRes.data;
+          error = fbRes.error;
+        }
+
+        if (error) {
+          fetchFailed = true;
+          break;
+        }
+        if (Array.isArray(chunk) && chunk.length > 0) {
+          rows = rows.concat(chunk);
+        }
+        if (!chunk || chunk.length < 1000) break;
+      }
+
+      if (!fetchFailed && rows.length > 0) {
         for (const r of rows) {
           if (excludeDispatchId && r.dispatch_id === excludeDispatchId) continue;
           const d = r.dispatches || {};
@@ -119,28 +153,60 @@ export async function GET(request) {
     }
     cleanQ = cleanQ.replace(/^[#\-_\s]+/, '').toUpperCase();
 
+    const safeQuery = sanitizePostgrestSearch(cleanQ);
     const results = [];
     const seenResultKeys = new Set();
 
     // 1. Search dispatch_serials table
-    const { data: dbSerials, error: serialErr } = await adminDb
-      .from('dispatch_serials')
-      .select(`
-        id,
-        dispatch_id,
-        model_id,
-        model_code,
-        serial_number,
-        unique_key,
-        loaded_plant,
-        is_active,
-        created_at,
-        cooler_models(id, name, code, qr_data),
-        dispatches(id, vehicle_number, destination, from_location, dispatch_date, status, challan_number, driver_name, lr_number, remarks)
-      `)
-      .or(`serial_number.ilike.%${cleanQ}%,unique_key.ilike.%${cleanQ}%,model_code.ilike.%${cleanQ}%`)
-      .order('created_at', { ascending: false })
-      .limit(50);
+    let { data: dbSerials, error: serialErr } = safeQuery
+      ? await adminDb
+          .from('dispatch_serials')
+          .select(`
+            id,
+            dispatch_id,
+            model_id,
+            model_code,
+            qr_data,
+            raw_qr,
+            serial_number,
+            unique_key,
+            loaded_plant,
+            is_active,
+            created_at,
+            cooler_models(id, name, code, qr_data),
+            dispatches(id, vehicle_number, destination, from_location, dispatch_date, status, challan_number, driver_name, lr_number, remarks)
+          `)
+          .or(`serial_number.ilike.%${safeQuery}%,unique_key.ilike.%${safeQuery}%,model_code.ilike.%${safeQuery}%`)
+          .order('created_at', { ascending: false })
+          .limit(50)
+      : { data: [], error: null };
+
+    if (
+      serialErr &&
+      safeQuery &&
+      (serialErr.code === 'PGRST204' || serialErr.code === '42703' || serialErr.message?.includes('qr_data') || serialErr.message?.includes('raw_qr'))
+    ) {
+      const fbSerials = await adminDb
+        .from('dispatch_serials')
+        .select(`
+          id,
+          dispatch_id,
+          model_id,
+          model_code,
+          serial_number,
+          unique_key,
+          loaded_plant,
+          is_active,
+          created_at,
+          cooler_models(id, name, code, qr_data),
+          dispatches(id, vehicle_number, destination, from_location, dispatch_date, status, challan_number, driver_name, lr_number, remarks)
+        `)
+        .or(`serial_number.ilike.%${safeQuery}%,unique_key.ilike.%${safeQuery}%,model_code.ilike.%${safeQuery}%`)
+        .order('created_at', { ascending: false })
+        .limit(50);
+      dbSerials = fbSerials.data;
+      serialErr = fbSerials.error;
+    }
 
     if (!serialErr && Array.isArray(dbSerials)) {
       for (const row of dbSerials) {
