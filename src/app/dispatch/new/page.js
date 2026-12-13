@@ -377,6 +377,9 @@ function NewDispatchContent() {
   const [selectedBridgePort, setSelectedBridgePort] = useState('');
 
   const {
+    scannerArmed,
+    armScanner,
+    disarmScanner,
     serialSupported,
     serialConnected,
     serialConnecting,
@@ -391,9 +394,25 @@ function NewDispatchContent() {
     syncFromBridge,
     connectBridgePort,
     disconnectBridgePort,
+    queuedScans,
     queuedCount,
+    applyQueuedScans,
+    clearQueuedScans,
     registerScanConsumer,
   } = useScanner() || {};
+
+  const enterScanMode = useCallback(() => {
+    setEntryMode('scan');
+    armScanner?.();
+  }, [armScanner]);
+
+  const exitScanMode = useCallback(
+    (nextMode = null) => {
+      setEntryMode(nextMode);
+      disarmScanner?.({ clearQueue: false });
+    },
+    [disarmScanner]
+  );
 
   // Load models catalog and current stock for origin plant (with multi-tier fallback)
   const loadModelsAndStock = useCallback(async (targetPlant = null) => {
@@ -912,7 +931,6 @@ function NewDispatchContent() {
     if (currentStep !== 2 || normalizePlant(fromLocation) === 'F37') return;
 
     const unregister = registerScanConsumer(async (code, opts) => {
-      setEntryMode('scan');
       if (handleScanRef.current) {
         await handleScanRef.current(code, { ...opts, fromQueue: true });
       }
@@ -1903,9 +1921,9 @@ function NewDispatchContent() {
     setBarcodeInput('');
   };
 
-  // Global keydown listener for hardware USB/Bluetooth barcode scanner guns
+  // Global keydown listener for hardware USB/Bluetooth barcode scanner guns (paused when scannerArmed === false)
   useEffect(() => {
-    if (currentStep !== 2) return;
+    if (currentStep !== 2 || scannerArmed === false) return;
 
     const handleKeyDown = (e) => {
       // Don't intercept if user is typing into an active input or textarea
@@ -1937,7 +1955,7 @@ function NewDispatchContent() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [currentStep]);
+  }, [currentStep, scannerArmed]);
 
   // Manual Add Item
   const handleManualAdd = (e) => {
@@ -2246,7 +2264,8 @@ function NewDispatchContent() {
         targetDispatchId = resData.data?.id;
       }
 
-      // Clear local auto-save draft & SWR caches upon successful server save
+      // Clear local auto-save draft, disarm scanner, & invalidate SWR caches upon successful server save
+      disarmScanner?.({ clearQueue: true });
       try {
         if (typeof window !== 'undefined') {
           localStorage.removeItem(DISPATCH_DRAFT_KEY);
@@ -2281,6 +2300,7 @@ function NewDispatchContent() {
       : 'Clear current dispatch draft?';
 
     if (window.confirm(msg)) {
+      disarmScanner?.({ clearQueue: true });
       try {
         if (typeof window !== 'undefined') {
           localStorage.removeItem(DISPATCH_DRAFT_KEY);
@@ -2454,7 +2474,8 @@ function NewDispatchContent() {
         assignedChallanNo = postData.data?.challan_number || null;
       }
 
-      // Clear local auto-save draft & SWR caches upon successful confirmation
+      // Clear local auto-save draft, disarm scanner, & invalidate SWR caches upon successful confirmation
+      disarmScanner?.({ clearQueue: true });
       try {
         if (typeof window !== 'undefined') {
           localStorage.removeItem(DISPATCH_DRAFT_KEY);
@@ -3521,7 +3542,7 @@ function NewDispatchContent() {
                 {/* Option 1: Scan Box */}
                 <button
                   type="button"
-                  onClick={() => setEntryMode('scan')}
+                  onClick={enterScanMode}
                   className="p-5 rounded-2xl border-2 border-primary-200 bg-gradient-to-br from-white to-primary-50/40 hover:border-primary-500 hover:from-primary-50/60 hover:to-primary-100/40 text-left transition-all shadow-xs hover:shadow-md group flex items-start space-x-4 cursor-pointer"
                 >
                   <div className="w-12 h-12 rounded-xl bg-primary-100 text-primary-700 flex items-center justify-center text-2xl flex-shrink-0 group-hover:scale-110 group-hover:bg-primary-600 group-hover:text-white transition-all shadow-xs">
@@ -3549,7 +3570,7 @@ function NewDispatchContent() {
                 {/* Option 2: Manual Entry */}
                 <button
                   type="button"
-                  onClick={() => setEntryMode('manual')}
+                  onClick={() => exitScanMode('manual')}
                   className="p-5 rounded-2xl border-2 border-indigo-200 bg-gradient-to-br from-white to-indigo-50/40 hover:border-indigo-500 hover:from-indigo-50/60 hover:to-indigo-100/40 text-left transition-all shadow-xs hover:shadow-md group flex items-start space-x-4 cursor-pointer"
                 >
                   <div className="w-12 h-12 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center text-2xl flex-shrink-0 group-hover:scale-110 group-hover:bg-indigo-600 group-hover:text-white transition-all shadow-xs">
@@ -3585,7 +3606,7 @@ function NewDispatchContent() {
                 <div className="inline-flex p-1 bg-gray-100 rounded-lg">
                   <button
                     type="button"
-                    onClick={() => setEntryMode('scan')}
+                    onClick={enterScanMode}
                     className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all flex items-center space-x-1.5 ${
                       entryMode === 'scan'
                         ? 'bg-primary-600 text-white shadow-xs'
@@ -3597,7 +3618,7 @@ function NewDispatchContent() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setEntryMode('manual')}
+                    onClick={() => exitScanMode('manual')}
                     className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all flex items-center space-x-1.5 ${
                       entryMode === 'manual'
                         ? 'bg-indigo-600 text-white shadow-xs'
@@ -3612,12 +3633,67 @@ function NewDispatchContent() {
 
               <button
                 type="button"
-                onClick={() => setEntryMode(null)}
+                onClick={() => exitScanMode(null)}
                 className="text-xs text-gray-500 hover:text-gray-800 px-2.5 py-1 rounded-md hover:bg-gray-100 font-medium transition-colors"
-                title="Close active mode and choose again"
+                title="Close active mode and pause background scanning"
               >
                 ✕ Change Mode
               </button>
+            </div>
+          )}
+
+          {/* Background Queued Scans Review Banner (Prevents accidental/stale scans from sneaking in unseen) */}
+          {queuedCount > 0 && normalizePlant(fromLocation) !== 'F37' && (
+            <div className="bg-indigo-50 border-2 border-indigo-300 rounded-xl p-3.5 shadow-xs space-y-2 animate-fadeIn">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center space-x-2">
+                  <span className="text-lg">📡</span>
+                  <div>
+                    <p className="text-xs font-extrabold text-indigo-950">
+                      {queuedCount} Background Scan{queuedCount === 1 ? '' : 's'} Caught While Dispatch Was Inactive
+                    </p>
+                    <p className="text-[11px] text-indigo-700">
+                      Review karke is truck me load karein ya stray/test scans ho to discard karein:
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      enterScanMode();
+                      applyQueuedScans?.();
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs"
+                  >
+                    ✓ Load {queuedCount} into Truck
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => clearQueuedScans?.()}
+                    className="px-3 py-1.5 rounded-lg bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 text-xs font-bold"
+                  >
+                    ✕ Discard
+                  </button>
+                </div>
+              </div>
+              {Array.isArray(queuedScans) && queuedScans.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto pt-1">
+                  {queuedScans.slice(0, 12).map((q) => (
+                    <span
+                      key={q.id}
+                      className="px-2 py-0.5 rounded bg-white border border-indigo-200 font-mono text-[10px] font-semibold text-indigo-900"
+                    >
+                      {q.code}
+                    </span>
+                  ))}
+                  {queuedScans.length > 12 && (
+                    <span className="text-[10px] text-indigo-700 font-semibold self-center">
+                      +{queuedScans.length - 12} more
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -3629,30 +3705,49 @@ function NewDispatchContent() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-xs font-bold text-gray-800">🔫 Dual Scanner Mode</span>
-                    {bridgeRunning && bridgeConnectionState === 'connected' ? (
+                    {!scannerArmed ? (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300">
+                        ⏸️ Paused (Stray Scans Ignored)
+                      </span>
+                    ) : bridgeRunning && bridgeConnectionState === 'connected' ? (
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
-                        🟢 Desktop Bridge Active ({bridgeActivePort})
+                        🟢 Armed · Desktop Bridge ({bridgeActivePort})
                       </span>
                     ) : serialConnected ? (
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
-                        🟢 Background COM Active
+                        🟢 Armed · Background COM Active
                       </span>
                     ) : tabHasFocus ? (
-                      <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-gray-100 text-gray-600">
-                        Always listening
+                      <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+                        🟢 Armed · Active Tab Listening
                       </span>
                     ) : (
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
                         ⚠️ Tab inactive
                       </span>
                     )}
-                    {queuedCount > 0 && (
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-300">
-                        📡 Syncing {queuedCount} queued...
-                      </span>
-                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        scannerArmed
+                          ? disarmScanner?.({ clearQueue: false })
+                          : armScanner?.()
+                      }
+                      className={`text-xs font-bold px-2.5 py-1 rounded-lg border transition-colors ${
+                        scannerArmed
+                          ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
+                          : 'bg-emerald-600 border-emerald-700 text-white hover:bg-emerald-700'
+                      }`}
+                      title={
+                        scannerArmed
+                          ? 'Pause scanning when idle so accidental/random gun scans on the table are ignored'
+                          : 'Resume/Arm scanning for this truck'
+                      }
+                    >
+                      {scannerArmed ? '⏸️ Pause Scanner' : '▶️ Resume Scanning'}
+                    </button>
                     <button
                       type="button"
                       onClick={() => syncFromBridge?.(true)}
@@ -3797,7 +3892,7 @@ function NewDispatchContent() {
 
               {showCameraScanner && (
                 <QRScanner
-                  isActive={currentStep === 2 && entryMode === 'scan' && showCameraScanner}
+                  isActive={currentStep === 2 && entryMode === 'scan' && showCameraScanner && scannerArmed !== false}
                   onScan={(code) =>
                     handleScanRef.current
                       ? handleScanRef.current(code, { source: 'camera' })
@@ -4190,7 +4285,7 @@ function NewDispatchContent() {
               <span className="text-xs text-gray-600">Need to add a model manually without scanning?</span>
               <button
                 type="button"
-                onClick={() => setEntryMode('manual')}
+                onClick={() => exitScanMode('manual')}
                 className="text-xs text-indigo-700 hover:text-indigo-900 font-bold underline"
               >
                 Switch to Manual Entry
@@ -4204,7 +4299,7 @@ function NewDispatchContent() {
               <span className="text-gray-600 font-medium">Add more coolers to this vehicle:</span>
               <button
                 type="button"
-                onClick={() => setEntryMode('scan')}
+                onClick={enterScanMode}
                 className="text-primary-700 hover:text-primary-900 font-bold hover:underline inline-flex items-center space-x-1"
               >
                 <span>📷 Scan Box (QR)</span>
@@ -4212,7 +4307,7 @@ function NewDispatchContent() {
               <span className="text-gray-300">•</span>
               <button
                 type="button"
-                onClick={() => setEntryMode('manual')}
+                onClick={() => exitScanMode('manual')}
                 className="text-indigo-700 hover:text-indigo-900 font-bold hover:underline inline-flex items-center space-x-1"
               >
                 <span>✍️ Manual Entry</span>

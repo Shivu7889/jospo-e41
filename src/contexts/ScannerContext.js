@@ -17,9 +17,14 @@ const BRIDGE_BASE_URL = 'http://127.0.0.1:47821';
 const BG_QUEUE_STORAGE_KEY = 'jospo_bg_scan_queue_v1';
 const SERIAL_AUTOCONNECT_KEY = 'jospo_serial_gun_autoconnect';
 const BRIDGE_AUTODETECT_KEY = 'jospo_bridge_enabled';
+const SCANNER_ARMED_KEY = 'jospo_scanner_armed_v1';
 
 export function ScannerProvider({ children }) {
   const { showToast } = useToast();
+
+  // Explicit armed gate: stray/accidental scans when no dispatch loading is active are ignored
+  const [scannerArmed, setScannerArmed] = useState(false);
+  const scannerArmedRef = useRef(false);
 
   // Browser Web Serial (COM / SPP) state kept alive across all app routes
   const [serialSupported, setSerialSupported] = useState(false);
@@ -128,6 +133,9 @@ export function ScannerProvider({ children }) {
 
   const receiveExternalScan = useCallback(
     (rawCode, meta = {}) => {
+      if (!scannerArmedRef.current) {
+        return;
+      }
       const clean = String(rawCode || '').trim();
       if (clean.length < 2) return;
 
@@ -151,20 +159,65 @@ export function ScannerProvider({ children }) {
     [persistQueue, drainQueue, playBackgroundBeep]
   );
 
-  // Register active consumer (used by /dispatch/new when ready to process scans)
-  const registerScanConsumer = useCallback(
-    (fn) => {
-      scanConsumerRef.current = fn;
-      if (fn && queueRef.current.length > 0) {
-        drainQueue();
+  // Register active consumer (used by /dispatch/new Step 2).
+  // Pre-existing scans caught while tab was closed stay in queuedScans for explicit 1-click approval via applyQueuedScans().
+  const registerScanConsumer = useCallback((fn) => {
+    scanConsumerRef.current = fn;
+    return () => {
+      if (scanConsumerRef.current === fn) {
+        scanConsumerRef.current = null;
       }
-      return () => {
-        if (scanConsumerRef.current === fn) {
-          scanConsumerRef.current = null;
-        }
-      };
+    };
+  }, []);
+
+  const applyQueuedScans = useCallback(async () => {
+    await drainQueue();
+  }, [drainQueue]);
+
+  const armScanner = useCallback(async () => {
+    scannerArmedRef.current = true;
+    setScannerArmed(true);
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(SCANNER_ARMED_KEY, '1');
+        channelRef.current?.postMessage({
+          sender: tabIdRef.current,
+          type: 'arm_sync',
+          armed: true,
+        });
+      } catch {}
+    }
+    try {
+      await fetch(`${BRIDGE_BASE_URL}/arm`, { method: 'POST' });
+    } catch {}
+  }, []);
+
+  const disarmScanner = useCallback(
+    async ({ clearQueue = false } = {}) => {
+      scannerArmedRef.current = false;
+      setScannerArmed(false);
+      if (clearQueue) {
+        persistQueue([]);
+      }
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.removeItem(SCANNER_ARMED_KEY);
+          channelRef.current?.postMessage({
+            sender: tabIdRef.current,
+            type: 'arm_sync',
+            armed: false,
+          });
+        } catch {}
+      }
+      try {
+        await fetch(`${BRIDGE_BASE_URL}/disarm`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ clearQueue }),
+        });
+      } catch {}
     },
-    [drainQueue]
+    [persistQueue]
   );
 
   const clearQueuedScans = useCallback(async () => {
@@ -176,10 +229,14 @@ export function ScannerProvider({ children }) {
     }
   }, [persistQueue, bridgeRunning]);
 
-  // Hydrate browser queue & cross-tab BroadcastChannel
+  // Hydrate armed flag, browser queue & cross-tab BroadcastChannel
   useEffect(() => {
     if (typeof window === 'undefined') return;
     try {
+      const savedArmed = localStorage.getItem(SCANNER_ARMED_KEY) === '1';
+      scannerArmedRef.current = savedArmed;
+      setScannerArmed(savedArmed);
+
       const saved = localStorage.getItem(BG_QUEUE_STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
@@ -198,10 +255,14 @@ export function ScannerProvider({ children }) {
         ch.onmessage = (e) => {
           const msg = e?.data;
           if (!msg || msg.sender === tabIdRef.current) return;
-          if (msg.type === 'queue_sync' && Array.isArray(msg.queue)) {
+          if (msg.type === 'arm_sync') {
+            const nextArmed = Boolean(msg.armed);
+            scannerArmedRef.current = nextArmed;
+            setScannerArmed(nextArmed);
+          } else if (msg.type === 'queue_sync' && Array.isArray(msg.queue)) {
             queueRef.current = msg.queue;
             setQueuedScans(msg.queue);
-            if (scanConsumerRef.current && msg.queue.length > 0) {
+            if (scanConsumerRef.current && scannerArmedRef.current && msg.queue.length > 0) {
               drainQueue();
             }
           }
@@ -210,13 +271,19 @@ export function ScannerProvider({ children }) {
     } catch {}
 
     const handleStorage = (e) => {
+      if (e.key === SCANNER_ARMED_KEY) {
+        const nextArmed = e.newValue === '1';
+        scannerArmedRef.current = nextArmed;
+        setScannerArmed(nextArmed);
+        return;
+      }
       if (e.key !== BG_QUEUE_STORAGE_KEY || !e.newValue) return;
       try {
         const parsed = JSON.parse(e.newValue);
         if (Array.isArray(parsed)) {
           queueRef.current = parsed;
           setQueuedScans(parsed);
-          if (scanConsumerRef.current && parsed.length > 0) {
+          if (scanConsumerRef.current && scannerArmedRef.current && parsed.length > 0) {
             drainQueue();
           }
         }
@@ -387,7 +454,18 @@ export function ScannerProvider({ children }) {
           localStorage.setItem(BRIDGE_AUTODETECT_KEY, '1');
         } catch {}
 
-        if (statusData.pendingCount > 0) {
+        // Keep Desktop Bridge armed state synced with website
+        if (scannerArmedRef.current && !statusData.armed) {
+          fetch(`${BRIDGE_BASE_URL}/arm`, { method: 'POST' }).catch(() => {});
+        } else if (!scannerArmedRef.current && statusData.armed) {
+          fetch(`${BRIDGE_BASE_URL}/disarm`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ clearQueue: false }),
+          }).catch(() => {});
+        }
+
+        if (statusData.pendingCount > 0 && scannerArmedRef.current) {
           const scansRes = await fetch(`${BRIDGE_BASE_URL}/scans`);
           if (scansRes.ok) {
             const scansData = await scansRes.json();
@@ -513,6 +591,9 @@ export function ScannerProvider({ children }) {
 
   const value = useMemo(
     () => ({
+      scannerArmed,
+      armScanner,
+      disarmScanner,
       serialSupported,
       serialConnected,
       serialConnecting,
@@ -529,10 +610,14 @@ export function ScannerProvider({ children }) {
       disconnectBridgePort,
       queuedScans,
       queuedCount: queuedScans.length,
+      applyQueuedScans,
       clearQueuedScans,
       registerScanConsumer,
     }),
     [
+      scannerArmed,
+      armScanner,
+      disarmScanner,
       serialSupported,
       serialConnected,
       serialConnecting,
@@ -548,6 +633,7 @@ export function ScannerProvider({ children }) {
       connectBridgePort,
       disconnectBridgePort,
       queuedScans,
+      applyQueuedScans,
       clearQueuedScans,
       registerScanConsumer,
     ]

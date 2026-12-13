@@ -20,7 +20,7 @@ const QUEUE_FILE = path.join(HOME_DIR, '.jospo-scanner-queue.json');
 const CONFIG_FILE = path.join(HOME_DIR, '.jospo-scanner-config.json');
 
 let queue = [];
-let config = { port: '', baudRate: 9600 };
+let config = { port: '', baudRate: 9600, armed: false };
 let activePortName = '';
 let activeStream = null;
 let activeChild = null;
@@ -40,7 +40,11 @@ function loadStateFromDisk() {
     if (fs.existsSync(CONFIG_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
       if (parsed && typeof parsed === 'object') {
-        config = { port: parsed.port || '', baudRate: Number(parsed.baudRate) || 9600 };
+        config = {
+          port: parsed.port || '',
+          baudRate: Number(parsed.baudRate) || 9600,
+          armed: Boolean(parsed.armed),
+        };
       }
     }
   } catch {}
@@ -98,6 +102,11 @@ function enqueueScan(rawCode, sourceLabel = 'serial') {
   const clean = String(rawCode || '').trim();
   if (clean.length < 2) return null;
 
+  if (!config.armed && sourceLabel !== 'manual-bridge') {
+    console.log(`[IGNORED - SCANNER PAUSED] ${clean} (Arm scanner in website before loading)`);
+    return null;
+  }
+
   const now = Date.now();
   if (lastRawBounce.code === clean && now - lastRawBounce.time < 600) {
     return null;
@@ -150,7 +159,7 @@ function connectSerialPort(portName, baudRate = 9600) {
   connectionState = 'connecting';
   lastError = '';
   activePortName = targetPort;
-  config = { port: targetPort, baudRate: Number(baudRate) || 9600 };
+  config = { ...config, port: targetPort, baudRate: Number(baudRate) || 9600 };
   saveConfigToDisk();
 
   if (process.platform === 'win32') {
@@ -308,6 +317,7 @@ const server = http.createServer(async (req, res) => {
       success: true,
       running: true,
       platform: process.platform,
+      armed: Boolean(config.armed),
       connectionState,
       activePort: activePortName,
       baudRate: config.baudRate,
@@ -371,6 +381,27 @@ const server = http.createServer(async (req, res) => {
     queue = [];
     saveQueueToDisk();
     sendJson(res, 200, { success: true, remainingCount: 0 });
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/arm') {
+    config.armed = true;
+    saveConfigToDisk();
+    console.log('[ARMED] Background scanner is now ACTIVE for dispatch loading.');
+    sendJson(res, 200, { success: true, armed: true });
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/disarm') {
+    const body = await readBody(req);
+    config.armed = false;
+    saveConfigToDisk();
+    if (body.clearQueue) {
+      queue = [];
+      saveQueueToDisk();
+    }
+    console.log('[PAUSED] Background scanner is now PAUSED (stray scans ignored).');
+    sendJson(res, 200, { success: true, armed: false, remainingCount: queue.length });
     return;
   }
 
