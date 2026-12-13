@@ -27,6 +27,7 @@ import {
   formatQrSerialUniqueKey,
 } from '@/lib/dispatch';
 import { usePlant } from '@/contexts/PlantContext';
+import { useScanner } from '@/contexts/ScannerContext';
 import {
   PLANTS,
   ALL_PLANTS_ID,
@@ -365,22 +366,34 @@ function NewDispatchContent() {
   const lastRawScanRef = useRef({ code: '', op: '', time: 0 });
   const handleScanRef = useRef(null);
 
-  // Hardware barcode scanner gun input, focus & Web Serial (background COM/SPP) state
+  // Hardware barcode scanner gun input, focus & global Background Scanner context
   const [barcodeInput, setBarcodeInput] = useState('');
   const barcodeInputRef = useRef(null);
   const barcodeBufferRef = useRef('');
   const lastKeyTimeRef = useRef(0);
   const tabIdRef = useRef(`tab-${Math.random().toString(36).slice(2, 9)}`);
   const broadcastChannelRef = useRef(null);
-
-  const [serialSupported, setSerialSupported] = useState(false);
-  const [serialConnected, setSerialConnected] = useState(false);
-  const [serialConnecting, setSerialConnecting] = useState(false);
   const [tabHasFocus, setTabHasFocus] = useState(true);
-  const serialPortRef = useRef(null);
-  const serialReaderRef = useRef(null);
-  const serialKeepReadingRef = useRef(false);
-  const serialConnectingRef = useRef(false);
+  const [selectedBridgePort, setSelectedBridgePort] = useState('');
+
+  const {
+    serialSupported,
+    serialConnected,
+    serialConnecting,
+    connectSerialScanner,
+    disconnectSerialScanner,
+    bridgeRunning,
+    bridgeConnectionState,
+    bridgeActivePort,
+    bridgeAvailablePorts,
+    bridgeLastError,
+    bridgeChecking,
+    syncFromBridge,
+    connectBridgePort,
+    disconnectBridgePort,
+    queuedCount,
+    registerScanConsumer,
+  } = useScanner() || {};
 
   // Load models catalog and current stock for origin plant (with multi-tier fallback)
   const loadModelsAndStock = useCallback(async (targetPlant = null) => {
@@ -893,135 +906,31 @@ function NewDispatchContent() {
     };
   }, [editId]);
 
-  // Web Serial API (USB-COM / Bluetooth SPP): keeps receiving scans even when tab/desktop is switched
-  const disconnectSerialScanner = useCallback(async (clearAutoConnect = false) => {
-    serialKeepReadingRef.current = false;
-    if (clearAutoConnect && typeof window !== 'undefined') {
-      try {
-        localStorage.removeItem('jospo_serial_gun_autoconnect');
-      } catch (e) {}
-    }
-    try {
-      await serialReaderRef.current?.cancel();
-    } catch (e) {}
-    serialReaderRef.current = null;
-    try {
-      await serialPortRef.current?.close();
-    } catch (e) {}
-    serialPortRef.current = null;
-    setSerialConnected(false);
-    setSerialConnecting(false);
-    serialConnectingRef.current = false;
-  }, []);
-
-  const connectSerialScanner = useCallback(
-    async (existingPort = null) => {
-      if (typeof navigator === 'undefined' || !('serial' in navigator)) {
-        showToast('Web Serial background gun mode requires Chrome or Edge on Desktop.', 'warning');
-        return;
-      }
-      if (serialConnectingRef.current || serialPortRef.current) return;
-
-      serialConnectingRef.current = true;
-      setSerialConnecting(true);
-
-      try {
-        const port = existingPort || (await navigator.serial.requestPort());
-        if (!port.readable) {
-          await port.open({ baudRate: 9600 });
-        }
-
-        serialPortRef.current = port;
-        serialKeepReadingRef.current = true;
-        setSerialConnected(true);
-        setSerialConnecting(false);
-        serialConnectingRef.current = false;
-
-        try {
-          localStorage.setItem('jospo_serial_gun_autoconnect', '1');
-        } catch (e) {}
-
-        if (!existingPort) {
-          showToast('🟢 Background Gun connected! Scans will be caught even when switching tabs or desktops.', 'success');
-        }
-
-        const decoder = new TextDecoder('utf-8');
-        let lineBuffer = '';
-
-        while (port.readable && serialKeepReadingRef.current) {
-          const reader = port.readable.getReader();
-          serialReaderRef.current = reader;
-          try {
-            while (serialKeepReadingRef.current) {
-              const { value, done } = await reader.read();
-              if (done) break;
-              if (value) {
-                lineBuffer += decoder.decode(value, { stream: true });
-                const lines = lineBuffer.split(/[\r\n]+/);
-                lineBuffer = lines.pop() || '';
-                for (const rawLine of lines) {
-                  const cleanLine = rawLine.trim();
-                  if (cleanLine.length >= 3) {
-                    setEntryMode('scan');
-                    if (handleScanRef.current) {
-                      handleScanRef.current(cleanLine, { source: 'gun' });
-                    }
-                  }
-                }
-              }
-            }
-          } catch (readErr) {
-            if (serialKeepReadingRef.current) {
-              console.warn('Serial scanner stream ended:', readErr);
-            }
-            break;
-          } finally {
-            try {
-              reader.releaseLock();
-            } catch (e) {}
-            serialReaderRef.current = null;
-          }
-        }
-      } catch (err) {
-        if (err?.name !== 'NotFoundError' && !existingPort) {
-          showToast(err?.message || 'Could not connect serial barcode gun.', 'error');
-        }
-      } finally {
-        serialKeepReadingRef.current = false;
-        serialConnectingRef.current = false;
-        setSerialConnecting(false);
-        setSerialConnected(false);
-        serialPortRef.current = null;
-      }
-    },
-    [showToast]
-  );
-
-  // Detect Web Serial support & auto-reconnect previously paired COM/SPP gun
+  // Register active dispatch page as live consumer for queued/background scans (COM, Bridge, or closed tab)
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
-    const supported = 'serial' in navigator;
-    setSerialSupported(supported);
+    if (!registerScanConsumer) return;
+    if (currentStep !== 2 || normalizePlant(fromLocation) === 'F37') return;
 
-    if (supported) {
-      try {
-        if (localStorage.getItem('jospo_serial_gun_autoconnect') === '1') {
-          navigator.serial
-            .getPorts()
-            .then((ports) => {
-              if (ports && ports.length > 0 && !serialPortRef.current) {
-                connectSerialScanner(ports[0]);
-              }
-            })
-            .catch(() => {});
-        }
-      } catch (e) {}
-    }
+    const unregister = registerScanConsumer(async (code, opts) => {
+      setEntryMode('scan');
+      if (handleScanRef.current) {
+        await handleScanRef.current(code, { ...opts, fromQueue: true });
+      }
+    });
 
     return () => {
-      disconnectSerialScanner(false);
+      unregister?.();
     };
-  }, [connectSerialScanner, disconnectSerialScanner]);
+  }, [registerScanConsumer, currentStep, fromLocation]);
+
+  // Default selected bridge port to active or first available port
+  useEffect(() => {
+    if (bridgeActivePort) {
+      setSelectedBridgePort(bridgeActivePort);
+    } else if (!selectedBridgePort && Array.isArray(bridgeAvailablePorts) && bridgeAvailablePorts.length > 0) {
+      setSelectedBridgePort(bridgeAvailablePorts[0]);
+    }
+  }, [bridgeActivePort, bridgeAvailablePorts, selectedBridgePort]);
 
   // Tab focus & visibility recovery: clear stale keystroke buffers on leave, reclaim gun input focus on return
   useEffect(() => {
@@ -1442,28 +1351,30 @@ function NewDispatchContent() {
 
   // QR Scan Handler (supports Gun 1 Add/Load, Gun 2 Subtract/Remove, and Camera QR)
   const handleScan = async (qrData, options = {}) => {
-    const { source = 'camera' } = options;
+    const { source = 'camera', fromQueue = false } = options;
     const { operation: prefixOp, cleanCode } = extractScanOperation(qrData);
     if (!cleanCode) return;
 
     const effectiveOp = prefixOp || scanOperationModeRef.current || 'add';
 
-    // Debounce identical raw scans (prevents hardware gun trigger bounce / double-read of exact same code)
-    const nowMs = Date.now();
-    const rawBounceMs = source === 'gun' ? 600 : 1500;
-    if (
-      lastRawScanRef.current.code === cleanCode &&
-      lastRawScanRef.current.op === effectiveOp &&
-      nowMs - lastRawScanRef.current.time < rawBounceMs
-    ) {
-      return;
+    // Debounce identical rapid live scans (skipped for sequential queued drain; unique serials still blocked below)
+    if (!fromQueue) {
+      const nowMs = Date.now();
+      const rawBounceMs = source === 'gun' ? 600 : 1500;
+      if (
+        lastRawScanRef.current.code === cleanCode &&
+        lastRawScanRef.current.op === effectiveOp &&
+        nowMs - lastRawScanRef.current.time < rawBounceMs
+      ) {
+        return;
+      }
+      lastRawScanRef.current = { code: cleanCode, op: effectiveOp, time: nowMs };
     }
 
     // Mutex: Prevent concurrent / rapid double executions
     if (isProcessingScanRef.current) {
       return;
     }
-    lastRawScanRef.current = { code: cleanCode, op: effectiveOp, time: nowMs };
     isProcessingScanRef.current = true;
 
     try {
@@ -1862,11 +1773,15 @@ function NewDispatchContent() {
         timestamp: Date.now(),
       });
     } finally {
-      // Hardware guns can fire rapid consecutive triggers (40ms); keep 250ms debounce for camera dwell
-      const releaseDelay = source === 'gun' ? 40 : 250;
-      setTimeout(() => {
+      if (fromQueue) {
         isProcessingScanRef.current = false;
-      }, releaseDelay);
+      } else {
+        // Hardware guns can fire rapid consecutive triggers (40ms); keep 250ms debounce for camera dwell
+        const releaseDelay = source === 'gun' ? 40 : 250;
+        setTimeout(() => {
+          isProcessingScanRef.current = false;
+        }, releaseDelay);
+      }
     }
   };
   handleScanRef.current = handleScan;
@@ -3714,7 +3629,11 @@ function NewDispatchContent() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-xs font-bold text-gray-800">🔫 Dual Scanner Mode</span>
-                    {serialConnected ? (
+                    {bridgeRunning && bridgeConnectionState === 'connected' ? (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
+                        🟢 Desktop Bridge Active ({bridgeActivePort})
+                      </span>
+                    ) : serialConnected ? (
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
                         🟢 Background COM Active
                       </span>
@@ -3727,13 +3646,35 @@ function NewDispatchContent() {
                         ⚠️ Tab inactive
                       </span>
                     )}
+                    {queuedCount > 0 && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-300">
+                        📡 Syncing {queuedCount} queued...
+                      </span>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => syncFromBridge?.(true)}
+                      disabled={bridgeChecking}
+                      className={`text-xs font-semibold px-2.5 py-1 rounded-lg border transition-colors ${
+                        bridgeRunning
+                          ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                          : 'bg-gray-50 border-gray-300 text-gray-700 hover:bg-gray-100'
+                      }`}
+                      title="Detect or refresh local Jospo Background Scanner Bridge (works even when browser tab is closed)"
+                    >
+                      {bridgeChecking
+                        ? 'Checking Bridge...'
+                        : bridgeRunning
+                        ? '🖥️ Bridge Running'
+                        : '🖥️ Desktop Bridge'}
+                    </button>
                     {serialSupported && (
                       <button
                         type="button"
                         onClick={() =>
-                          serialConnected ? disconnectSerialScanner(true) : connectSerialScanner()
+                          serialConnected ? disconnectSerialScanner?.(true) : connectSerialScanner?.()
                         }
                         disabled={serialConnecting}
                         className={`text-xs font-semibold px-2.5 py-1 rounded-lg border transition-colors ${
@@ -3741,7 +3682,7 @@ function NewDispatchContent() {
                             ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
                             : 'bg-sky-50 border-sky-300 text-sky-800 hover:bg-sky-100'
                         }`}
-                        title="Connect USB-COM / Bluetooth SPP barcode gun so scans still register even when you switch tabs or desktops"
+                        title="Connect USB-COM / Bluetooth SPP barcode gun in Chrome/Edge (works across tabs & desktops while browser stays open)"
                       >
                         {serialConnecting
                           ? 'Connecting...'
@@ -3763,6 +3704,59 @@ function NewDispatchContent() {
                     </button>
                   </div>
                 </div>
+
+                {/* Desktop Bridge Port Controls (when local bridge service is running) */}
+                {bridgeRunning && (
+                  <div className="bg-emerald-50/70 border border-emerald-200 rounded-lg p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-emerald-900">
+                        {bridgeConnectionState === 'connected'
+                          ? `✅ Background Agent listening on ${bridgeActivePort}`
+                          : '⚠️ Desktop Bridge ready — select scanner COM/USB port:'}
+                      </span>
+                      {bridgeLastError && (
+                        <span className="text-[11px] text-rose-700 font-medium">{bridgeLastError}</span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {bridgeConnectionState === 'connected' ? (
+                        <button
+                          type="button"
+                          onClick={() => disconnectBridgePort?.()}
+                          className="px-2.5 py-1 rounded bg-white border border-emerald-300 text-emerald-900 font-semibold hover:bg-emerald-100"
+                        >
+                          Disconnect Port
+                        </button>
+                      ) : (
+                        <>
+                          <select
+                            value={selectedBridgePort}
+                            onChange={(e) => setSelectedBridgePort(e.target.value)}
+                            className="bg-white border border-emerald-300 rounded px-2 py-1 text-xs font-mono text-gray-800"
+                          >
+                            {bridgeAvailablePorts?.length > 0 ? (
+                              bridgeAvailablePorts.map((p) => (
+                                <option key={p} value={p}>
+                                  {p}
+                                </option>
+                              ))
+                            ) : (
+                              <option value="">No COM/USB ports found</option>
+                            )}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={!selectedBridgePort}
+                            onClick={() => connectBridgePort?.(selectedBridgePort)}
+                            className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-bold disabled:opacity-50"
+                          >
+                            Connect Port
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-2 gap-2">
                   <button
@@ -3793,9 +3787,9 @@ function NewDispatchContent() {
 
                 <p className="text-[11px] text-gray-500 leading-snug">
                   <strong className="text-gray-700">2-Gun Auto Setup:</strong> Gun 1 normal QR scan = <span className="text-emerald-700 font-semibold">Add</span>. Configure Gun 2 prefix as <code className="px-1 py-0.5 bg-gray-100 rounded text-rose-700 font-mono">-</code> or <code className="px-1 py-0.5 bg-gray-100 rounded text-rose-700 font-mono">SUB|</code> for instant hands-free <span className="text-rose-700 font-semibold">Subtract</span>.
-                  {serialSupported && !serialConnected && (
+                  {!bridgeRunning && !serialConnected && (
                     <span className="block mt-1 text-sky-700">
-                      💡 <strong>Switching tabs / desktops while scanning?</strong> Standard keyboard guns only type into the active window. Switch your gun to <strong>USB-COM / SPP</strong> and click <strong>🔌 Background Gun (COM)</strong> above to keep scanning uninterrupted in the background!
+                      💡 <strong>Tab close ya Desktop switch karke bhi scan karne ke liye:</strong> Gun ko <strong>USB-COM / SPP</strong> mode me lagakar <code className="px-1 py-0.5 bg-sky-50 rounded font-mono text-sky-900">scanner-bridge/Start-Jospo-Scanner</code> run karein (ya Chrome me <strong>🔌 Background Gun (COM)</strong> connect karein).
                     </span>
                   )}
                 </p>

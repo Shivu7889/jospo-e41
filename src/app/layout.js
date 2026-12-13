@@ -2,6 +2,7 @@ import './globals.css';
 import { AuthProvider } from '@/contexts/AuthContext';
 import { PlantProvider } from '@/contexts/PlantContext';
 import { ToastProvider } from '@/components/Toast';
+import { ScannerProvider } from '@/contexts/ScannerContext';
 import PwaRegister from '@/components/PwaRegister';
 
 export const metadata = {
@@ -40,7 +41,9 @@ export default function RootLayout({ children }) {
         <AuthProvider>
           <PlantProvider>
             <ToastProvider>
-              {children}
+              <ScannerProvider>
+                {children}
+              </ScannerProvider>
             </ToastProvider>
           </PlantProvider>
         </AuthProvider>
