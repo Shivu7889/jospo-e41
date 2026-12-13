@@ -636,16 +636,36 @@ export default function DispatchListPage() {
     setEditThirdPlant(dispatch.third_plant || '');
 
     // Map existing line items
+    const existingSerials = resolveDispatchSerialsList(dispatch);
+    const serialsByCode = {};
+    for (const s of existingSerials) {
+      const codeKey = String(s.model_code || '').trim().toUpperCase();
+      if (!codeKey) continue;
+      if (!serialsByCode[codeKey]) serialsByCode[codeKey] = [];
+      serialsByCode[codeKey].push(s);
+    }
+
     const mappedItems = (dispatch.dispatch_items || []).map((di, idx) => {
       const plant = resolveItemLoadedPlant(di, dispatch);
+      const modelCode = di.cooler_models?.code || '';
+      const codeKey = modelCode.trim().toUpperCase();
+      const bucket = serialsByCode[codeKey] || [];
+      const rowSerialObjs = bucket.splice(0, di.quantity || bucket.length);
       return {
         tempId: di.id || `item-${idx}-${Date.now()}`,
         id: di.id,
         model_id: di.model_id,
         model_name: di.cooler_models?.name || 'Cooler Model',
-        model_code: di.cooler_models?.code || '',
+        model_code: modelCode,
+        qr_data: di.cooler_models?.qr_code_data || rowSerialObjs[0]?.qr_data || '',
         quantity: di.quantity,
         loaded_plant: plant,
+        scanned_serials: rowSerialObjs.map((s) => s.serial_number).filter(Boolean),
+        scanned_qrs: rowSerialObjs.map((s) => ({
+          serial_number: s.serial_number,
+          qr_data: s.qr_data || di.cooler_models?.qr_code_data || '',
+          raw_qr: s.raw_qr || '',
+        })),
       };
     });
     setEditItems(mappedItems);
@@ -665,6 +685,12 @@ export default function DispatchListPage() {
       let newQty = typeof deltaOrVal === 'number' ? item.quantity + deltaOrVal : parseInt(deltaOrVal, 10);
       if (isNaN(newQty) || newQty < 1) newQty = 1;
       item.quantity = newQty;
+      if (Array.isArray(item.scanned_serials) && item.scanned_serials.length > newQty) {
+        item.scanned_serials = item.scanned_serials.slice(0, newQty);
+      }
+      if (Array.isArray(item.scanned_qrs) && item.scanned_qrs.length > newQty) {
+        item.scanned_qrs = item.scanned_qrs.slice(0, newQty);
+      }
       next[index] = item;
       return next;
     });
@@ -769,6 +795,26 @@ export default function DispatchListPage() {
     try {
       setSavingDispatchEdit(true);
 
+      const serialLines = editItems
+        .filter((it) => Array.isArray(it.scanned_serials) && it.scanned_serials.length > 0 && it.model_code)
+        .map((it) => {
+          const cap = Math.max(0, parseInt(it.quantity, 10) || 0);
+          const serials = it.scanned_serials.slice(0, cap);
+          const qrEntries = Array.isArray(it.scanned_qrs) ? it.scanned_qrs.slice(0, cap) : [];
+          const headerQr = qrEntries.find((q) => q?.qr_data)?.qr_data || it.qr_data || '';
+          const header = headerQr ? `${it.model_code} | ${headerQr}` : it.model_code;
+          const tokens = serials.map((sn, idx) => {
+            const rawQr = qrEntries[idx]?.raw_qr || '';
+            return rawQr ? `#${sn} (${rawQr})` : `#${sn}`;
+          });
+          return tokens.length > 0 ? `${header}: ${tokens.join(', ')}` : '';
+        })
+        .filter(Boolean);
+
+      const finalRemarks = serialLines.length > 0
+        ? [editRemarks.trim(), `Verified Box Serials:\n${serialLines.join('\n')}`].filter(Boolean).join('\n\n')
+        : editRemarks.trim();
+
       const payload = {
         dispatch_type: editDispatchType,
         vehicle_number: vNum,
@@ -782,7 +828,7 @@ export default function DispatchListPage() {
         eway_bill_no: editEwayBillNo,
         invoice_number: editInvoiceNumber,
         seal_number: editSealNumber,
-        remarks: editRemarks.trim(),
+        remarks: finalRemarks,
         is_coloading: editIsCoLoading,
         coloading_status: editIsCoLoading ? editCoLoadingStatus : 'not_applicable',
         next_loading_plant: (editIsCoLoading && editCoLoadingStatus === 'part_loaded') ? editNextLoadingPlant : null,
@@ -792,6 +838,14 @@ export default function DispatchListPage() {
           model_id: it.model_id,
           quantity: Number(it.quantity),
           loaded_plant: it.loaded_plant,
+          ...(Array.isArray(it.scanned_serials) && it.scanned_serials.length > 0
+            ? {
+                scanned_serials: it.scanned_serials.slice(0, Number(it.quantity) || it.scanned_serials.length),
+                scanned_qrs: Array.isArray(it.scanned_qrs)
+                  ? it.scanned_qrs.slice(0, Number(it.quantity) || it.scanned_qrs.length)
+                  : [],
+              }
+            : {}),
         })),
       };
 

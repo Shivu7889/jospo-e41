@@ -83,13 +83,13 @@ export async function POST(request, { params }) {
     const scheduledNextPlant = resolveNextLoadingPlant(dispatch);
     const userPlant = normalizePlant(employee.plant);
     const isOwner = isOwnerUser(employee);
-    const isOwnerOrAdmin = isOwner || employee.role === 'admin' || employee.role === 'dispatch';
+    const isOwnerOrAdmin = isOwner || employee.role === 'admin';
 
-    // Determine the loading plant (must match user plant unless owner or admin)
+    // Determine the loading plant (non-admin/non-owner dispatch staff are bound to their assigned plant)
     const loadingPlant = normalizePlant(
-      (isOwnerOrAdmin && body.loading_plant)
+      isOwnerOrAdmin && body.loading_plant
         ? body.loading_plant
-        : (body.loading_plant || userPlant || scheduledNextPlant || 'D4')
+        : (userPlant || scheduledNextPlant || 'D4')
     );
 
     // Check if vehicle has already visited or is scheduled to visit loadingPlant
@@ -141,7 +141,23 @@ export async function POST(request, { params }) {
 
     const nowIso = new Date().toISOString();
 
-    // 3. Remove previous items loaded at loadingPlant from dispatch_items
+    // 3. Remove previous items loaded at loadingPlant from dispatch_items (saving backup for rollback)
+    const otherPlantModelIds = new Set(
+      (dispatch.dispatch_items || [])
+        .filter((it) => (it.loaded_plant ? normalizePlant(it.loaded_plant) : originPlant) !== loadingPlant)
+        .map((it) => it.model_id)
+    );
+    const duplicateModel = safeItems.find((it) => otherPlantModelIds.has(it.model_id));
+    if (duplicateModel) {
+      return NextResponse.json(
+        {
+          error:
+            'This cooler model is already loaded on this vehicle from a prior plant stop. Combine or edit it directly instead of duplicating across stops.',
+        },
+        { status: 409 }
+      );
+    }
+
     if (previousPlantItems.length > 0) {
       const prevIds = previousPlantItems.map((p) => p.id).filter(Boolean);
       if (prevIds.length > 0) {
@@ -151,29 +167,50 @@ export async function POST(request, { params }) {
       }
     }
 
-    // 4. Insert updated line items for loadingPlant into dispatch_items
+    // 4. Insert updated line items for loadingPlant into dispatch_items (abort & rollback before touching stock if insert fails)
     if (safeItems.length > 0) {
-      for (const item of safeItems) {
-        const itemPayload = {
-          dispatch_id: id,
-          model_id: item.model_id,
-          quantity: Math.abs(Number(item.quantity)),
-          loaded_plant: loadingPlant,
-          loaded_by: employee.id,
-        };
+      const rowsToInsert = safeItems.map((item) => ({
+        dispatch_id: id,
+        model_id: item.model_id,
+        quantity: Math.abs(Number(item.quantity)),
+        loaded_plant: loadingPlant,
+        loaded_by: employee.id,
+      }));
 
-        const { error: itemInsertErr } = await adminDb
-          .from('dispatch_items')
-          .insert(itemPayload);
+      let { error: itemInsertErr } = await adminDb
+        .from('dispatch_items')
+        .insert(rowsToInsert);
 
-        if (itemInsertErr) {
-          console.warn('Direct insert into dispatch_items failed, retrying fallback:', itemInsertErr.message);
-          await adminDb.from('dispatch_items').insert({
-            dispatch_id: id,
-            model_id: item.model_id,
-            quantity: Math.abs(Number(item.quantity)),
-          });
+      if (
+        itemInsertErr &&
+        (itemInsertErr.message?.includes('loaded_plant') ||
+          itemInsertErr.message?.includes('loaded_by') ||
+          itemInsertErr.code === 'PGRST204' ||
+          itemInsertErr.code === '42703')
+      ) {
+        const fbRes = await adminDb.from('dispatch_items').insert(
+          rowsToInsert.map(({ loaded_plant, loaded_by, ...rest }) => rest)
+        );
+        itemInsertErr = fbRes.error;
+      }
+
+      if (itemInsertErr) {
+        // Restore prior plant items on failure so dispatch_items stays intact and stock isn't deducted
+        if (previousPlantItems.length > 0) {
+          await adminDb.from('dispatch_items').insert(
+            previousPlantItems.map((p) => ({
+              dispatch_id: id,
+              model_id: p.model_id,
+              quantity: p.quantity,
+              loaded_plant: p.loaded_plant || loadingPlant,
+              loaded_by: p.loaded_by || employee.id,
+            }))
+          );
         }
+        return NextResponse.json(
+          { error: `Failed to save co-loaded items: ${itemInsertErr.message}` },
+          { status: itemInsertErr.code === '23505' ? 409 : 400 }
+        );
       }
     }
 

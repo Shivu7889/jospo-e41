@@ -130,28 +130,54 @@ export async function POST(request, { params }) {
       updated_at: nowIso,
     };
 
-    let { error: updateErr } = await adminDb
-      .from('dispatches')
-      .update(updatePayload)
-      .eq('id', id);
-
-    if (updateErr) {
-      console.warn('Direct transfer_status update failed, retrying with fallback fields:', updateErr.message);
-      // Fallback: If migration not run yet, update remarks with metadata tags
-      const { error: fallbackErr } = await adminDb
+    let claimedTransfer = null;
+    if ('transfer_status' in dispatch) {
+      const { data: cData, error: cErr } = await adminDb
         .from('dispatches')
-        .update({
-          remarks: updatedRemarks,
-          updated_at: nowIso,
-        })
-        .eq('id', id);
+        .update(updatePayload)
+        .eq('id', id)
+        .eq('status', 'confirmed')
+        .or('transfer_status.is.null,transfer_status.neq.received')
+        .select('id')
+        .maybeSingle();
 
-      if (fallbackErr) {
-        throw fallbackErr;
+      if (cErr && (cErr.code === 'PGRST204' || cErr.message?.includes('received_at') || cErr.message?.includes('transfer_status'))) {
+        const fbRes = await adminDb
+          .from('dispatches')
+          .update({ remarks: updatedRemarks, updated_at: nowIso })
+          .eq('id', id)
+          .eq('status', 'confirmed')
+          .not('remarks', 'ilike', '%[TransferStatus: received]%')
+          .select('id')
+          .maybeSingle();
+        if (fbRes.error) throw fbRes.error;
+        claimedTransfer = fbRes.data;
+      } else if (cErr) {
+        throw cErr;
+      } else {
+        claimedTransfer = cData;
       }
+    } else {
+      const fbRes = await adminDb
+        .from('dispatches')
+        .update({ remarks: updatedRemarks, updated_at: nowIso })
+        .eq('id', id)
+        .eq('status', 'confirmed')
+        .not('remarks', 'ilike', '%[TransferStatus: received]%')
+        .select('id')
+        .maybeSingle();
+      if (fbRes.error) throw fbRes.error;
+      claimedTransfer = fbRes.data;
     }
 
-    // 5. Insert stock transactions for the destination plant (+quantity)
+    if (!claimedTransfer) {
+      return NextResponse.json(
+        { error: 'This shipment has already been received by another request.' },
+        { status: 409 }
+      );
+    }
+
+    // 5. Insert stock transactions for the destination plant (+quantity) with rollback on failure
     const stockEntries = items.map((item) => ({
       model_id: item.model_id,
       quantity: Math.abs(Number(item.quantity) || 0),
@@ -182,6 +208,15 @@ export async function POST(request, { params }) {
 
       const { error: fbStockErr } = await adminDb.from('stock_transactions').insert(fallbackEntries);
       if (fbStockErr) {
+        // Roll back transfer claim so operator can retry safely
+        await adminDb
+          .from('dispatches')
+          .update({
+            ...('transfer_status' in dispatch ? { transfer_status: 'in_transit', received_at: null, received_by: null } : {}),
+            remarks: dispatch.remarks,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', id);
         throw fbStockErr;
       }
     }

@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
 import { createAdminSupabase } from '@/lib/supabase-server';
-import { resolveItemLoadedPlant } from '@/lib/dispatch';
+import { resolveItemLoadedPlant, resolveDispatchType } from '@/lib/dispatch';
 import { releaseDispatchSerials } from '@/lib/dispatch-server';
-import { normalizePlant } from '@/lib/plants';
+import { normalizePlant, resolveDestinationPlant, resolveTransferStatus } from '@/lib/plants';
 import { clearStockCache } from '@/app/api/stock/route';
 import { invalidateCache } from '@/lib/serverCache';
 
@@ -45,31 +45,100 @@ export async function POST(request, { params }) {
     if (dispatch.status !== 'confirmed') {
       return NextResponse.json(
         { success: false, error: `Only confirmed dispatches can be cancelled (current: ${dispatch.status}).` },
-        { status: 400 }
+        { status: 409 }
       );
     }
 
     const items = dispatch.dispatch_items || [];
     const fallbackPlant = normalizePlant(dispatch.from_location || 'E41 G2');
+    const isLocalTransfer = resolveDispatchType(dispatch) === 'local';
+    const transferStatus = resolveTransferStatus(dispatch);
+    const destPlant = resolveDestinationPlant(dispatch);
 
-    // Insert plant-accurate stock reversals
-    if (items.length > 0) {
-      const reversalRows = items.map((item) => {
-        const plant = item.loaded_plant
-          ? normalizePlant(item.loaded_plant)
-          : resolveItemLoadedPlant(item, dispatch) || fallbackPlant;
+    // Atomically claim confirmed -> cancelled BEFORE inserting stock reversals (prevents double reversal race)
+    const nowIso = new Date().toISOString();
+    const { data: claimedCancel, error: updateErr } = await adminDb
+      .from('dispatches')
+      .update({
+        status: 'cancelled',
+        cancelled_at: nowIso,
+        cancelled_by: employee.id,
+        cancellation_reason: reason,
+        updated_at: nowIso,
+      })
+      .eq('id', id)
+      .eq('status', 'confirmed')
+      .select('id')
+      .maybeSingle();
 
-        return {
+    if (updateErr) {
+      return NextResponse.json(
+        { success: false, error: `Failed to update dispatch status: ${updateErr.message}` },
+        { status: 500 }
+      );
+    }
+    if (!claimedCancel) {
+      return NextResponse.json(
+        { success: false, error: 'Dispatch was already cancelled by another request.' },
+        { status: 409 }
+      );
+    }
+
+    // Build reversal rows: restore deducted origin stock + reverse any destination transfer_in stock if transfer was received
+    const reversalRows = items.map((item) => {
+      const plant = item.loaded_plant
+        ? normalizePlant(item.loaded_plant)
+        : resolveItemLoadedPlant(item, dispatch) || fallbackPlant;
+
+      return {
+        model_id: item.model_id,
+        transaction_type: 'dispatch_reversal',
+        quantity: Math.abs(Number(item.quantity) || 0),
+        reference_id: id,
+        employee_id: employee.id,
+        plant,
+        notes: `Dispatch cancelled (${plant}): ${reason}`,
+      };
+    });
+
+    if (isLocalTransfer && transferStatus === 'received' && destPlant) {
+      for (const item of items) {
+        reversalRows.push({
           model_id: item.model_id,
           transaction_type: 'dispatch_reversal',
-          quantity: Math.abs(Number(item.quantity) || 0),
+          quantity: -Math.abs(Number(item.quantity) || 0),
           reference_id: id,
           employee_id: employee.id,
-          plant,
-          notes: `Dispatch cancelled (${plant}): ${reason}`,
-        };
-      });
+          plant: destPlant,
+          notes: `Received transfer cancelled — reversed from ${destPlant}: ${reason}`,
+        });
+      }
+    }
 
+    // Also reverse any prior co-load offloaded transfer_in credits tied to this dispatch
+    const { data: transferInRows } = await adminDb
+      .from('stock_transactions')
+      .select('model_id, quantity, plant')
+      .eq('reference_id', id)
+      .eq('transaction_type', 'transfer_in');
+
+    if (Array.isArray(transferInRows) && transferInRows.length > 0 && !(isLocalTransfer && transferStatus === 'received')) {
+      for (const tRow of transferInRows) {
+        if (Number(tRow.quantity) > 0) {
+          reversalRows.push({
+            model_id: tRow.model_id,
+            transaction_type: 'dispatch_reversal',
+            quantity: -Math.abs(Number(tRow.quantity)),
+            reference_id: id,
+            employee_id: employee.id,
+            plant: normalizePlant(tRow.plant || fallbackPlant),
+            notes: `Co-load offloaded stock reversed on cancellation: ${reason}`,
+          });
+        }
+      }
+    }
+
+    if (reversalRows.length > 0) {
       let { error: stockErr } = await adminDb.from('stock_transactions').insert(reversalRows);
       if (stockErr && (stockErr.message?.includes('plant') || stockErr.code === 'PGRST204')) {
         const fbRows = reversalRows.map(({ plant, ...rest }) => ({
@@ -81,36 +150,24 @@ export async function POST(request, { params }) {
       }
 
       if (stockErr) {
+        // Roll back status claim so dispatch remains confirmed
+        await adminDb
+          .from('dispatches')
+          .update({
+            status: 'confirmed',
+            cancelled_at: null,
+            cancelled_by: null,
+            cancellation_reason: null,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', id)
+          .eq('status', 'cancelled');
+
         return NextResponse.json(
           { success: false, error: `Failed to reverse stock: ${stockErr.message}` },
           { status: 500 }
         );
       }
-    }
-
-    const nowIso = new Date().toISOString();
-    const { error: updateErr } = await adminDb
-      .from('dispatches')
-      .update({
-        status: 'cancelled',
-        cancelled_at: nowIso,
-        cancelled_by: employee.id,
-        cancellation_reason: reason,
-        updated_at: nowIso,
-      })
-      .eq('id', id);
-
-    if (updateErr) {
-      // Rollback inserted reversals if dispatch status update fails
-      await adminDb
-        .from('stock_transactions')
-        .delete()
-        .eq('reference_id', id)
-        .eq('transaction_type', 'dispatch_reversal');
-      return NextResponse.json(
-        { success: false, error: `Failed to update dispatch status: ${updateErr.message}` },
-        { status: 500 }
-      );
     }
 
     await releaseDispatchSerials(adminDb, id);

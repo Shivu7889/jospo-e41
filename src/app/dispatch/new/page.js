@@ -203,8 +203,9 @@ function NewDispatchContent() {
 
   // Active serials loaded on other non-cancelled trucks (0ms cross-truck duplicate lock)
   const externalSerialMapRef = useRef({});
+  const lastSerialSyncRef = useRef(0);
 
-  // Preload Party Master suggestions & active cross-truck serial keys once
+  // Preload Party Master suggestions & active cross-truck serial keys (and refresh on tab focus)
   useEffect(() => {
     fetch('/api/parties')
       .then((r) => (r.ok ? r.json() : null))
@@ -216,14 +217,35 @@ function NewDispatchContent() {
       .catch(() => {});
 
     const excludeParam = editId ? `&exclude_dispatch_id=${encodeURIComponent(editId)}` : '';
-    fetch(`/api/dispatch/serials?active_keys_only=true${excludeParam}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data?.success && data.keys && typeof data.keys === 'object') {
-          externalSerialMapRef.current = data.keys;
-        }
-      })
-      .catch(() => {});
+    const loadActiveSerialKeys = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastSerialSyncRef.current < 15000) return;
+      lastSerialSyncRef.current = now;
+      fetch(`/api/dispatch/serials?active_keys_only=true${excludeParam}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data?.success && data.keys && typeof data.keys === 'object') {
+            externalSerialMapRef.current = data.keys;
+          }
+        })
+        .catch(() => {});
+    };
+
+    loadActiveSerialKeys(true);
+
+    const handleFocusRefresh = () => loadActiveSerialKeys(false);
+    const handleVisibilityRefresh = () => {
+      if (document.visibilityState === 'visible') {
+        loadActiveSerialKeys(false);
+      }
+    };
+
+    window.addEventListener('focus', handleFocusRefresh);
+    document.addEventListener('visibilitychange', handleVisibilityRefresh);
+    return () => {
+      window.removeEventListener('focus', handleFocusRefresh);
+      document.removeEventListener('visibilitychange', handleVisibilityRefresh);
+    };
   }, [editId]);
 
   // Owner Planning Integration State
@@ -1910,6 +1932,10 @@ function NewDispatchContent() {
   // Barcode gun / manual input submit
   const handleBarcodeSubmit = (e) => {
     if (e) e.preventDefault();
+    if (scannerArmed === false) {
+      showToast('Scanner paused hai — scan karne ke liye "Resume Scanning" click karein.', 'warning');
+      return;
+    }
     const val = barcodeInput.trim();
     if (!val) return;
     setEntryMode('scan');
@@ -2065,7 +2091,32 @@ function NewDispatchContent() {
     const val = parseInt(newQty, 10);
     if (isNaN(val) || val < 0) return;
     setItems((prev) =>
-      prev.map((item) => (item.model_id === modelId ? { ...item, quantity: val } : item))
+      prev.map((item) => {
+        if (item.model_id !== modelId) return item;
+        let nextSerials = item.scanned_serials || [];
+        let nextQrs = item.scanned_qrs || [];
+        if (nextSerials.length > val) {
+          const removedSerials = nextSerials.slice(val);
+          const removedQrs = nextQrs.slice(val);
+          for (let i = 0; i < removedSerials.length; i++) {
+            const sn = removedSerials[i];
+            const qrObj = removedQrs[i];
+            scannedUnitIdsRef.current.delete(`${item.model_code}::${sn}`);
+            for (const k of buildUnitUniquenessKeys({
+              modelCode: qrObj?.model_code || item.model_code,
+              qrData: qrObj?.qr_data || item.qr_data || '',
+              serialNumber: sn,
+              rawQr: qrObj?.raw_qr || '',
+            })) {
+              scannedUnitIdsRef.current.delete(k);
+            }
+          }
+          setScannedUnitIds(new Set(scannedUnitIdsRef.current));
+          nextSerials = nextSerials.slice(0, val);
+          nextQrs = nextQrs.slice(0, val);
+        }
+        return { ...item, quantity: val, scanned_serials: nextSerials, scanned_qrs: nextQrs };
+      })
     );
   };
 
@@ -2669,14 +2720,22 @@ function NewDispatchContent() {
                   quantity: it.quantity,
                   cooler_models: { code: it.model_code, name: it.model_name },
                 })),
-                dispatch_serials: items.flatMap((it) =>
-                  (it.scanned_serials || []).map((sn) => ({
-                    model_code: it.model_code,
-                    serial_number: sn,
-                    unique_key: `${it.model_code}::${sn}`,
-                    is_active: true,
-                  }))
-                ),
+                dispatch_serials: items.flatMap((it) => {
+                  const qrMapBySn = new Map((it.scanned_qrs || []).map((q) => [q.serial_number, q]));
+                  return (it.scanned_serials || []).map((sn) => {
+                    const qrEntry = qrMapBySn.get(sn);
+                    const qrData = qrEntry?.qr_data || it.qr_data || '';
+                    const rawQr = qrEntry?.raw_qr || '';
+                    return {
+                      model_code: it.model_code,
+                      qr_data: qrData,
+                      raw_qr: rawQr,
+                      serial_number: sn,
+                      unique_key: formatQrSerialUniqueKey(qrData, it.model_code, sn) || `${it.model_code}::${sn}`,
+                      is_active: true,
+                    };
+                  });
+                }),
                 remarks,
               }}
               onClose={() => setShowChallanModal(false)}
@@ -3938,13 +3997,16 @@ function NewDispatchContent() {
                       ref={barcodeInputRef}
                       type="text"
                       value={barcodeInput}
+                      disabled={!scannerArmed}
                       onChange={(e) => setBarcodeInput(e.target.value)}
                       placeholder={
-                        scanOperationMode === 'subtract'
+                        !scannerArmed
+                          ? '⏸️ Scanner PAUSED — Click "Resume Scanning" to scan boxes...'
+                          : scanOperationMode === 'subtract'
                           ? 'Scan box to REMOVE (or prefix - / SUB|)...'
                           : 'Scan box to ADD (or prefix - / SUB| to remove)...'
                       }
-                      className={`w-full pl-9 pr-3 py-2 text-xs sm:text-sm bg-gray-50 border rounded-lg focus:ring-2 font-mono shadow-sm ${
+                      className={`w-full pl-9 pr-3 py-2 text-xs sm:text-sm bg-gray-50 border rounded-lg focus:ring-2 font-mono shadow-sm disabled:opacity-60 disabled:cursor-not-allowed ${
                         scanOperationMode === 'subtract'
                           ? 'border-rose-300 focus:ring-rose-500 focus:border-rose-500'
                           : 'border-gray-300 focus:ring-primary-500 focus:border-primary-500'
@@ -3953,7 +4015,7 @@ function NewDispatchContent() {
                   </div>
                   <button
                     type="submit"
-                    disabled={!barcodeInput.trim()}
+                    disabled={!scannerArmed || !barcodeInput.trim()}
                     className={`text-xs font-bold py-2 px-4 rounded-lg shadow-xs whitespace-nowrap text-white transition-colors disabled:opacity-50 ${
                       scanOperationMode === 'subtract'
                         ? 'bg-rose-600 hover:bg-rose-700'
@@ -4207,7 +4269,7 @@ function NewDispatchContent() {
                           </div>
                         )}
 
-                        <div className="flex items-center space-x-3 text-xs mt-1.5">
+                        <div className="flex flex-wrap items-center gap-2 text-xs mt-1.5">
                           <span className="text-gray-500">
                             Available in Stock:{' '}
                             <strong className={hasDeficit ? 'text-red-600' : 'text-gray-800'}>
@@ -4217,6 +4279,11 @@ function NewDispatchContent() {
                           {hasDeficit && (
                             <span className="badge-danger text-[10px]">
                               Insufficient Stock (-{item.quantity - item.available_stock} pcs)
+                            </span>
+                          )}
+                          {item.scanned_serials?.length > 0 && Number(item.quantity) > item.scanned_serials.length && (
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200">
+                              ⚠️ {Number(item.quantity) - item.scanned_serials.length} unverified pcs (without QR scan)
                             </span>
                           )}
                         </div>

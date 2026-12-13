@@ -284,14 +284,15 @@ export async function checkCrossTruckSerialConflicts(adminDb, serialEntries = []
     return null;
   }
 
-  // Fallback check via recent dispatches remarks if dispatch_serials table hasn't been created yet
+  // Fallback check via recent non-cancelled dispatches that contain Verified Box Serials (when dispatch_serials table is absent)
   try {
     const { data: recentDispatches } = await adminDb
       .from('dispatches')
       .select('id, vehicle_number, destination, dispatch_date, status, from_location, remarks')
       .neq('status', 'cancelled')
+      .ilike('remarks', '%Verified Box Serials:%')
       .order('created_at', { ascending: false })
-      .limit(250);
+      .limit(1000);
 
     for (const d of recentDispatches || []) {
       if (excludeDispatchId && d.id === excludeDispatchId) continue;

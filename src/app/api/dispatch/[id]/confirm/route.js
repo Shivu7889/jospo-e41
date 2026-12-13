@@ -1,13 +1,13 @@
 import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
 import { createAdminSupabase } from '@/lib/supabase-server';
-import { normalizePlant } from '@/lib/plants';
+import { normalizePlant, isOwnerUser } from '@/lib/plants';
 import { clearStockCache } from '@/app/api/stock/route';
 import { invalidateCache } from '@/lib/serverCache';
 
 export const dynamic = 'force-dynamic';
 
-// POST: Confirm a draft dispatch via confirm_dispatch RPC (supports negative stock / advance dispatch)
+// POST: Atomically confirm a draft dispatch and deduct plant-accurate stock (supports negative stock & F37)
 export async function POST(request, { params }) {
   try {
     const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'dispatch'] });
@@ -16,47 +16,9 @@ export async function POST(request, { params }) {
     const { id } = params;
 
     const employeeId = employee.id;
-
-    // 1. Try Supabase RPC confirm_dispatch first
-    let rpcSuccess = false;
-    let rpcErrorMsg = null;
-
-    try {
-      const { data: rpcResult, error: rpcError } = await supabase.rpc('confirm_dispatch', {
-        p_dispatch_id: id,
-        p_employee_id: employeeId,
-      });
-
-      if (!rpcError && rpcResult && rpcResult.success !== false) {
-        rpcSuccess = true;
-      } else {
-        rpcErrorMsg = rpcError?.message || rpcResult?.error || 'RPC confirm failed';
-      }
-    } catch (rpcErr) {
-      rpcErrorMsg = rpcErr.message;
-    }
-
-    // 2. If RPC succeeded, clear cache and return immediately
-    if (rpcSuccess) {
-      clearStockCache();
-      invalidateCache('dispatch_', 'planning_');
-      return NextResponse.json(
-        {
-          success: true,
-          message: 'Dispatch confirmed successfully and stock deducted.',
-        },
-        { status: 200 }
-      );
-    }
-
-    // 3. Fallback: Allow Negative Stock / Overdraft Dispatch
-    // If the database RPC is still on an older version that checks "Insufficient stock",
-    // execute atomic negative stock deduction using Admin Supabase client.
-    console.warn(`RPC confirm_dispatch returned: "${rpcErrorMsg}". Executing negative-stock fallback...`);
-
     const adminDb = createAdminSupabase() || supabase;
 
-    // Fetch dispatch details
+    // 1. Fetch dispatch details
     const { data: dispatch, error: dErr } = await adminDb
       .from('dispatches')
       .select('*, dispatch_items(*)')
@@ -67,10 +29,20 @@ export async function POST(request, { params }) {
       return NextResponse.json({ error: 'Dispatch not found' }, { status: 404 });
     }
 
+    const isOwner = isOwnerUser(employee);
+    const isOwnerOrAdmin = isOwner || employee.role === 'admin';
+    const originPlant = normalizePlant(dispatch.from_location || 'E41 G2');
+    if (!isOwnerOrAdmin && employee.plant && normalizePlant(employee.plant) !== originPlant) {
+      return NextResponse.json(
+        { error: `Unauthorized: You can only confirm dispatches for ${normalizePlant(employee.plant)} plant.` },
+        { status: 403 }
+      );
+    }
+
     if (dispatch.status !== 'draft') {
       return NextResponse.json(
         { error: `Dispatch is not in draft status (current: ${dispatch.status})` },
-        { status: 400 }
+        { status: 409 }
       );
     }
 
@@ -79,9 +51,53 @@ export async function POST(request, { params }) {
       return NextResponse.json({ error: 'No items in dispatch to confirm' }, { status: 400 });
     }
 
-    const originPlant = normalizePlant(dispatch.from_location || 'E41 G2');
+    // 2. Atomically claim draft -> confirmed BEFORE inserting stock transactions (prevents double deduction race)
+    const nowIso = new Date().toISOString();
+    const transferStatus =
+      dispatch.destination_plant || dispatch.dispatch_type === 'local'
+        ? 'in_transit'
+        : dispatch.transfer_status || 'completed';
 
-    // Insert stock deduction transactions for all line items (allowing negative balance)
+    let { data: claimed, error: claimErr } = await adminDb
+      .from('dispatches')
+      .update({
+        status: 'confirmed',
+        confirmed_at: nowIso,
+        updated_at: nowIso,
+        transfer_status: transferStatus,
+      })
+      .eq('id', id)
+      .eq('status', 'draft')
+      .select('id')
+      .maybeSingle();
+
+    if (claimErr && (claimErr.message?.includes('transfer_status') || claimErr.code === 'PGRST204')) {
+      const fbClaim = await adminDb
+        .from('dispatches')
+        .update({
+          status: 'confirmed',
+          confirmed_at: nowIso,
+          updated_at: nowIso,
+        })
+        .eq('id', id)
+        .eq('status', 'draft')
+        .select('id')
+        .maybeSingle();
+      claimed = fbClaim.data;
+      claimErr = fbClaim.error;
+    }
+
+    if (claimErr) {
+      return NextResponse.json({ error: `Failed to confirm dispatch record: ${claimErr.message}` }, { status: 500 });
+    }
+    if (!claimed) {
+      return NextResponse.json(
+        { error: 'Dispatch has already been confirmed or modified by another request.' },
+        { status: 409 }
+      );
+    }
+
+    // 3. Insert plant-accurate stock deduction transactions (allowing negative balance)
     const stockEntries = items.map((it) => ({
       model_id: it.model_id,
       transaction_type: 'dispatch',
@@ -92,35 +108,26 @@ export async function POST(request, { params }) {
       notes: `Dispatch confirmed from plant ${it.loaded_plant || originPlant}`,
     }));
 
-    const { error: stockErr } = await adminDb.from('stock_transactions').insert(stockEntries);
-    if (stockErr) {
-      console.error('Failed to record negative stock transactions:', stockErr);
-      return NextResponse.json(
-        { error: `Stock deduction error: ${stockErr.message}` },
-        { status: 500 }
-      );
+    let { error: stockErr } = await adminDb.from('stock_transactions').insert(stockEntries);
+    if (stockErr && (stockErr.message?.includes('plant') || stockErr.code === 'PGRST204')) {
+      const fbEntries = stockEntries.map(({ plant, ...rest }) => ({
+        ...rest,
+        notes: `[Plant: ${plant}] ${rest.notes}`,
+      }));
+      const fbRes = await adminDb.from('stock_transactions').insert(fbEntries);
+      stockErr = fbRes.error;
     }
 
-    // Update dispatch status to confirmed
-    const transferStatus =
-      dispatch.destination_plant || dispatch.dispatch_type === 'local'
-        ? 'in_transit'
-        : dispatch.transfer_status || 'completed';
-
-    const { error: updateErr } = await adminDb
-      .from('dispatches')
-      .update({
-        status: 'confirmed',
-        confirmed_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-        transfer_status: transferStatus,
-      })
-      .eq('id', id);
-
-    if (updateErr) {
-      console.error('Failed to update dispatch status:', updateErr);
+    if (stockErr) {
+      // Roll back status claim if stock insertion failed
+      await adminDb
+        .from('dispatches')
+        .update({ status: 'draft', confirmed_at: null, updated_at: new Date().toISOString() })
+        .eq('id', id)
+        .eq('status', 'confirmed');
+      console.error('Failed to record dispatch stock transactions:', stockErr);
       return NextResponse.json(
-        { error: `Failed to confirm dispatch record: ${updateErr.message}` },
+        { error: `Stock deduction error: ${stockErr.message}` },
         { status: 500 }
       );
     }
@@ -131,7 +138,7 @@ export async function POST(request, { params }) {
     return NextResponse.json(
       {
         success: true,
-        message: 'Dispatch confirmed successfully and stock deducted (negative stock allowed).',
+        message: 'Dispatch confirmed successfully and stock deducted.',
       },
       { status: 200 }
     );

@@ -9,7 +9,7 @@ import {
   checkCrossTruckSerialConflicts,
   syncDispatchSerials,
 } from '@/lib/dispatch-server';
-import { normalizePlant } from '@/lib/plants';
+import { normalizePlant, isOwnerUser } from '@/lib/plants';
 import { createAdminSupabase } from '@/lib/supabase-server';
 import { clearStockCache } from '@/app/api/stock/route';
 import { getCached, setCached, invalidateCache, isFeatureDisabled, markFeatureDisabled, isMissingSchemaError } from '@/lib/serverCache';
@@ -199,6 +199,14 @@ export async function POST(request) {
 
     const normalizedType = dispatch_type === 'local' ? 'local' : 'party';
     const normalizedFromPlant = normalizePlant(from_location || 'E41 G2');
+    const isOwner = isOwnerUser(employee);
+    const isOwnerOrAdmin = isOwner || employee.role === 'admin';
+    if (!isOwnerOrAdmin && employee.plant && normalizePlant(employee.plant) !== normalizedFromPlant) {
+      return NextResponse.json(
+        { error: `Unauthorized: You can only create dispatches from your assigned plant (${normalizePlant(employee.plant)}).` },
+        { status: 403 }
+      );
+    }
     const destPlant = normalizedType === 'local'
       ? (destination_plant ? normalizePlant(destination_plant) : normalizePlant(destination))
       : null;
@@ -248,15 +256,13 @@ export async function POST(request) {
     }
 
     const modelCodeById = new Map((validModels || []).map((m) => [m.id, { code: m.code, qr_data: m.qr_data }]));
-    if (auto_confirm) {
-      const validSet = new Set((validModels || []).map((m) => m.id));
-      const missingId = uniqueModelIds.find((id) => !validSet.has(id));
-      if (missingId) {
-        return NextResponse.json(
-          { error: `Could not verify model ID: ${missingId}` },
-          { status: 400 }
-        );
-      }
+    const validSet = new Set((validModels || []).map((m) => m.id));
+    const missingId = uniqueModelIds.find((id) => !validSet.has(id));
+    if (missingId) {
+      return NextResponse.json(
+        { error: `Could not verify model ID: ${missingId}` },
+        { status: 400 }
+      );
     }
 
     // 2.5 Build & verify cross-truck unique serial boxes BEFORE inserting
@@ -440,41 +446,58 @@ export async function POST(request) {
       }
     }
 
-    // 5. If auto_confirm, confirm dispatch and deduct stock (negative stock allowed)
+    // 5. If auto_confirm, atomically claim draft -> confirmed & deduct plant-accurate stock
     if (auto_confirm) {
-      let rpcConfirmed = false;
-      try {
-        const { data: rpcData, error: rpcError } = await adminDb.rpc('confirm_dispatch', {
-          p_dispatch_id: dispatchRecord.id,
-          p_employee_id: employeeId,
-        });
-        if (!rpcError && rpcData && rpcData.success !== false) {
-          rpcConfirmed = true;
-        }
-      } catch (e) {}
+      const originPlant = normalizePlant(dispatchRecord.from_location || 'E41 G2');
+      const nowIso = new Date().toISOString();
+      const { data: claimed, error: claimErr } = await adminDb
+        .from('dispatches')
+        .update({
+          status: 'confirmed',
+          confirmed_at: nowIso,
+          updated_at: nowIso,
+        })
+        .eq('id', dispatchRecord.id)
+        .eq('status', 'draft')
+        .select('id')
+        .maybeSingle();
 
-      if (!rpcConfirmed) {
-        // Fallback: Deduct negative stock directly with Admin client
-        const originPlant = normalizePlant(dispatchRecord.from_location || 'E41 G2');
-        const stockEntries = lineItems.map((it) => ({
-          model_id: it.model_id,
-          transaction_type: 'dispatch',
-          quantity: -Math.abs(Number(it.quantity) || 1),
-          reference_id: dispatchRecord.id,
-          employee_id: employeeId,
-          plant: it.loaded_plant ? normalizePlant(it.loaded_plant) : originPlant,
-          notes: `Dispatch confirmed from plant ${it.loaded_plant || originPlant}`,
+      if (claimErr || !claimed) {
+        return NextResponse.json(
+          { error: claimErr?.message || 'Could not confirm dispatch atomically.' },
+          { status: 409 }
+        );
+      }
+
+      const stockEntries = lineItems.map((it) => ({
+        model_id: it.model_id,
+        transaction_type: 'dispatch',
+        quantity: -Math.abs(Number(it.quantity) || 1),
+        reference_id: dispatchRecord.id,
+        employee_id: employeeId,
+        plant: it.loaded_plant ? normalizePlant(it.loaded_plant) : originPlant,
+        notes: `Dispatch confirmed from plant ${it.loaded_plant || originPlant}`,
+      }));
+
+      let { error: stockErr } = await adminDb.from('stock_transactions').insert(stockEntries);
+      if (stockErr && (stockErr.message?.includes('plant') || stockErr.code === 'PGRST204')) {
+        const fbEntries = stockEntries.map(({ plant, ...rest }) => ({
+          ...rest,
+          notes: `[Plant: ${plant}] ${rest.notes}`,
         }));
+        const fbRes = await adminDb.from('stock_transactions').insert(fbEntries);
+        stockErr = fbRes.error;
+      }
 
-        await adminDb.from('stock_transactions').insert(stockEntries);
+      if (stockErr) {
         await adminDb
           .from('dispatches')
-          .update({
-            status: 'confirmed',
-            confirmed_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-          })
+          .update({ status: 'draft', confirmed_at: null })
           .eq('id', dispatchRecord.id);
+        return NextResponse.json(
+          { error: `Stock deduction error: ${stockErr.message}` },
+          { status: 500 }
+        );
       }
 
       dispatchRecord.status = 'confirmed';

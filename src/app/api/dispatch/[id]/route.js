@@ -18,7 +18,7 @@ import {
   checkCrossTruckSerialConflicts,
   syncDispatchSerials,
 } from '@/lib/dispatch-server';
-import { normalizePlant } from '@/lib/plants';
+import { normalizePlant, isOwnerUser, resolveTransferStatus } from '@/lib/plants';
 import { createAdminSupabase } from '@/lib/supabase-server';
 import { clearStockCache } from '@/app/api/stock/route';
 import { invalidateCache } from '@/lib/serverCache';
@@ -198,12 +198,42 @@ export async function PUT(request, { params }) {
       return NextResponse.json({ error: 'Dispatch record not found' }, { status: 404 });
     }
 
-    const isOwnerOrAdmin = auth.employee.role === 'admin' || auth.employee.role === 'owner';
+    const isOwnerOrAdmin = isOwnerUser(auth.employee) || auth.employee.role === 'admin';
     const isDispatchStaff = auth.employee.role === 'dispatch';
 
     if (!isOwnerOrAdmin && !isDispatchStaff) {
       return NextResponse.json(
         { error: 'You do not have permission to modify dispatches.' },
+        { status: 403 }
+      );
+    }
+
+    if (existing.status === 'cancelled') {
+      return NextResponse.json(
+        { error: 'Cancelled dispatches cannot be modified.' },
+        { status: 400 }
+      );
+    }
+
+    const isRoutingUpdateOnly =
+      items === undefined &&
+      (body.is_coloading !== undefined || body.coloading_status !== undefined || body.next_loading_plant !== undefined);
+
+    if (!isOwnerOrAdmin && existing.status !== 'draft' && !isRoutingUpdateOnly) {
+      return NextResponse.json(
+        { error: 'Only Admins or Owners can edit confirmed dispatches.' },
+        { status: 403 }
+      );
+    }
+
+    if (
+      !isOwnerOrAdmin &&
+      !isRoutingUpdateOnly &&
+      auth.employee.plant &&
+      normalizePlant(existing.from_location || 'E41 G2') !== normalizePlant(auth.employee.plant)
+    ) {
+      return NextResponse.json(
+        { error: `Unauthorized: You can only modify dispatches from your assigned plant (${normalizePlant(auth.employee.plant)}).` },
         { status: 403 }
       );
     }
@@ -454,6 +484,17 @@ export async function PUT(request, { params }) {
 
     // If items are provided, validate and update line items with stock & serial synchronization
     if (Array.isArray(items)) {
+      if (
+        existing.status === 'confirmed' &&
+        resolveDispatchType(existing) === 'local' &&
+        resolveTransferStatus(existing) === 'received'
+      ) {
+        return NextResponse.json(
+          { error: 'Cannot edit quantities on an inter-plant transfer that has already been received.' },
+          { status: 400 }
+        );
+      }
+
       for (const it of items) {
         const qty = Number(it.quantity);
         if (!it.model_id) {
@@ -525,7 +566,7 @@ export async function PUT(request, { params }) {
           .from('dispatch_items')
           .insert(lineItems);
 
-        if (insertItemsError && insertItemsError.message?.includes('loaded_plant')) {
+        if (insertItemsError && (insertItemsError.message?.includes('loaded_plant') || insertItemsError.message?.includes('loaded_by') || insertItemsError.code === 'PGRST204' || insertItemsError.code === '42703')) {
           const fallbackItems = lineItems.map(({ loaded_plant, loaded_by, ...rest }) => rest);
           const fbResult = await adminDb.from('dispatch_items').insert(fallbackItems);
           insertItemsError = fbResult.error;
@@ -615,14 +656,14 @@ export async function DELETE(request, { params }) {
     // Verify existing dispatch status
     let { data: existing, error: checkError } = await adminDb
       .from('dispatches')
-      .select('status, vehicle_number')
+      .select('status, vehicle_number, from_location')
       .eq('id', id)
       .single();
 
     if (checkError || !existing) {
       const userCheck = await supabase
         .from('dispatches')
-        .select('status, vehicle_number')
+        .select('status, vehicle_number, from_location')
         .eq('id', id)
         .single();
       existing = userCheck.data;
@@ -633,11 +674,18 @@ export async function DELETE(request, { params }) {
       return NextResponse.json({ error: 'Dispatch record not found' }, { status: 404 });
     }
 
-    const isAdmin = auth.employee.role === 'admin' || auth.employee.role === 'owner';
+    const isAdmin = isOwnerUser(auth.employee) || auth.employee.role === 'admin';
 
     if (existing.status !== 'draft' && !isAdmin) {
       return NextResponse.json(
         { error: `Cannot delete dispatch with status "${existing.status}". Only Admins can delete non-draft dispatches.` },
+        { status: 403 }
+      );
+    }
+
+    if (!isAdmin && auth.employee.plant && normalizePlant(existing.from_location || 'E41 G2') !== normalizePlant(auth.employee.plant)) {
+      return NextResponse.json(
+        { error: `Unauthorized: You can only delete draft dispatches from your assigned plant (${normalizePlant(auth.employee.plant)}).` },
         { status: 403 }
       );
     }
