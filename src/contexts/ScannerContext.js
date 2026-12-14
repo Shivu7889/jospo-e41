@@ -15,7 +15,9 @@ const ScannerContext = createContext(null);
 
 const BG_QUEUE_STORAGE_KEY = 'jospo_bg_scan_queue_v1';
 const SERIAL_AUTOCONNECT_KEY = 'jospo_serial_gun_autoconnect';
+const SERIAL_BAUD_KEY = 'jospo_serial_baud_v1';
 const SCANNER_ARMED_KEY = 'jospo_scanner_armed_v1';
+const ALLOWED_BAUD_RATES = [9600, 115200, 38400, 19200];
 
 export function ScannerProvider({ children }) {
   const { showToast } = useToast();
@@ -29,6 +31,10 @@ export function ScannerProvider({ children }) {
   const [serialConnected, setSerialConnected] = useState(false);
   const [serialConnecting, setSerialConnecting] = useState(false);
   const [serialRxCount, setSerialRxCount] = useState(0);
+  const [serialBaudRate, setSerialBaudRateState] = useState(9600);
+  const [serialLastRaw, setSerialLastRaw] = useState('');
+  const [serialLastError, setSerialLastError] = useState('');
+  const [serialIgnoredCount, setSerialIgnoredCount] = useState(0);
 
   // Queued scans caught while Dispatch page wasn't open / active
   const [queuedScans, setQueuedScans] = useState([]);
@@ -37,10 +43,13 @@ export function ScannerProvider({ children }) {
   const serialReaderRef = useRef(null);
   const serialKeepReadingRef = useRef(false);
   const serialConnectingRef = useRef(false);
+  const serialBaudRateRef = useRef(9600);
 
   const scanConsumerRef = useRef(null);
   const queueRef = useRef([]);
   const isDrainingRef = useRef(false);
+  const retryRoundsRef = useRef(0);
+  const drainRetryTimerRef = useRef(null);
   const channelRef = useRef(null);
   const tabIdRef = useRef(`scn-${Math.random().toString(36).slice(2, 9)}`);
 
@@ -80,10 +89,19 @@ export function ScannerProvider({ children }) {
   const drainQueue = useCallback(async () => {
     if (isDrainingRef.current) return;
     if (!scanConsumerRef.current) return;
-    if (queueRef.current.length === 0) return;
+    if (queueRef.current.length === 0) {
+      retryRoundsRef.current = 0;
+      return;
+    }
+
+    if (drainRetryTimerRef.current) {
+      clearTimeout(drainRetryTimerRef.current);
+      drainRetryTimerRef.current = null;
+    }
 
     isDrainingRef.current = true;
     let busyRetries = 0;
+    let stalledOnBusy = false;
     try {
       while (queueRef.current.length > 0 && scanConsumerRef.current) {
         const nextItem = queueRef.current[0];
@@ -96,13 +114,15 @@ export function ScannerProvider({ children }) {
           if (handled === false) {
             busyRetries += 1;
             if (busyRetries >= 15) {
-              // Consumer remained busy/paused; preserve item at front of queue for next drain
+              // Consumer remained busy/paused; preserve item at front of queue for delayed retry
+              stalledOnBusy = true;
               break;
             }
             await new Promise((r) => setTimeout(r, 50));
             continue;
           }
           busyRetries = 0;
+          retryRoundsRef.current = 0;
           const remaining = queueRef.current.slice(1);
           persistQueue(remaining);
         } catch (err) {
@@ -113,16 +133,33 @@ export function ScannerProvider({ children }) {
       }
     } finally {
       isDrainingRef.current = false;
+      if (
+        stalledOnBusy &&
+        scannerArmedRef.current &&
+        scanConsumerRef.current &&
+        queueRef.current.length > 0 &&
+        retryRoundsRef.current < 5
+      ) {
+        retryRoundsRef.current += 1;
+        drainRetryTimerRef.current = setTimeout(() => {
+          drainRetryTimerRef.current = null;
+          drainQueue();
+        }, 300);
+      }
     }
   }, [persistQueue]);
 
   const receiveExternalScan = useCallback(
     (rawCode, meta = {}) => {
-      if (!scannerArmedRef.current) {
-        return;
-      }
       const clean = String(rawCode || '').trim();
       if (clean.length < 2) return;
+
+      if (!scannerArmedRef.current) {
+        if (meta.source === 'web-serial') {
+          setSerialIgnoredCount((c) => c + 1);
+        }
+        return;
+      }
 
       const entry = {
         id: meta.id || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -144,22 +181,25 @@ export function ScannerProvider({ children }) {
   );
 
   // Register active consumer (used by /dispatch/new Step 2).
-  const registerScanConsumer = useCallback((fn) => {
-    scanConsumerRef.current = fn;
-    return () => {
-      if (scanConsumerRef.current === fn) {
-        scanConsumerRef.current = null;
+  const registerScanConsumer = useCallback(
+    (fn) => {
+      scanConsumerRef.current = fn;
+      if (scannerArmedRef.current && queueRef.current.length > 0) {
+        setTimeout(() => drainQueue(), 0);
       }
-    };
-  }, []);
-
-  const applyQueuedScans = useCallback(async () => {
-    await drainQueue();
-  }, [drainQueue]);
+      return () => {
+        if (scanConsumerRef.current === fn) {
+          scanConsumerRef.current = null;
+        }
+      };
+    },
+    [drainQueue]
+  );
 
   const armScanner = useCallback(() => {
     scannerArmedRef.current = true;
     setScannerArmed(true);
+    setSerialIgnoredCount(0);
     if (typeof window !== 'undefined') {
       try {
         localStorage.setItem(SCANNER_ARMED_KEY, '1');
@@ -170,7 +210,17 @@ export function ScannerProvider({ children }) {
         });
       } catch {}
     }
-  }, []);
+    if (scanConsumerRef.current && queueRef.current.length > 0) {
+      setTimeout(() => drainQueue(), 0);
+    }
+  }, [drainQueue]);
+
+  const applyQueuedScans = useCallback(async () => {
+    if (!scannerArmedRef.current) {
+      armScanner();
+    }
+    await drainQueue();
+  }, [armScanner, drainQueue]);
 
   const disarmScanner = useCallback(
     ({ clearQueue = false } = {}) => {
@@ -201,6 +251,12 @@ export function ScannerProvider({ children }) {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     try {
+      const savedBaud = Number(localStorage.getItem(SERIAL_BAUD_KEY));
+      if (ALLOWED_BAUD_RATES.includes(savedBaud)) {
+        serialBaudRateRef.current = savedBaud;
+        setSerialBaudRateState(savedBaud);
+      }
+
       const savedArmed = localStorage.getItem(SCANNER_ARMED_KEY) === '1';
       scannerArmedRef.current = savedArmed;
       setScannerArmed(savedArmed);
@@ -306,7 +362,7 @@ export function ScannerProvider({ children }) {
   }, []);
 
   const connectSerialScanner = useCallback(
-    async (existingPort = null) => {
+    async (existingPort = null, overrideBaud = null) => {
       if (typeof navigator === 'undefined' || !('serial' in navigator)) {
         showToast('Web Serial requires Chrome or Edge on Desktop.', 'warning');
         return;
@@ -315,17 +371,24 @@ export function ScannerProvider({ children }) {
 
       serialConnectingRef.current = true;
       setSerialConnecting(true);
+      setSerialLastError('');
+
+      const activeBaud =
+        overrideBaud && ALLOWED_BAUD_RATES.includes(Number(overrideBaud))
+          ? Number(overrideBaud)
+          : serialBaudRateRef.current || 9600;
 
       try {
         const port = existingPort || (await navigator.serial.requestPort());
         if (!port.readable) {
-          await port.open({ baudRate: 9600 });
+          await port.open({ baudRate: activeBaud });
         }
 
         serialPortRef.current = port;
         serialKeepReadingRef.current = true;
         setSerialConnected(true);
         setSerialConnecting(false);
+        setSerialLastError('');
         serialConnectingRef.current = false;
 
         try {
@@ -335,19 +398,26 @@ export function ScannerProvider({ children }) {
         if (!existingPort) {
           armScanner();
           showToast(
-            '🟢 Background COM Gun connected! Scans work across tabs, desktops & minimized browser.',
+            `🟢 Background COM Gun connected (${activeBaud} baud)! Scans work across tabs, desktops & minimized browser.`,
             'success'
           );
+        } else if (queueRef.current.length > 0 && scannerArmedRef.current && scanConsumerRef.current) {
+          setTimeout(() => drainQueue(), 0);
         }
 
         const decoder = new TextDecoder('utf-8');
         let lineBuffer = '';
         let flushTimer = null;
 
+        const sanitizeSerialChunk = (text) =>
+          // Strip non-delimiting ASCII control bytes (NUL, STX, ETX, etc.) while keeping CR/LF/TAB
+          String(text || '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
+
         const emitSerialLine = (rawLine) => {
           const cleanLine = String(rawLine || '').trim();
-          if (cleanLine.length >= 3) {
+          if (cleanLine.length >= 2) {
             setSerialRxCount((c) => c + 1);
+            setSerialLastRaw(cleanLine);
             receiveExternalScan(cleanLine, { source: 'web-serial' });
           }
         };
@@ -357,7 +427,7 @@ export function ScannerProvider({ children }) {
             clearTimeout(flushTimer);
             flushTimer = null;
           }
-          if (lineBuffer.trim().length >= 3) {
+          if (lineBuffer.trim().length >= 2) {
             const pending = lineBuffer;
             lineBuffer = '';
             emitSerialLine(pending);
@@ -379,20 +449,22 @@ export function ScannerProvider({ children }) {
                   clearTimeout(flushTimer);
                   flushTimer = null;
                 }
-                lineBuffer += decoder.decode(value, { stream: true });
+                lineBuffer += sanitizeSerialChunk(decoder.decode(value, { stream: true }));
                 const lines = lineBuffer.split(/[\r\n\t]+/);
                 lineBuffer = lines.pop() || '';
                 for (const rawLine of lines) {
                   emitSerialLine(rawLine);
                 }
-                if (lineBuffer.trim().length >= 3) {
-                  flushTimer = setTimeout(flushIdleBuffer, 120);
+                if (lineBuffer.trim().length >= 2) {
+                  flushTimer = setTimeout(flushIdleBuffer, 250);
                 }
               }
             }
           } catch (readErr) {
             flushIdleBuffer();
             if (serialKeepReadingRef.current) {
+              const errMsg = readErr?.message || 'USB-COM stream disconnected.';
+              setSerialLastError(errMsg);
               console.warn('Web Serial stream ended:', readErr);
             }
             break;
@@ -408,8 +480,15 @@ export function ScannerProvider({ children }) {
           }
         }
       } catch (err) {
-        if (err?.name !== 'NotFoundError' && !existingPort) {
-          showToast(err?.message || 'Could not connect serial barcode gun.', 'error');
+        if (err?.name !== 'NotFoundError') {
+          const friendlyMsg =
+            err?.name === 'InvalidStateError' || err?.name === 'NetworkError'
+              ? 'COM port busy/failed to open. Close any other tab or app using this port, or replug USB gun.'
+              : err?.message || 'Could not connect serial barcode gun.';
+          setSerialLastError(friendlyMsg);
+          if (!existingPort) {
+            showToast(friendlyMsg, 'error');
+          }
         }
       } finally {
         serialKeepReadingRef.current = false;
@@ -419,7 +498,31 @@ export function ScannerProvider({ children }) {
         serialPortRef.current = null;
       }
     },
-    [showToast, receiveExternalScan, armScanner]
+    [showToast, receiveExternalScan, armScanner, drainQueue]
+  );
+
+  const changeSerialBaudRate = useCallback(
+    async (nextBaud) => {
+      const parsed = Number(nextBaud);
+      if (!ALLOWED_BAUD_RATES.includes(parsed)) return;
+      serialBaudRateRef.current = parsed;
+      setSerialBaudRateState(parsed);
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem(SERIAL_BAUD_KEY, String(parsed));
+        } catch {}
+      }
+
+      if (serialPortRef.current || serialConnected) {
+        const existingPort = serialPortRef.current;
+        await disconnectSerialScanner(false);
+        if (existingPort) {
+          await connectSerialScanner(existingPort, parsed);
+          showToast(`COM Baud switched to ${parsed}`, 'info');
+        }
+      }
+    },
+    [serialConnected, disconnectSerialScanner, connectSerialScanner, showToast]
   );
 
   useEffect(() => {
@@ -443,6 +546,10 @@ export function ScannerProvider({ children }) {
     }
 
     return () => {
+      if (drainRetryTimerRef.current) {
+        clearTimeout(drainRetryTimerRef.current);
+        drainRetryTimerRef.current = null;
+      }
       disconnectSerialScanner(false);
     };
   }, [connectSerialScanner, disconnectSerialScanner]);
@@ -456,6 +563,11 @@ export function ScannerProvider({ children }) {
       serialConnected,
       serialConnecting,
       serialRxCount,
+      serialBaudRate,
+      changeSerialBaudRate,
+      serialLastRaw,
+      serialLastError,
+      serialIgnoredCount,
       connectSerialScanner,
       disconnectSerialScanner,
       queuedScans,
@@ -472,6 +584,11 @@ export function ScannerProvider({ children }) {
       serialConnected,
       serialConnecting,
       serialRxCount,
+      serialBaudRate,
+      changeSerialBaudRate,
+      serialLastRaw,
+      serialLastError,
+      serialIgnoredCount,
       connectSerialScanner,
       disconnectSerialScanner,
       queuedScans,

@@ -416,6 +416,11 @@ function NewDispatchContent() {
     serialConnected,
     serialConnecting,
     serialRxCount,
+    serialBaudRate,
+    changeSerialBaudRate,
+    serialLastRaw,
+    serialLastError,
+    serialIgnoredCount,
     connectSerialScanner,
     disconnectSerialScanner,
     queuedScans,
@@ -425,8 +430,12 @@ function NewDispatchContent() {
     registerScanConsumer,
   } = useScanner() || {};
 
+  const scannerArmedRef = useRef(scannerArmed !== false);
+  scannerArmedRef.current = scannerArmed !== false;
+
   const enterScanMode = useCallback(() => {
     setEntryMode('scan');
+    scannerArmedRef.current = true;
     armScanner?.();
   }, [armScanner]);
 
@@ -1413,7 +1422,7 @@ function NewDispatchContent() {
   // QR Scan Handler (supports Gun 1 Add/Load, Gun 2 Subtract/Remove, and Camera QR)
   const handleScan = async (qrData, options = {}) => {
     const { source = 'camera', fromQueue = false } = options;
-    if (scannerArmed === false) {
+    if (!fromQueue && scannerArmedRef.current === false) {
       return false;
     }
     const { operation: prefixOp, cleanCode } = extractScanOperation(qrData);
@@ -1594,7 +1603,7 @@ function NewDispatchContent() {
         // Non-unique model QR subtract (decrement 1 unit of matched model with cooldown)
         const subCooldownMs = source === 'gun' ? 1200 : 2000;
         const lastScanTime = lastNonUniqueScanTimeRef.current.get(`sub:${modelCode}`) || 0;
-        if (Date.now() - lastScanTime < subCooldownMs) {
+        if (!fromQueue && Date.now() - lastScanTime < subCooldownMs) {
           return;
         }
         lastNonUniqueScanTimeRef.current.set(`sub:${modelCode}`, Date.now());
@@ -1725,10 +1734,10 @@ function NewDispatchContent() {
         setScannedUnitIds(new Set(scannedUnitIdsRef.current));
       } else {
         // NON-UNIQUE / STATIC MODEL QR:
-        // Enforce rate-limit for both camera dwell and barcode gun bounce on static model QRs
+        // Enforce rate-limit for both camera dwell and barcode gun bounce on static model QRs (skip when draining queued scans)
         const nonUniqueCooldownMs = source === 'gun' ? 1200 : 2000;
         const lastScanTime = lastNonUniqueScanTimeRef.current.get(modelCode) || 0;
-        if (Date.now() - lastScanTime < nonUniqueCooldownMs) {
+        if (!fromQueue && Date.now() - lastScanTime < nonUniqueCooldownMs) {
           return;
         }
         lastNonUniqueScanTimeRef.current.set(modelCode, Date.now());
@@ -3863,11 +3872,15 @@ function NewDispatchContent() {
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() =>
-                        scannerArmed
-                          ? disarmScanner?.({ clearQueue: false })
-                          : armScanner?.()
-                      }
+                      onClick={() => {
+                        if (scannerArmed) {
+                          scannerArmedRef.current = false;
+                          disarmScanner?.({ clearQueue: false });
+                        } else {
+                          scannerArmedRef.current = true;
+                          armScanner?.();
+                        }
+                      }}
                       className={`text-xs font-bold px-2.5 py-1 rounded-lg border transition-colors ${
                         scannerArmed
                           ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
@@ -3882,25 +3895,39 @@ function NewDispatchContent() {
                       {scannerArmed ? '⏸️ Pause Scanner' : '▶️ Resume Scanning'}
                     </button>
                     {serialSupported && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          serialConnected ? disconnectSerialScanner?.(true) : connectSerialScanner?.()
-                        }
-                        disabled={serialConnecting}
-                        className={`text-xs font-semibold px-2.5 py-1 rounded-lg border transition-colors ${
-                          serialConnected
-                            ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
-                            : 'bg-sky-50 border-sky-300 text-sky-800 hover:bg-sky-100'
-                        }`}
-                        title="Connect USB-COM / Bluetooth SPP barcode gun in Chrome/Edge (works across tabs & desktops while browser stays open)"
-                      >
-                        {serialConnecting
-                          ? 'Connecting...'
-                          : serialConnected
-                          ? '🔌 Disconnect COM Gun'
-                          : '🔌 Background Gun (COM)'}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            serialConnected ? disconnectSerialScanner?.(true) : connectSerialScanner?.()
+                          }
+                          disabled={serialConnecting}
+                          className={`text-xs font-semibold px-2.5 py-1 rounded-lg border transition-colors ${
+                            serialConnected
+                              ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                              : 'bg-sky-50 border-sky-300 text-sky-800 hover:bg-sky-100'
+                          }`}
+                          title="Connect USB-COM / Bluetooth SPP barcode gun in Chrome/Edge (works across tabs & desktops while browser stays open)"
+                        >
+                          {serialConnecting
+                            ? 'Connecting...'
+                            : serialConnected
+                            ? '🔌 Disconnect COM Gun'
+                            : '🔌 Background Gun (COM)'}
+                        </button>
+                        <select
+                          aria-label="COM Baud Rate"
+                          value={serialBaudRate || 9600}
+                          onChange={(e) => changeSerialBaudRate?.(Number(e.target.value))}
+                          className="text-[11px] font-semibold px-1.5 py-1 rounded-lg border border-gray-300 bg-gray-50 text-gray-700"
+                          title="USB-COM Baud Rate (9600 or 115200 if scans appear blank/garbled)"
+                        >
+                          <option value={9600}>9600 baud</option>
+                          <option value={115200}>115200 baud</option>
+                          <option value={38400}>38400 baud</option>
+                          <option value={19200}>19200 baud</option>
+                        </select>
+                      </>
                     )}
                     <button
                       type="button"
@@ -3951,6 +3978,25 @@ function NewDispatchContent() {
                     </span>
                   )}
                 </p>
+                {(serialConnected || serialLastRaw || serialLastError || serialIgnoredCount > 0) && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-gray-100 text-[11px]">
+                    {serialConnected && (
+                      <span className="font-mono bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded">
+                        COM RX ({serialRxCount}): {serialLastRaw ? serialLastRaw : 'Waiting for scan...'}
+                      </span>
+                    )}
+                    {serialIgnoredCount > 0 && !scannerArmed && (
+                      <span className="bg-amber-50 text-amber-800 border border-amber-300 px-2 py-0.5 rounded font-semibold">
+                        ⏸️ {serialIgnoredCount} COM scan{serialIgnoredCount === 1 ? '' : 's'} ignored (Paused) — click Resume Scanning
+                      </span>
+                    )}
+                    {serialLastError && (
+                      <span className="bg-rose-50 text-rose-700 border border-rose-200 px-2 py-0.5 rounded font-semibold">
+                        ⚠️ COM Error: {serialLastError}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
               {showCameraScanner && (
