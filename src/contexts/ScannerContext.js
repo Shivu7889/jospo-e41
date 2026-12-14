@@ -28,6 +28,7 @@ export function ScannerProvider({ children }) {
   const [serialSupported, setSerialSupported] = useState(false);
   const [serialConnected, setSerialConnected] = useState(false);
   const [serialConnecting, setSerialConnecting] = useState(false);
+  const [serialRxCount, setSerialRxCount] = useState(0);
 
   // Queued scans caught while Dispatch page wasn't open / active
   const [queuedScans, setQueuedScans] = useState([]);
@@ -258,8 +259,24 @@ export function ScannerProvider({ children }) {
     };
     window.addEventListener('storage', handleStorage);
 
+    const handleResumeDrain = () => {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible' &&
+        scanConsumerRef.current &&
+        scannerArmedRef.current &&
+        queueRef.current.length > 0
+      ) {
+        drainQueue();
+      }
+    };
+    window.addEventListener('focus', handleResumeDrain);
+    document.addEventListener('visibilitychange', handleResumeDrain);
+
     return () => {
       window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('focus', handleResumeDrain);
+      document.removeEventListener('visibilitychange', handleResumeDrain);
       try {
         ch?.close();
       } catch {}
@@ -316,14 +333,36 @@ export function ScannerProvider({ children }) {
         } catch {}
 
         if (!existingPort) {
+          armScanner();
           showToast(
-            '🟢 Background COM Gun connected! Scans work across tabs, desktops & other pages.',
+            '🟢 Background COM Gun connected! Scans work across tabs, desktops & minimized browser.',
             'success'
           );
         }
 
         const decoder = new TextDecoder('utf-8');
         let lineBuffer = '';
+        let flushTimer = null;
+
+        const emitSerialLine = (rawLine) => {
+          const cleanLine = String(rawLine || '').trim();
+          if (cleanLine.length >= 3) {
+            setSerialRxCount((c) => c + 1);
+            receiveExternalScan(cleanLine, { source: 'web-serial' });
+          }
+        };
+
+        const flushIdleBuffer = () => {
+          if (flushTimer) {
+            clearTimeout(flushTimer);
+            flushTimer = null;
+          }
+          if (lineBuffer.trim().length >= 3) {
+            const pending = lineBuffer;
+            lineBuffer = '';
+            emitSerialLine(pending);
+          }
+        };
 
         while (port.readable && serialKeepReadingRef.current) {
           const reader = port.readable.getReader();
@@ -331,25 +370,37 @@ export function ScannerProvider({ children }) {
           try {
             while (serialKeepReadingRef.current) {
               const { value, done } = await reader.read();
-              if (done) break;
+              if (done) {
+                flushIdleBuffer();
+                break;
+              }
               if (value) {
+                if (flushTimer) {
+                  clearTimeout(flushTimer);
+                  flushTimer = null;
+                }
                 lineBuffer += decoder.decode(value, { stream: true });
-                const lines = lineBuffer.split(/[\r\n]+/);
+                const lines = lineBuffer.split(/[\r\n\t]+/);
                 lineBuffer = lines.pop() || '';
                 for (const rawLine of lines) {
-                  const cleanLine = rawLine.trim();
-                  if (cleanLine.length >= 3) {
-                    receiveExternalScan(cleanLine, { source: 'web-serial' });
-                  }
+                  emitSerialLine(rawLine);
+                }
+                if (lineBuffer.trim().length >= 3) {
+                  flushTimer = setTimeout(flushIdleBuffer, 120);
                 }
               }
             }
           } catch (readErr) {
+            flushIdleBuffer();
             if (serialKeepReadingRef.current) {
               console.warn('Web Serial stream ended:', readErr);
             }
             break;
           } finally {
+            if (flushTimer) {
+              clearTimeout(flushTimer);
+              flushTimer = null;
+            }
             try {
               reader.releaseLock();
             } catch {}
@@ -368,7 +419,7 @@ export function ScannerProvider({ children }) {
         serialPortRef.current = null;
       }
     },
-    [showToast, receiveExternalScan]
+    [showToast, receiveExternalScan, armScanner]
   );
 
   useEffect(() => {
@@ -404,6 +455,7 @@ export function ScannerProvider({ children }) {
       serialSupported,
       serialConnected,
       serialConnecting,
+      serialRxCount,
       connectSerialScanner,
       disconnectSerialScanner,
       queuedScans,
@@ -419,6 +471,7 @@ export function ScannerProvider({ children }) {
       serialSupported,
       serialConnected,
       serialConnecting,
+      serialRxCount,
       connectSerialScanner,
       disconnectSerialScanner,
       queuedScans,

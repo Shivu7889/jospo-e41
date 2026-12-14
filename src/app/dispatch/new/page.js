@@ -76,7 +76,7 @@ function cleanAlphanumeric(str) {
   return (str || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
-// Detect explicit cooler brand so Jospo, Turbocare, Globeam, and Neelkamal never collide
+// Detect explicit cooler brand so Jospo, Turbocare, Globeam, Neelkamal, and Agrim never collide
 function detectBrand(str) {
   if (!str) return null;
   const lower = String(str).toLowerCase();
@@ -90,6 +90,9 @@ function detectBrand(str) {
   if (lower.includes('neelkamal') || /\bnk\b/.test(lower) || base.startsWith('nk')) {
     return 'neelkamal';
   }
+  if (lower.includes('agrim') || /\bagm\b/.test(lower) || base.startsWith('agrim')) {
+    return 'agrim';
+  }
   if (lower.includes('jospo') || lower.includes('jopso') || /\bjsp\b/.test(lower) || base.startsWith('jsp') || base.startsWith('jospo') || base.startsWith('jopso')) {
     return 'jospo';
   }
@@ -101,7 +104,7 @@ function getModelBrand(model) {
 }
 
 function stripBrandPrefix(base) {
-  return base.replace(/^(?:jospo|jopso|jsp|turbocare|turbo|tbc|globeam|glbm|neelkamal|nk)+/, '');
+  return base.replace(/^(?:jospo|jopso|jsp|turbocare|turbo|tbc|globeam|glbm|neelkamal|nk|agrim)+/, '');
 }
 
 function expandSpecVariations(str) {
@@ -412,6 +415,7 @@ function NewDispatchContent() {
     serialSupported,
     serialConnected,
     serialConnecting,
+    serialRxCount,
     connectSerialScanner,
     disconnectSerialScanner,
     queuedScans,
@@ -3844,7 +3848,7 @@ function NewDispatchContent() {
                       </span>
                     ) : serialConnected ? (
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
-                        🟢 Armed · Background COM Active
+                        🟢 Armed · Background COM Active{serialRxCount > 0 ? ` (${serialRxCount} rx)` : ''}
                       </span>
                     ) : tabHasFocus ? (
                       <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
