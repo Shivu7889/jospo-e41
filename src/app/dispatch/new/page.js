@@ -360,9 +360,14 @@ function NewDispatchContent() {
   // Item structure: { model_id, model_name, model_code, quantity, available_stock, scanned_serials: [] }
   const [items, setItems] = useState([]);
   const itemsRef = useRef([]);
-  useEffect(() => {
-    itemsRef.current = items;
-  }, [items]);
+  itemsRef.current = items;
+  const commitItems = useCallback((updaterOrNext) => {
+    const prev = Array.isArray(itemsRef.current) ? itemsRef.current : [];
+    const next = typeof updaterOrNext === 'function' ? updaterOrNext(prev) : updaterOrNext;
+    itemsRef.current = next;
+    setItems(next);
+    return next;
+  }, []);
 
   // Catalog cache for instant offline/low-latency lookup
   const [modelsCatalog, setModelsCatalog] = useState([]);
@@ -416,8 +421,6 @@ function NewDispatchContent() {
     serialConnected,
     serialConnecting,
     serialRxCount,
-    serialBaudRate,
-    changeSerialBaudRate,
     serialLastRaw,
     serialLastError,
     serialIgnoredCount,
@@ -696,7 +699,7 @@ function NewDispatchContent() {
         };
       });
 
-      setItems(loadedItems);
+      commitItems(loadedItems);
       // Auto move to step 2 if editing an existing dispatch
       setCurrentStep(2);
     } catch (err) {
@@ -727,14 +730,14 @@ function NewDispatchContent() {
   // Keep items' available_stock synced with stockMap
   useEffect(() => {
     if (Object.keys(stockMap).length > 0) {
-      setItems((prev) =>
+      commitItems((prev) =>
         prev.map((item) => ({
           ...item,
           available_stock: stockMap[item.model_id] ?? item.available_stock ?? 0,
         }))
       );
     }
-  }, [stockMap]);
+  }, [stockMap, commitItems]);
 
   // Countdown timer on success redirect (pauses automatically while Delivery Challan modal is open)
   useEffect(() => {
@@ -798,7 +801,7 @@ function NewDispatchContent() {
             if (parsed.entryMode) setEntryMode(parsed.entryMode);
 
             if (hasItems) {
-              setItems(parsed.items);
+              commitItems(parsed.items);
               const restoredIds = Array.isArray(parsed.scannedUnitIds) && parsed.scannedUnitIds.length > 0
                 ? [...parsed.scannedUnitIds]
                 : [];
@@ -1693,20 +1696,47 @@ function NewDispatchContent() {
           rawQr: effectiveRawQr,
         });
 
-        // SYNCHRONOUS REF CHECK: 100% immune to stale closures and asynchronous state batching!
-        if (
+        // SYNCHRONOUS REF CHECK + SELF-HEALING ITEMS VERIFICATION:
+        // Only treat as "already in truck" if itemsRef.current actually holds this box (purges any stale phantom keys)
+        const hasRefMatch =
           scannedUnitIdsRef.current.has(effectiveUniqueId) ||
-          effectiveBoxKeys.some((k) => scannedUnitIdsRef.current.has(k))
-        ) {
+          effectiveBoxKeys.some((k) => scannedUnitIdsRef.current.has(k));
+        const actuallyLoadedInItems =
+          hasRefMatch &&
+          (itemsRef.current || []).some((it) => {
+            const sameModel = it.model_id === model.id || it.model_code === model.code;
+            if (sameModel && effectiveSerial && (it.scanned_serials || []).includes(effectiveSerial)) {
+              return true;
+            }
+            return (it.scanned_qrs || []).some((q) => {
+              const qKeys = buildUnitUniquenessKeys({
+                modelCode: q.model_code || it.model_code,
+                qrData: q.qr_data || it.qr_data || '',
+                serialNumber: q.serial_number,
+                rawQr: q.raw_qr || '',
+              });
+              return qKeys.includes(effectiveUniqueId) || effectiveBoxKeys.some((k) => qKeys.includes(k));
+            });
+          });
+
+        if (hasRefMatch && !actuallyLoadedInItems) {
+          scannedUnitIdsRef.current.delete(effectiveUniqueId);
+          for (const k of effectiveBoxKeys) scannedUnitIdsRef.current.delete(k);
+          setScannedUnitIds(new Set(scannedUnitIdsRef.current));
+        }
+
+        if (actuallyLoadedInItems) {
           playRejectTone();
+          const dupMsg = `⚠️ Box #${effectiveSerial} (${matchedModel.name}) is ALREADY LOADED in this truck (Skipped)`;
           setLastScannedFeedback({
-            text: `⚠️ Box #${effectiveSerial} (${matchedModel.name}) is ALREADY LOADED in this truck (Skipped)`,
+            text: dupMsg,
             type: 'duplicate',
           });
+          showToast(dupMsg, 'warning');
           if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
           feedbackTimerRef.current = setTimeout(() => {
             setLastScannedFeedback((prev) => (prev?.type === 'duplicate' ? null : prev));
-          }, 3500);
+          }, 5000);
           return;
         }
 
@@ -1781,24 +1811,18 @@ function NewDispatchContent() {
       // 3. Play crisp positive confirmation chime
       playScanTone();
 
-      // 4. Increment or Add item cleanly (keep updater pure)
-      const prevExisting = (itemsRef.current || []).find(
-        (item) => item.model_id === model.id || item.model_code === model.code
-      );
-      const predictedCount = prevExisting ? prevExisting.quantity + 1 : 1;
-
-      setItems((prev) => {
+      // 4. Increment or Add item synchronously via commitItems so itemsRef & React UI always match
+      const nextItems = commitItems((prev) => {
         const existing = prev.find(
           (item) => item.model_id === model.id || item.model_code === model.code
         );
-        let newItems;
 
         if (existing) {
           const currentSerials = existing.scanned_serials || [];
           const updatedSerials = effectiveSerial ? [...currentSerials, effectiveSerial] : currentSerials;
           const currentQrs = existing.scanned_qrs || [];
           const updatedQrs = effectiveSerial ? [...currentQrs, scannedQrRecord] : currentQrs;
-          newItems = prev.map((item) =>
+          return prev.map((item) =>
             item.model_id === existing.model_id
               ? {
                   ...item,
@@ -1809,25 +1833,27 @@ function NewDispatchContent() {
                 }
               : item
           );
-        } else {
-          newItems = [
-            ...prev,
-            {
-              model_id: model.id || `temp-${model.code}`,
-              model_name: model.name,
-              model_code: model.code,
-              qr_data: modelQrData,
-              quantity: 1,
-              available_stock: currentStock,
-              scanned_serials: effectiveSerial ? [effectiveSerial] : [],
-              scanned_qrs: effectiveSerial ? [scannedQrRecord] : [],
-            },
-          ];
         }
 
-        itemsRef.current = newItems;
-        return newItems;
+        return [
+          ...prev,
+          {
+            model_id: model.id || `temp-${model.code}`,
+            model_name: model.name,
+            model_code: model.code,
+            qr_data: modelQrData,
+            quantity: 1,
+            available_stock: currentStock,
+            scanned_serials: effectiveSerial ? [effectiveSerial] : [],
+            scanned_qrs: effectiveSerial ? [scannedQrRecord] : [],
+          },
+        ];
       });
+
+      const updatedEntry = nextItems.find(
+        (item) => item.model_id === model.id || item.model_code === model.code
+      );
+      const predictedCount = updatedEntry ? updatedEntry.quantity : 1;
 
       setLastScannedFeedback({
         text: isAutoGeneratedSerial
@@ -1835,11 +1861,12 @@ function NewDispatchContent() {
           : `✓ Added: ${model.name} [${modelQrData} + #${effectiveSerial}] · ${predictedCount} loaded`,
         type: predictedCount > currentStock ? 'warning' : 'success',
       });
+      showToast(`✓ +1 ${model.name} (#${effectiveSerial}) · ${predictedCount} pcs`, 'success');
 
       if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
       feedbackTimerRef.current = setTimeout(() => {
         setLastScannedFeedback((prev) => (prev?.type === 'success' || prev?.type === 'warning' ? null : prev));
-      }, 4000);
+      }, 8000);
 
       setLastScannedModel({
         model_id: model.id,
@@ -1868,7 +1895,7 @@ function NewDispatchContent() {
 
   // Remove an individual box serial number from an item
   const handleRemoveSerial = (modelId, serialToRemove) => {
-    setItems((prev) => {
+    commitItems((prev) => {
       const target = prev.find((item) => item.model_id === modelId);
       if (!target) return prev;
 
@@ -1936,7 +1963,7 @@ function NewDispatchContent() {
     }
     setScannedUnitIds(new Set(scannedUnitIdsRef.current));
 
-    setItems((prev) => {
+    commitItems((prev) => {
       const existing = prev.find(
         (item) => item.model_id === lastScannedModel.model_id || item.model_code === lastScannedModel.model_code
       );
@@ -2045,7 +2072,7 @@ function NewDispatchContent() {
 
     const availableStock = stockMap[model.id] ?? 0;
 
-    setItems((prev) => {
+    commitItems((prev) => {
       const existing = prev.find((item) => item.model_id === model.id);
       if (existing) {
         return prev.map((item) =>
@@ -2071,7 +2098,7 @@ function NewDispatchContent() {
 
   // Adjust item quantity
   const handleUpdateQuantity = (modelId, delta) => {
-    setItems((prev) => {
+    commitItems((prev) => {
       return prev
         .map((item) => {
           if (item.model_id === modelId) {
@@ -2126,20 +2153,20 @@ function NewDispatchContent() {
   // Set quantity directly (allow empty & intermediate typing; truncate excess serials on blur)
   const handleSetExactQuantity = (modelId, newQty) => {
     if (newQty === '' || newQty === undefined) {
-      setItems((prev) =>
+      commitItems((prev) =>
         prev.map((it) => (it.model_id === modelId ? { ...it, quantity: '' } : it))
       );
       return;
     }
     const val = parseInt(newQty, 10);
     if (isNaN(val) || val < 0) return;
-    setItems((prev) =>
+    commitItems((prev) =>
       prev.map((item) => (item.model_id === modelId ? { ...item, quantity: val } : item))
     );
   };
 
   const handleBlurQuantity = (modelId) => {
-    setItems((prev) =>
+    commitItems((prev) =>
       prev.map((item) => {
         if (item.model_id !== modelId) return item;
         let val = parseInt(item.quantity, 10);
@@ -2173,7 +2200,7 @@ function NewDispatchContent() {
 
   // Remove item
   const handleRemoveItem = (modelId) => {
-    setItems((prev) => {
+    commitItems((prev) => {
       const target = prev.find((item) => item.model_id === modelId);
       if (target?.scanned_serials?.length || target?.scanned_qrs?.length) {
         for (const s of target.scanned_serials || []) {
@@ -2428,7 +2455,7 @@ function NewDispatchContent() {
       setEwayBillNo('');
       setInvoiceNumber('');
       setSealNumber('');
-      setItems([]);
+      commitItems([]);
       scannedUnitIdsRef.current.clear();
       setScannedUnitIds(new Set());
       setLastScannedFeedback(null);
@@ -2726,7 +2753,7 @@ function NewDispatchContent() {
                   setShowChallanModal(false);
                   setCountdown(3);
                   setSubmissionSuccess(null);
-                  setItems([]);
+                  commitItems([]);
                   scannedUnitIdsRef.current.clear();
                   setScannedUnitIds(new Set());
                   barcodeBufferRef.current = '';
@@ -3168,7 +3195,7 @@ function NewDispatchContent() {
                           type="button"
                           onClick={() => {
                             if (normalizePlant(fromLocation) !== p.id && items.length > 0 && !editId) {
-                              setItems([]);
+                              commitItems([]);
                               scannedUnitIdsRef.current.clear();
                               setScannedUnitIds(new Set());
                               setLastScannedFeedback(null);
@@ -3561,7 +3588,10 @@ function NewDispatchContent() {
               <span className="text-gray-500">→</span>
               <span className="font-bold text-gray-800">{destination}</span>
             </div>
-            <div className="flex items-center space-x-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                📦 Loaded: {totalQuantity} pcs ({items.length} model{items.length === 1 ? '' : 's'})
+              </span>
               <button
                 type="button"
                 onClick={() => setCurrentStep(1)}
@@ -3579,6 +3609,56 @@ function NewDispatchContent() {
               </button>
             </div>
           </div>
+
+          {/* Live Scan Result & Loaded Summary Strip (Always visible at top of Step 2 without scrolling) */}
+          {lastScannedFeedback && (
+            <div
+              className={`p-3 rounded-xl border text-xs font-semibold flex items-center justify-between transition-all duration-300 shadow-xs animate-fadeIn ${
+                lastScannedFeedback.type === 'error'
+                  ? 'bg-rose-50 border-rose-200 text-rose-800'
+                  : lastScannedFeedback.type === 'removed'
+                  ? 'bg-orange-50 border-orange-300 text-orange-900 ring-2 ring-orange-300/40'
+                  : lastScannedFeedback.type === 'duplicate' || lastScannedFeedback.type === 'warning'
+                  ? 'bg-amber-50 border-amber-300 text-amber-900 ring-2 ring-amber-300/40'
+                  : 'bg-emerald-50 border-emerald-300 text-emerald-900 ring-2 ring-emerald-300/40'
+              }`}
+            >
+              <div className="flex items-center space-x-2.5">
+                <span className="text-base flex-shrink-0">
+                  {lastScannedFeedback.type === 'error'
+                    ? '❌'
+                    : lastScannedFeedback.type === 'removed'
+                    ? '➖'
+                    : lastScannedFeedback.type === 'duplicate' || lastScannedFeedback.type === 'warning'
+                    ? '⚠️'
+                    : '✅'}
+                </span>
+                <span>{lastScannedFeedback.text}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLastScannedFeedback(null)}
+                className="text-gray-400 hover:text-gray-600 ml-2 text-sm leading-none"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
+          {items.length > 0 && (
+            <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl px-3 py-2 flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="font-bold text-emerald-900 mr-1">📦 In Truck ({totalQuantity} pcs):</span>
+              {items.map((it) => (
+                <span
+                  key={`live-${it.model_id}`}
+                  className="inline-flex items-center gap-1 bg-white border border-emerald-300 text-emerald-900 px-2 py-0.5 rounded-md font-semibold shadow-2xs"
+                >
+                  <span>{it.model_name}</span>
+                  <span className="font-mono text-emerald-700 font-extrabold">×{it.quantity}</span>
+                </span>
+              ))}
+            </div>
+          )}
 
           {/* OWNER DISPATCH PLAN CHECKLIST (Plan vs Actual Progress) */}
           {activePlanData && Array.isArray(activePlanData.dispatch_plan_items) && activePlanData.dispatch_plan_items.length > 0 && (
@@ -3895,39 +3975,25 @@ function NewDispatchContent() {
                       {scannerArmed ? '⏸️ Pause Scanner' : '▶️ Resume Scanning'}
                     </button>
                     {serialSupported && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            serialConnected ? disconnectSerialScanner?.(true) : connectSerialScanner?.()
-                          }
-                          disabled={serialConnecting}
-                          className={`text-xs font-semibold px-2.5 py-1 rounded-lg border transition-colors ${
-                            serialConnected
-                              ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
-                              : 'bg-sky-50 border-sky-300 text-sky-800 hover:bg-sky-100'
-                          }`}
-                          title="Connect USB-COM / Bluetooth SPP barcode gun in Chrome/Edge (works across tabs & desktops while browser stays open)"
-                        >
-                          {serialConnecting
-                            ? 'Connecting...'
-                            : serialConnected
-                            ? '🔌 Disconnect COM Gun'
-                            : '🔌 Background Gun (COM)'}
-                        </button>
-                        <select
-                          aria-label="COM Baud Rate"
-                          value={serialBaudRate || 9600}
-                          onChange={(e) => changeSerialBaudRate?.(Number(e.target.value))}
-                          className="text-[11px] font-semibold px-1.5 py-1 rounded-lg border border-gray-300 bg-gray-50 text-gray-700"
-                          title="USB-COM Baud Rate (9600 or 115200 if scans appear blank/garbled)"
-                        >
-                          <option value={9600}>9600 baud</option>
-                          <option value={115200}>115200 baud</option>
-                          <option value={38400}>38400 baud</option>
-                          <option value={19200}>19200 baud</option>
-                        </select>
-                      </>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          serialConnected ? disconnectSerialScanner?.(true) : connectSerialScanner?.()
+                        }
+                        disabled={serialConnecting}
+                        className={`text-xs font-semibold px-2.5 py-1 rounded-lg border transition-colors ${
+                          serialConnected
+                            ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                            : 'bg-sky-50 border-sky-300 text-sky-800 hover:bg-sky-100'
+                        }`}
+                        title="Connect USB-COM / Bluetooth SPP barcode gun in Chrome/Edge (works across tabs & desktops while browser stays open)"
+                      >
+                        {serialConnecting
+                          ? 'Connecting...'
+                          : serialConnected
+                          ? '🔌 Disconnect COM Gun'
+                          : '🔌 Background Gun (COM)'}
+                      </button>
                     )}
                     <button
                       type="button"
@@ -4170,41 +4236,6 @@ function NewDispatchContent() {
                   </button>
                 </div>
               </form>
-            </div>
-          )}
-
-          {/* Live Feedback Banner from Last Scan */}
-          {lastScannedFeedback && (
-            <div
-              className={`p-3 rounded-xl border text-xs font-semibold flex items-center justify-between transition-all duration-300 shadow-xs animate-fadeIn ${
-                lastScannedFeedback.type === 'error'
-                  ? 'bg-rose-50 border-rose-200 text-rose-800'
-                  : lastScannedFeedback.type === 'removed'
-                  ? 'bg-orange-50 border-orange-300 text-orange-900 ring-2 ring-orange-300/40'
-                  : lastScannedFeedback.type === 'duplicate' || lastScannedFeedback.type === 'warning'
-                  ? 'bg-amber-50 border-amber-300 text-amber-900 ring-2 ring-amber-300/40'
-                  : 'bg-emerald-50 border-emerald-300 text-emerald-900 ring-2 ring-emerald-300/40'
-              }`}
-            >
-              <div className="flex items-center space-x-2.5">
-                <span className="text-base flex-shrink-0">
-                  {lastScannedFeedback.type === 'error'
-                    ? '❌'
-                    : lastScannedFeedback.type === 'removed'
-                    ? '➖'
-                    : lastScannedFeedback.type === 'duplicate' || lastScannedFeedback.type === 'warning'
-                    ? '⚠️'
-                    : '✅'}
-                </span>
-                <span>{lastScannedFeedback.text}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setLastScannedFeedback(null)}
-                className="text-gray-400 hover:text-gray-600 ml-2 text-sm leading-none"
-              >
-                ✕
-              </button>
             </div>
           )}
 
