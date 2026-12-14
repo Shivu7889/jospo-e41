@@ -35,6 +35,7 @@ export function ScannerProvider({ children }) {
   const [serialLastRaw, setSerialLastRaw] = useState('');
   const [serialLastError, setSerialLastError] = useState('');
   const [serialIgnoredCount, setSerialIgnoredCount] = useState(0);
+  const [serialLastStatus, setSerialLastStatus] = useState(null);
 
   // Queued scans caught while Dispatch page wasn't open / active
   const [queuedScans, setQueuedScans] = useState([]);
@@ -44,6 +45,7 @@ export function ScannerProvider({ children }) {
   const serialKeepReadingRef = useRef(false);
   const serialConnectingRef = useRef(false);
   const serialBaudRateRef = useRef(9600);
+  const autoBaudSwitchedRef = useRef(false);
 
   const scanConsumerRef = useRef(null);
   const queueRef = useRef([]);
@@ -121,6 +123,21 @@ export function ScannerProvider({ children }) {
             await new Promise((r) => setTimeout(r, 50));
             continue;
           }
+          if (handled && typeof handled === 'object' && handled.status) {
+            setSerialLastStatus({
+              code: nextItem.code,
+              status: handled.status,
+              message: handled.message || '',
+              at: Date.now(),
+            });
+          } else {
+            setSerialLastStatus({
+              code: nextItem.code,
+              status: 'processed',
+              message: 'Sent to truck',
+              at: Date.now(),
+            });
+          }
           busyRetries = 0;
           retryRoundsRef.current = 0;
           const remaining = queueRef.current.slice(1);
@@ -157,6 +174,12 @@ export function ScannerProvider({ children }) {
       if (!scannerArmedRef.current) {
         if (meta.source === 'web-serial') {
           setSerialIgnoredCount((c) => c + 1);
+          setSerialLastStatus({
+            code: clean,
+            status: 'paused',
+            message: 'Scanner Paused — click Resume Scanning',
+            at: Date.now(),
+          });
         }
         return;
       }
@@ -174,6 +197,12 @@ export function ScannerProvider({ children }) {
       if (scanConsumerRef.current) {
         drainQueue();
       } else {
+        setSerialLastStatus({
+          code: clean,
+          status: 'queued',
+          message: 'Saved in queue (Step 2 Scan Box not active)',
+          at: Date.now(),
+        });
         playBackgroundBeep();
       }
     },
@@ -231,7 +260,7 @@ export function ScannerProvider({ children }) {
       }
       if (typeof window !== 'undefined') {
         try {
-          localStorage.removeItem(SCANNER_ARMED_KEY);
+          localStorage.setItem(SCANNER_ARMED_KEY, 'paused');
           channelRef.current?.postMessage({
             sender: tabIdRef.current,
             type: 'arm_sync',
@@ -395,19 +424,28 @@ export function ScannerProvider({ children }) {
           localStorage.setItem(SERIAL_AUTOCONNECT_KEY, '1');
         } catch {}
 
+        const explicitlyPaused =
+          typeof window !== 'undefined' && localStorage.getItem(SCANNER_ARMED_KEY) === 'paused';
+
         if (!existingPort) {
           armScanner();
           showToast(
-            `🟢 Background COM Gun connected (${activeBaud} baud)! Scans work across tabs, desktops & minimized browser.`,
+            '🟢 Background COM Gun connected! Scans work across tabs, desktops & minimized browser.',
             'success'
           );
-        } else if (queueRef.current.length > 0 && scannerArmedRef.current && scanConsumerRef.current) {
-          setTimeout(() => drainQueue(), 0);
+        } else {
+          if (!explicitlyPaused && !scannerArmedRef.current) {
+            armScanner();
+          }
+          if (queueRef.current.length > 0 && scannerArmedRef.current && scanConsumerRef.current) {
+            setTimeout(() => drainQueue(), 0);
+          }
         }
 
         const decoder = new TextDecoder('utf-8');
         let lineBuffer = '';
         let flushTimer = null;
+        let shouldSwitchTo115200 = false;
 
         const sanitizeSerialChunk = (text) =>
           // Strip non-delimiting ASCII control bytes (NUL, STX, ETX, etc.) while keeping CR/LF/TAB
@@ -449,7 +487,20 @@ export function ScannerProvider({ children }) {
                   clearTimeout(flushTimer);
                   flushTimer = null;
                 }
-                lineBuffer += sanitizeSerialChunk(decoder.decode(value, { stream: true }));
+                const decodedChunk = sanitizeSerialChunk(decoder.decode(value, { stream: true }));
+                // Auto-detect wrong 9600 baud (garbled UTF-8 replacement chars) and retry once at 115200
+                if (
+                  activeBaud === 9600 &&
+                  !autoBaudSwitchedRef.current &&
+                  decodedChunk.includes('\uFFFD')
+                ) {
+                  autoBaudSwitchedRef.current = true;
+                  shouldSwitchTo115200 = true;
+                  serialKeepReadingRef.current = false;
+                  lineBuffer = '';
+                  break;
+                }
+                lineBuffer += decodedChunk;
                 const lines = lineBuffer.split(/[\r\n\t]+/);
                 lineBuffer = lines.pop() || '';
                 for (const rawLine of lines) {
@@ -478,6 +529,24 @@ export function ScannerProvider({ children }) {
             } catch {}
             serialReaderRef.current = null;
           }
+          if (shouldSwitchTo115200) break;
+        }
+        if (shouldSwitchTo115200) {
+          try {
+            await port.close();
+          } catch {}
+          serialPortRef.current = null;
+          serialKeepReadingRef.current = false;
+          serialConnectingRef.current = false;
+          serialBaudRateRef.current = 115200;
+          setSerialBaudRateState(115200);
+          if (typeof window !== 'undefined') {
+            try {
+              localStorage.setItem(SERIAL_BAUD_KEY, '115200');
+            } catch {}
+          }
+          setTimeout(() => connectSerialScanner(port, 115200), 100);
+          return;
         }
       } catch (err) {
         if (err?.name !== 'NotFoundError') {
@@ -568,6 +637,7 @@ export function ScannerProvider({ children }) {
       serialLastRaw,
       serialLastError,
       serialIgnoredCount,
+      serialLastStatus,
       connectSerialScanner,
       disconnectSerialScanner,
       queuedScans,
@@ -589,6 +659,7 @@ export function ScannerProvider({ children }) {
       serialLastRaw,
       serialLastError,
       serialIgnoredCount,
+      serialLastStatus,
       connectSerialScanner,
       disconnectSerialScanner,
       queuedScans,

@@ -424,6 +424,7 @@ function NewDispatchContent() {
     serialLastRaw,
     serialLastError,
     serialIgnoredCount,
+    serialLastStatus,
     connectSerialScanner,
     disconnectSerialScanner,
     queuedScans,
@@ -798,7 +799,13 @@ function NewDispatchContent() {
             if (typeof parsed.isCoLoading === 'boolean') setIsCoLoading(parsed.isCoLoading);
             if (parsed.nextLoadingPlant) setNextLoadingPlant(parsed.nextLoadingPlant);
             if (parsed.scanOperationMode) setScanMode(parsed.scanOperationMode);
-            if (parsed.entryMode) setEntryMode(parsed.entryMode);
+            if (parsed.entryMode) {
+              setEntryMode(parsed.entryMode);
+              if (parsed.entryMode === 'scan' && (parsed.currentStep || 1) === 2) {
+                scannerArmedRef.current = true;
+                armScanner?.();
+              }
+            }
 
             if (hasItems) {
               commitItems(parsed.items);
@@ -1480,18 +1487,22 @@ function NewDispatchContent() {
 
       if (!parsed || !parsed.matchedModel) {
         playRejectTone();
+        const unknownMsg = `Unrecognized QR: "${cleanCode}". No matching cooler model found.`;
         setLastScannedFeedback({
-          text: `Unrecognized QR: "${cleanCode}". No matching cooler model found.`,
+          text: unknownMsg,
           type: 'error',
         });
         showToast(`Unknown QR: ${cleanCode.slice(0, 32)}`, 'error');
-        return;
+        return { status: 'error', message: unknownMsg };
       }
 
       const { matchedModel, modelCode, uniqueId, serialNumber, isUnique } = parsed;
 
       // Resolve real database row (never submit synthetic 'local-model-*' fallback IDs)
       let model = modelsCatalog.find((m) => m.code === modelCode || m.id === matchedModel.id);
+      if ((!model || String(model.id).startsWith('local-model-')) && matchedModel?.id && !String(matchedModel.id).startsWith('local-model-')) {
+        model = matchedModel;
+      }
       if (!model || String(model.id).startsWith('local-model-')) {
         try {
           const { data: dbModel } = await supabase
@@ -1508,8 +1519,13 @@ function NewDispatchContent() {
       }
       if (!model || String(model.id).startsWith('local-model-')) {
         playRejectTone();
-        showToast(`Database me model "${modelCode}" verify nahi hua. Internet check karke reload karein.`, 'error');
-        return;
+        const dbErrMsg = `Database me model "${modelCode}" verify nahi hua. Internet check karke reload karein.`;
+        setLastScannedFeedback({
+          text: dbErrMsg,
+          type: 'error',
+        });
+        showToast(dbErrMsg, 'error');
+        return { status: 'error', message: dbErrMsg };
       }
 
       // ==================== GUN 2: SUBTRACT / REMOVE BOX ====================
@@ -1535,15 +1551,16 @@ function NewDispatchContent() {
 
           if (!isTrackedInRef && !isInSerialList) {
             playRejectTone();
+            const notLoadedMsg = `⚠️ Box #${serialNumber} (${model.name}) is NOT loaded in this dispatch`;
             setLastScannedFeedback({
-              text: `⚠️ Box #${serialNumber} (${model.name}) is NOT loaded in this dispatch`,
+              text: notLoadedMsg,
               type: 'warning',
             });
             if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
             feedbackTimerRef.current = setTimeout(() => {
               setLastScannedFeedback((prev) => (prev?.type === 'warning' ? null : prev));
             }, 3500);
-            return;
+            return { status: 'warning', message: notLoadedMsg };
           }
 
           // Release serial + QR uniqueness keys synchronously so the same box can be re-loaded later if needed
@@ -1613,15 +1630,16 @@ function NewDispatchContent() {
 
         if (!existingItem || existingItem.quantity <= 0) {
           playRejectTone();
+          const noUnitsMsg = `⚠️ No units of ${model.name} are loaded in this dispatch to remove`;
           setLastScannedFeedback({
-            text: `⚠️ No units of ${model.name} are loaded in this dispatch to remove`,
+            text: noUnitsMsg,
             type: 'warning',
           });
           if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
           feedbackTimerRef.current = setTimeout(() => {
             setLastScannedFeedback((prev) => (prev?.type === 'warning' ? null : prev));
           }, 3500);
-          return;
+          return { status: 'warning', message: noUnitsMsg };
         }
 
         const remainingCount = Math.max(0, existingItem.quantity - 1);
@@ -1737,7 +1755,7 @@ function NewDispatchContent() {
           feedbackTimerRef.current = setTimeout(() => {
             setLastScannedFeedback((prev) => (prev?.type === 'duplicate' ? null : prev));
           }, 5000);
-          return;
+          return { status: 'duplicate', message: dupMsg };
         }
 
         // CROSS-TRUCK DUPLICATE CHECK: Block if this QR / model / serial is already active in another truck
@@ -1746,8 +1764,9 @@ function NewDispatchContent() {
           effectiveBoxKeys.map((k) => externalSerialMapRef.current?.[k]).find(Boolean);
         if (externalMatch) {
           playRejectTone();
+          const crossMsg = `🚫 Box #${effectiveSerial} (${matchedModel.name}) is ALREADY on Truck ${externalMatch.vehicle_number} (${externalMatch.challan_number || externalMatch.dispatch_date})!`;
           setLastScannedFeedback({
-            text: `🚫 Box #${effectiveSerial} (${matchedModel.name}) is ALREADY on Truck ${externalMatch.vehicle_number} (${externalMatch.challan_number || externalMatch.dispatch_date})!`,
+            text: crossMsg,
             type: 'error',
           });
           showToast(`Duplicate across trucks: #${effectiveSerial} on ${externalMatch.vehicle_number}`, 'error');
@@ -1755,7 +1774,7 @@ function NewDispatchContent() {
           feedbackTimerRef.current = setTimeout(() => {
             setLastScannedFeedback((prev) => (prev?.type === 'error' ? null : prev));
           }, 4500);
-          return;
+          return { status: 'error', message: crossMsg };
         }
 
         // IMMEDIATELY register all uniqueness keys synchronously BEFORE any async action or state dispatch!
@@ -1879,6 +1898,10 @@ function NewDispatchContent() {
         serialNumber: effectiveSerial || null,
         timestamp: Date.now(),
       });
+      return {
+        status: 'added',
+        message: `+1 ${model.name} (#${effectiveSerial}) · ${predictedCount} pcs`,
+      };
     } finally {
       if (fromQueue) {
         isProcessingScanRef.current = false;
@@ -4044,17 +4067,39 @@ function NewDispatchContent() {
                     </span>
                   )}
                 </p>
-                {(serialConnected || serialLastRaw || serialLastError || serialIgnoredCount > 0) && (
+                {(serialConnected || serialLastRaw || serialLastError || serialIgnoredCount > 0 || serialLastStatus) && (
                   <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-gray-100 text-[11px]">
                     {serialConnected && (
                       <span className="font-mono bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded">
                         COM RX ({serialRxCount}): {serialLastRaw ? serialLastRaw : 'Waiting for scan...'}
                       </span>
                     )}
-                    {serialIgnoredCount > 0 && !scannerArmed && (
-                      <span className="bg-amber-50 text-amber-800 border border-amber-300 px-2 py-0.5 rounded font-semibold">
-                        ⏸️ {serialIgnoredCount} COM scan{serialIgnoredCount === 1 ? '' : 's'} ignored (Paused) — click Resume Scanning
+                    {serialLastStatus?.message && (
+                      <span
+                        className={`px-2 py-0.5 rounded font-semibold border ${
+                          serialLastStatus.status === 'added'
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                            : serialLastStatus.status === 'duplicate' || serialLastStatus.status === 'warning' || serialLastStatus.status === 'paused'
+                            ? 'bg-amber-50 text-amber-800 border-amber-300'
+                            : serialLastStatus.status === 'error'
+                            ? 'bg-rose-50 text-rose-700 border-rose-300'
+                            : 'bg-sky-50 text-sky-800 border-sky-200'
+                        }`}
+                      >
+                        {serialLastStatus.message}
                       </span>
+                    )}
+                    {serialIgnoredCount > 0 && !scannerArmed && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          scannerArmedRef.current = true;
+                          armScanner?.();
+                        }}
+                        className="bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-400 px-2.5 py-0.5 rounded font-bold cursor-pointer"
+                      >
+                        ⏸️ {serialIgnoredCount} COM scan{serialIgnoredCount === 1 ? '' : 's'} ignored — Click to Resume
+                      </button>
                     )}
                     {serialLastError && (
                       <span className="bg-rose-50 text-rose-700 border border-rose-200 px-2 py-0.5 rounded font-semibold">
