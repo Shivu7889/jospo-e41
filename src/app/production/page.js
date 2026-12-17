@@ -19,6 +19,7 @@ import {
   isModelManufacturableAtPlant,
   resolveModelManufacturingPlant,
   extractPadsPerSilli,
+  extractModelBom,
   buildBrandPrefixedQrData,
 } from '@/lib/plants';
 
@@ -120,6 +121,7 @@ export default function ProductionPage() {
 
   // Active Models & Today's Production Log State (SSR-safe defaults, hydrated post-mount)
   const [models, setModels] = useState([]);
+  const [plantMaterialMap, setPlantMaterialMap] = useState({});
   const [loadingModels, setLoadingModels] = useState(true);
   const [logEntries, setLogEntries] = useState([]);
   const [loadingLog, setLoadingLog] = useState(true);
@@ -288,11 +290,42 @@ export default function ProductionPage() {
     }
   }, [productionDate, activePlant, showToast, logEntries.length]);
 
+  // Fetch plant raw materials map only when any manufacturable model has a configured BOM
+  const fetchPlantMaterialsForBom = useCallback(async (forceRefresh = false) => {
+    const hasAnyBom = manufacturableModels.some(
+      (m) => (Array.isArray(m.bom_items) ? m.bom_items : extractModelBom(m)).length > 0
+    );
+    if (!hasAnyBom) {
+      setPlantMaterialMap({});
+      return;
+    }
+    try {
+      const targetPl = normalizePlant(targetPlantForModels || DEFAULT_PLANT_ID);
+      const res = await fetch(
+        `/api/raw-materials?plant=${encodeURIComponent(targetPl)}${forceRefresh ? '&refresh=true' : ''}`
+      );
+      const json = await res.json();
+      if (res.ok && json.success && Array.isArray(json.materials)) {
+        const map = {};
+        json.materials.forEach((mat) => {
+          map[mat.id] = mat;
+        });
+        setPlantMaterialMap(map);
+      }
+    } catch {
+      // Non-blocking BOM preview helper
+    }
+  }, [manufacturableModels, targetPlantForModels]);
+
   // Fetch models and contractors ONLY when plant changes (never on date change!)
   useEffect(() => {
     fetchModels();
     fetchThekedars();
   }, [fetchModels, fetchThekedars]);
+
+  useEffect(() => {
+    fetchPlantMaterialsForBom(false);
+  }, [fetchPlantMaterialsForBom]);
 
   // Fetch production log when date or plant changes
   useEffect(() => {
@@ -764,6 +797,37 @@ export default function ProductionPage() {
     }, 0);
   }, [rows, isF37, models]);
 
+  // Calculate BOM auto-consumption preview for selected models & quantities
+  const bomPreview = useMemo(() => {
+    const byMat = new Map();
+    for (const r of rows) {
+      const q = parseFloat(r.quantity);
+      if (!r.model_id || isNaN(q) || q <= 0) continue;
+      const m = models.find((item) => item.id === r.model_id);
+      if (!m) continue;
+      const units = isF37 ? Math.round(q * extractPadsPerSilli(m)) : Math.round(q);
+      if (units <= 0) continue;
+      const bomList = Array.isArray(m.bom_items) && m.bom_items.length > 0 ? m.bom_items : extractModelBom(m);
+      for (const b of bomList) {
+        const need = Math.round(units * Number(b.qty_per_unit || 0));
+        if (need <= 0) continue;
+        byMat.set(b.material_id, (byMat.get(b.material_id) || 0) + need);
+      }
+    }
+    return Array.from(byMat.entries()).map(([material_id, required]) => {
+      const mat = plantMaterialMap[material_id];
+      const available = mat ? Number(mat.current_stock || 0) : null;
+      return {
+        material_id,
+        name: mat?.name || 'BOM Component',
+        unit: mat?.unit || 'pcs',
+        required,
+        available,
+        remaining: available !== null ? available - required : null,
+      };
+    });
+  }, [rows, models, isF37, plantMaterialMap]);
+
   // Form submission
   const handleSubmitProduction = async (e) => {
     e.preventDefault();
@@ -854,12 +918,23 @@ export default function ProductionPage() {
         setLogEntries((prev) => [...result.entries, ...prev]);
       }
 
+      const dedSummary =
+        Array.isArray(result.bom_deductions) && result.bom_deductions.length > 0
+          ? ` (BOM auto-deducted: ${result.bom_deductions.map((d) => `${d.quantity} ${d.unit} ${d.material_name}`).slice(0, 3).join(', ')})`
+          : '';
+
       showToast(
-        isF37
+        (isF37
           ? `Successfully logged ${totalQuantity} units across ${validEntries.length} silli model(s)!`
-          : `Successfully logged ${totalQuantity} units under "${finalThekedar}" across ${validEntries.length} model(s)!`,
+          : `Successfully logged ${totalQuantity} units under "${finalThekedar}" across ${validEntries.length} model(s)!`) + dedSummary,
         'success'
       );
+
+      if (Array.isArray(result.bom_warnings) && result.bom_warnings.length > 0) {
+        showToast(result.bom_warnings[0], 'warning');
+      }
+
+      fetchPlantMaterialsForBom(true);
 
       // Reset form rows & remarks & manpower immediately (keep selected Thekedar for rapid consecutive batch logging)
       setRows([{ id: `item-${Date.now()}`, model_id: '', quantity: '' }]);
@@ -1302,6 +1377,49 @@ export default function ProductionPage() {
                     <span className="text-xs font-medium text-gray-500 ml-1">units</span>
                   </div>
                 </div>
+
+                {/* BOM Auto-Backflush Preview */}
+                {bomPreview.length > 0 && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-amber-900">
+                        🧩 BOM Auto-Backflush (Components Will Deduct)
+                      </span>
+                      <Link
+                        href="/raw-material"
+                        className="text-[11px] font-bold text-amber-800 underline hover:text-amber-950"
+                      >
+                        Add Material Bill →
+                      </Link>
+                    </div>
+                    <div className="space-y-1">
+                      {bomPreview.map((bp) => (
+                        <div
+                          key={bp.material_id}
+                          className="flex items-center justify-between text-xs bg-white/80 rounded-lg px-2.5 py-1.5 border border-amber-100"
+                        >
+                          <span className="font-semibold text-gray-800 truncate pr-2">{bp.name}</span>
+                          <div className="flex items-center gap-2 shrink-0 font-mono">
+                            <span className="font-bold text-amber-800">
+                              -{bp.required} {bp.unit}
+                            </span>
+                            {bp.available !== null && (
+                              <span
+                                className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                                  bp.remaining < 0
+                                    ? 'bg-red-100 text-red-700'
+                                    : 'bg-emerald-100 text-emerald-700'
+                                }`}
+                              >
+                                {bp.remaining < 0 ? `Short ${Math.abs(bp.remaining)}` : `Left ${bp.remaining}`}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {/* Submit Button */}
                 <button

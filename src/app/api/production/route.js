@@ -12,6 +12,7 @@ import {
 import { clearStockCache } from '@/app/api/stock/route';
 import { getCached, setCached, invalidateCache } from '@/lib/serverCache';
 import { fetchAggregatedStockByPlant } from '@/lib/stockQuery';
+import { deleteProductionBomBackflush, syncProductionBomBackflush } from '@/lib/bom-server';
 
 export const dynamic = 'force-dynamic';
 
@@ -292,6 +293,7 @@ export async function POST(request) {
     // 1. Fast in-memory cached authentication (0ms on warm connection vs 1000ms+ cold)
     const auth = await authenticateRequest({
       allowedRoles: ['owner', 'admin', 'production'],
+      fresh: true,
     });
     if (auth.error) return auth.error;
     const { employee, supabase } = auth;
@@ -546,6 +548,14 @@ export async function POST(request) {
       throw new Error(`Stock ledger error: ${stockErr.message}`);
     }
 
+    // 6b. Auto-backflush BOM raw materials / components (best-effort rollback on failure)
+    const bomResult = await syncProductionBomBackflush(supabase, {
+      entries: insertedEntries,
+      modelsMap,
+      employeeId: employee.id,
+      targetPlant,
+    });
+
     // 7. Format clean response
     const createdEntries = insertedEntries.map((entry) => {
       const thekedar = entry.contractor_name || extractThekedar(entry) || 'General Assembly';
@@ -580,6 +590,8 @@ export async function POST(request) {
             : `Successfully logged ${createdEntries.length} production entries`,
         entry: createdEntries[0],
         entries: createdEntries,
+        bom_deductions: bomResult.deductions,
+        bom_warnings: bomResult.warnings,
       },
       { status: 201 }
     );
@@ -600,6 +612,7 @@ export async function PUT(request) {
   try {
     const auth = await authenticateRequest({
       allowedRoles: ['owner', 'admin', 'production'],
+      fresh: true,
     });
     if (auth.error) return auth.error;
     const { employee, supabase: db } = auth;
@@ -801,6 +814,8 @@ export async function PUT(request) {
 
     // 1. Handle deleted rows
     if (Array.isArray(deleted_ids) && deleted_ids.length > 0) {
+      await deleteProductionBomBackflush(db, deleted_ids);
+
       const { error: stockDelErr } = await db
         .from('stock_transactions')
         .delete()
@@ -818,6 +833,9 @@ export async function PUT(request) {
         throw new Error(`Failed to delete production entries: ${prodDelErr.message}`);
       }
     }
+
+    const updatedBomIds = [];
+    const bomSyncEntries = [];
 
     // 2. Handle updates & inserts for entries
     for (const item of entries) {
@@ -891,6 +909,8 @@ export async function PUT(request) {
           }
           if (txErr) throw txErr;
         }
+        updatedBomIds.push(item.id);
+        bomSyncEntries.push({ id: item.id, model_id: item.model_id, quantity: q, plant: targetPlant });
       } else {
         // INSERT new entry (e.g. missed model added to sheet)
         const insertPayload = {
@@ -944,8 +964,19 @@ export async function PUT(request) {
           await db.from('production_entries').delete().eq('id', newEntry.id);
           throw new Error(`Failed to record stock transaction: ${stockErr.message}`);
         }
+        bomSyncEntries.push({ id: newEntry.id, model_id: item.model_id, quantity: q, plant: targetPlant });
       }
     }
+
+    if (updatedBomIds.length > 0) {
+      await deleteProductionBomBackflush(db, updatedBomIds);
+    }
+    const putBomResult = await syncProductionBomBackflush(db, {
+      entries: bomSyncEntries,
+      modelsMap,
+      employeeId: employee.id,
+      targetPlant,
+    });
 
     clearProductionCache();
     clearStockCache();
@@ -953,6 +984,8 @@ export async function PUT(request) {
     return NextResponse.json({
       success: true,
       message: `Production sheet for "${thekedarName}" updated successfully!`,
+      bom_deductions: putBomResult.deductions,
+      bom_warnings: putBomResult.warnings,
     });
   } catch (error) {
     console.error('API /api/production PUT error:', error);
@@ -974,6 +1007,7 @@ export async function PATCH(request) {
   try {
     const auth = await authenticateRequest({
       allowedRoles: ['owner', 'admin', 'production'],
+      fresh: true,
     });
     if (auth.error) return auth.error;
     const { employee, supabase: db } = auth;
@@ -1299,12 +1333,41 @@ export async function PATCH(request) {
       if (txErr) throw txErr;
     }
 
+    // 3. Re-sync BOM material backflush if model or quantity changed
+    let patchBomResult = { deductions: [], warnings: [] };
+    if (newQuantity !== targetEntry.quantity || newModelId !== targetEntry.model_id) {
+      await deleteProductionBomBackflush(db, [id]);
+      let { data: patchModelRow } = await db
+        .from('cooler_models')
+        .select('id, name, code, description, manufacturing_plant')
+        .eq('id', newModelId)
+        .maybeSingle();
+      if (!patchModelRow) {
+        const fbPatchModel = await db
+          .from('cooler_models')
+          .select('id, name, code, description')
+          .eq('id', newModelId)
+          .maybeSingle();
+        patchModelRow = fbPatchModel.data;
+      }
+      if (patchModelRow) {
+        patchBomResult = await syncProductionBomBackflush(db, {
+          entries: [{ id, model_id: newModelId, quantity: newQuantity, plant: entryPlant }],
+          modelsMap: { [newModelId]: patchModelRow },
+          employeeId: employee.id,
+          targetPlant: entryPlant,
+        });
+      }
+    }
+
     clearProductionCache();
     clearStockCache();
 
     return NextResponse.json({
       success: true,
       message: `Production entry updated successfully (+${newQuantity} units).`,
+      bom_deductions: patchBomResult.deductions,
+      bom_warnings: patchBomResult.warnings,
       entry: {
         ...updatedEntry,
         contractor_name: newContractor,
@@ -1335,6 +1398,7 @@ export async function DELETE(request) {
   try {
     const auth = await authenticateRequest({
       allowedRoles: ['owner', 'admin', 'production'],
+      fresh: true,
     });
     if (auth.error) return auth.error;
     const { employee, supabase: db } = auth;
@@ -1421,7 +1485,9 @@ export async function DELETE(request) {
       );
     }
 
-    // 1. Delete associated stock transaction first so stock is reduced immediately
+    // 1. Delete associated stock transactions (production + BOM backflush) first
+    await deleteProductionBomBackflush(db, [id]);
+
     const { error: stockDelErr } = await db
       .from('stock_transactions')
       .delete()

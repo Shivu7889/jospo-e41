@@ -85,6 +85,15 @@ const nextConfig = {
         },
       ],
     },
+    {
+      source: '/api/raw-materials/bill',
+      headers: [
+        {
+          key: 'X-Frame-Options',
+          value: 'SAMEORIGIN',
+        },
+      ],
+    },
   ],
 };
 

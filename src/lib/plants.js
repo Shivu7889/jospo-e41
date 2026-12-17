@@ -70,15 +70,29 @@ export function isInboundEnabledForPlant(plantId) {
   return INBOUND_ENABLED_PLANTS.includes(normalized);
 }
 
+export function isRawMaterialStoragePlant(plantStr) {
+  return /_RM$/i.test(String(plantStr || '').trim());
+}
+
+export function getRawMaterialStoragePlant(plantStr) {
+  const cleaned = String(plantStr || '').replace(/_RM$/i, '').trim();
+  const base = normalizePlant(cleaned || DEFAULT_PLANT_ID);
+  return base === ALL_PLANTS_ID ? `${DEFAULT_PLANT_ID}_RM` : `${base}_RM`;
+}
+
 /**
- * Matches an explicit plant string into 'E41 G2' | 'D4' | 'C116' | 'F37' | 'F37_RM' | 'ALL', or returns null if unrecognized.
+ * Matches an explicit plant string into 'E41 G2' | 'D4' | 'C116' | 'F37' | '<PLANT>_RM' | 'ALL', or returns null if unrecognized.
  */
 export function matchExplicitPlant(plantStr) {
   if (!plantStr) return null;
   const str = String(plantStr).trim().toUpperCase();
   if (!str) return null;
   if (str === 'ALL') return ALL_PLANTS_ID;
-  if (str === 'F37_RM') return 'F37_RM';
+  if (str.endsWith('_RM')) {
+    const basePart = str.slice(0, -3).trim();
+    const baseMatched = matchExplicitPlant(basePart);
+    return `${baseMatched && baseMatched !== ALL_PLANTS_ID ? baseMatched : DEFAULT_PLANT_ID}_RM`;
+  }
   if (str.includes('F37') || str.includes('F-37') || str.includes('HONEYCOMB')) return 'F37';
   if (str.includes('D4')) return 'D4';
   if (str.includes('C116') || str.includes('C-116')) return 'C116';
@@ -253,7 +267,7 @@ export function resolveTransferStatus(dispatch) {
 }
 
 /**
- * Clean model description of [MfgPlant: ...] and [PadsPerSilli: ...] tags
+ * Clean model description of [MfgPlant: ...], [PadsPerSilli: ...], [QR_NEXT_SEQ: ...], and [BOM_JSON: ...] tags
  */
 export function cleanModelDescription(desc) {
   if (!desc) return '';
@@ -261,7 +275,43 @@ export function cleanModelDescription(desc) {
     .replace(/\[(?:MfgPlant|Plant):\s*[^\]]+\]/gi, '')
     .replace(/\[PadsPerSilli:\s*[^\]]+\]/gi, '')
     .replace(/\[QR_NEXT_SEQ:\s*\d+\]/gi, '')
+    .replace(/\[BOM_JSON:(?:\[\{[\s\S]*?\}\]|\[\])\]/gi, '')
     .trim();
+}
+
+/**
+ * Extract structured BOM items [{ material_id, qty_per_unit }] from model object or description tag
+ */
+export function extractModelBom(modelOrDesc) {
+  if (modelOrDesc && typeof modelOrDesc === 'object' && Array.isArray(modelOrDesc.bom_items)) {
+    return modelOrDesc.bom_items
+      .map((item) => ({
+        material_id: item.material_id || item.m,
+        qty_per_unit: Number(item.qty_per_unit ?? item.q),
+      }))
+      .filter((item) => item.material_id && !Number.isNaN(item.qty_per_unit) && item.qty_per_unit > 0);
+  }
+  const desc = typeof modelOrDesc === 'string' ? modelOrDesc : modelOrDesc?.description;
+  if (!desc) return [];
+  const match = String(desc).match(/\[BOM_JSON:(\[\{[\s\S]*?\}\]|\[\])\]/i);
+  if (!match || !match[1]) return [];
+  try {
+    const parsed = JSON.parse(match[1]);
+    if (!Array.isArray(parsed)) return [];
+    const byMat = new Map();
+    for (const row of parsed) {
+      const materialId = String(row?.m || row?.material_id || '').trim();
+      const qty = Number(row?.q ?? row?.qty_per_unit);
+      if (!materialId || Number.isNaN(qty) || qty <= 0) continue;
+      byMat.set(materialId, Number(((byMat.get(materialId) || 0) + qty).toFixed(4)));
+    }
+    return Array.from(byMat.entries()).map(([material_id, qty_per_unit]) => ({
+      material_id,
+      qty_per_unit,
+    }));
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -296,6 +346,13 @@ export function extractQrNextSeq(modelOrDesc) {
 
 export function resolveTransactionPlant(tx) {
   if (!tx) return DEFAULT_PLANT_ID;
+  const rmBracket = tx.notes?.match(/\[((?:E41(?:\s+G2)?|D4|C116|F37)_RM)\]/i)?.[1];
+  if (tx.plant && isRawMaterialStoragePlant(tx.plant)) {
+    return matchExplicitPlant(tx.plant) || DEFAULT_PLANT_ID;
+  }
+  if (rmBracket) {
+    return matchExplicitPlant(rmBracket) || 'F37_RM';
+  }
   const noteTag = tx.notes?.match(/\[Plant:\s*([^\]]+)\]/i)?.[1];
   const notePlant = noteTag ? matchExplicitPlant(noteTag) : null;
   const colPlant = tx.plant ? matchExplicitPlant(tx.plant) : null;
@@ -307,10 +364,12 @@ export function resolveTransactionPlant(tx) {
 }
 
 /**
- * Format model description with fallback [MfgPlant: ...], optional [PadsPerSilli: ...], preserving [QR_NEXT_SEQ: ...]
+ * Format model description with fallback [MfgPlant: ...], optional [PadsPerSilli: ...],
+ * preserving [QR_NEXT_SEQ: ...] and optional/existing [BOM_JSON: ...].
  */
-export function formatModelDescription(desc, plant, padsPerSilli = null) {
+export function formatModelDescription(desc, plant, padsPerSilli = null, bomItems = undefined) {
   const qrSeqTag = typeof desc === 'string' ? desc.match(/\[QR_NEXT_SEQ:\s*\d+\]/i)?.[0] : null;
+  const existingBomTag = typeof desc === 'string' ? desc.match(/\[BOM_JSON:(?:\[\{[\s\S]*?\}\]|\[\])\]/i)?.[0] : null;
   const clean = cleanModelDescription(desc);
   const tags = [`[MfgPlant: ${normalizePlant(plant)}]`];
   if (padsPerSilli !== null && padsPerSilli !== undefined && Number(padsPerSilli) > 0) {
@@ -318,6 +377,19 @@ export function formatModelDescription(desc, plant, padsPerSilli = null) {
   }
   if (qrSeqTag) {
     tags.push(qrSeqTag);
+  }
+  if (bomItems === undefined) {
+    if (existingBomTag) tags.push(existingBomTag);
+  } else if (Array.isArray(bomItems) && bomItems.length > 0) {
+    const cleanBom = bomItems
+      .map((b) => ({
+        m: String(b.material_id || b.m || '').trim(),
+        q: Number(b.qty_per_unit ?? b.q),
+      }))
+      .filter((b) => b.m && !Number.isNaN(b.q) && b.q > 0);
+    if (cleanBom.length > 0) {
+      tags.push(`[BOM_JSON:${JSON.stringify(cleanBom)}]`);
+    }
   }
   const tagStr = tags.join(' ');
   return clean ? `${tagStr} ${clean}` : tagStr;
@@ -341,13 +413,55 @@ export function resolveModelManufacturingPlant(model, defaultPlant = DEFAULT_PLA
 }
 
 /**
- * Check if a model record represents an F37 Raw Material item (stored in cooler_models with [RawMaterial] tag)
+ * Check if a model record represents a Raw Material / Component item across any plant
+ * (stored in cooler_models with '<PLANT>_RM' or [RawMaterial] tag)
  */
 export function isRawMaterialModel(model) {
   if (!model) return false;
-  if (String(model.manufacturing_plant || '').toUpperCase() === 'F37_RM') return true;
+  if (isRawMaterialStoragePlant(model.manufacturing_plant)) return true;
   if (typeof model.description === 'string' && /\[RawMaterial\]/i.test(model.description)) return true;
   return false;
+}
+
+/**
+ * Resolve which plant ('E41 G2' | 'D4' | 'C116' | 'F37') owns a raw material model or transaction
+ */
+export function resolveRawMaterialPlant(itemOrDesc, fallback = 'F37') {
+  if (!itemOrDesc) return normalizePlant(fallback);
+  if (typeof itemOrDesc === 'object') {
+    const mp = String(itemOrDesc.manufacturing_plant || itemOrDesc.plant || '').trim();
+    if (mp) {
+      if (isRawMaterialStoragePlant(mp)) {
+        return normalizePlant(mp.slice(0, -3).trim() || fallback);
+      }
+      const exp = matchExplicitPlant(mp);
+      if (exp && exp !== ALL_PLANTS_ID) return normalizePlant(String(exp).replace(/_RM$/i, ''));
+    }
+  }
+  const desc = typeof itemOrDesc === 'string'
+    ? itemOrDesc
+    : (itemOrDesc.description || itemOrDesc.notes || '');
+  if (desc) {
+    const tagMatch =
+      String(desc).match(/\[(?:MaterialPlant|MfgPlant|Plant):\s*([^\]]+)\]/i) ||
+      String(desc).match(/\[((?:E41(?:\s+G2)?|D4|C116|F37)_RM)\]/i);
+    if (tagMatch && tagMatch[1]) {
+      return normalizePlant(tagMatch[1].replace(/_RM$/i, '').trim());
+    }
+  }
+  return normalizePlant(fallback);
+}
+
+/**
+ * Extract category of a Raw Material (e.g. 'Motor', 'Pump', 'Body', 'Honeycomb Pad', 'Carton', 'General')
+ */
+export function extractRawMaterialCategory(modelOrDesc) {
+  const desc = typeof modelOrDesc === 'string' ? modelOrDesc : modelOrDesc?.description;
+  if (desc) {
+    const match = String(desc).match(/\[Category:\s*([^\]]+)\]/i);
+    if (match && match[1]) return match[1].trim();
+  }
+  return 'General';
 }
 
 /**

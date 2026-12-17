@@ -12,6 +12,7 @@ import {
   resolveModelManufacturingPlant,
   isModelVisibleInPlantStock,
   isRawMaterialModel,
+  isRawMaterialStoragePlant,
   isOwnerUser,
   ALL_PLANTS_ID,
   cleanPlantRemarks,
@@ -463,7 +464,8 @@ export async function GET(request) {
       const txStats = {};
       (txRes.data || []).forEach((tx) => {
         const p = resolveTransactionPlant(tx);
-        if (targetPlant === ALL_PLANTS_ID ? p === 'F37' || p === 'F37_RM' : p !== targetPlant) return;
+        if (isRawMaterialStoragePlant(p) || /\[RM_(?:IN|USE|BOM)\]/i.test(tx.notes || '')) return;
+        if (targetPlant === ALL_PLANTS_ID ? p === 'F37' : p !== targetPlant) return;
 
         if (!txStats[tx.model_id]) {
           txStats[tx.model_id] = {

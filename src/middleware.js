@@ -97,6 +97,9 @@ export async function middleware(request) {
     const res = attachSecurityHeaders(NextResponse.next({ request }));
     res.headers.set('Cache-Control', 'no-store, private, max-age=0');
     res.headers.set('Pragma', 'no-cache');
+    if (pathname === '/api/raw-materials/bill') {
+      res.headers.set('X-Frame-Options', 'SAMEORIGIN');
+    }
     return res;
   }
 

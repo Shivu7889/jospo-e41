@@ -1,4 +1,4 @@
-import { normalizePlant, resolveTransactionPlant } from './plants';
+import { normalizePlant, resolveTransactionPlant, isRawMaterialStoragePlant } from './plants';
 import { getCached, setCached, isFeatureDisabled, markFeatureDisabled, isMissingSchemaError } from './serverCache';
 
 const PAGE_SIZE = 1000;
@@ -45,7 +45,7 @@ export async function fetchAggregatedStockByPlant(supabase, forceRefresh = false
       const { data: rpcRows, error: rpcErr } = await supabase.rpc('get_plant_stock_summary');
       if (!rpcErr && Array.isArray(rpcRows)) {
         rpcRows.forEach((row) => {
-          if (String(row.plant || '').toUpperCase() === 'F37_RM') return;
+          if (isRawMaterialStoragePlant(row.plant)) return;
           const mid = row.model_id;
           const p = normalizePlant(row.plant);
           const qty = Number(row.net_quantity ?? row.current_stock ?? 0);
@@ -86,11 +86,12 @@ export async function fetchAggregatedStockByPlant(supabase, forceRefresh = false
   if (res.error) throw res.error;
 
   (res.data || []).forEach((tx) => {
-    if (String(tx.plant || '').toUpperCase() === 'F37_RM') return;
-    if (tx.notes && /\[F37_RM\]/i.test(tx.notes)) return;
+    const resolvedPlant = resolveTransactionPlant(tx);
+    if (isRawMaterialStoragePlant(tx.plant) || isRawMaterialStoragePlant(resolvedPlant)) return;
+    if (tx.notes && /\[(?:F37|E41 G2|D4|C116)_RM\]|\[RM_(?:IN|USE|BOM)\]/i.test(tx.notes)) return;
     const mid = tx.model_id;
     const qty = Number(tx.quantity) || 0;
-    const p = resolveTransactionPlant(tx);
+    const p = resolvedPlant;
     if (!stockMapByPlant[p]) stockMapByPlant[p] = {};
     stockMapByPlant[p][mid] = (stockMapByPlant[p][mid] || 0) + qty;
     stockMapByPlant.total[mid] = (stockMapByPlant.total[mid] || 0) + qty;

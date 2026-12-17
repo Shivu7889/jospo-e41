@@ -5,6 +5,7 @@ import {
   resolveModelManufacturingPlant,
   formatModelDescription,
   extractPadsPerSilli,
+  extractModelBom,
   isModelManufacturableAtPlant,
   isModelVisibleInPlantStock,
   isRawMaterialModel,
@@ -111,6 +112,7 @@ export async function GET(request) {
         qr_data: normalizeBrandQrData(m),
         manufacturing_plant: resolvedPlant,
         pads_per_silli: extractPadsPerSilli(m),
+        bom_items: extractModelBom(m),
         current_stock: stockMap[m.id] ?? 0,
       };
     });
@@ -203,7 +205,12 @@ export async function POST(request) {
       pads_per_silli !== undefined && pads_per_silli !== null && Number(pads_per_silli) > 0
         ? Number(pads_per_silli)
         : null;
-    const formattedDesc = formatModelDescription(description || '', assignedPlant, parsedPadsPerSilli);
+    const formattedDesc = formatModelDescription(
+      description || '',
+      assignedPlant,
+      parsedPadsPerSilli,
+      Array.isArray(body.bom_items) ? body.bom_items : undefined
+    );
 
     if (!trimmedName) {
       return NextResponse.json(
@@ -304,6 +311,7 @@ export async function POST(request) {
           ...newModel,
           manufacturing_plant: assignedPlant,
           pads_per_silli: extractPadsPerSilli(newModel),
+          bom_items: extractModelBom(newModel),
           current_stock: 0,
         },
       },
@@ -414,14 +422,16 @@ export async function PATCH(request) {
         ? Number(pads_per_silli)
         : null;
 
-    if (typeof description !== 'undefined' || assignedPlant || parsedPadsPerSilli !== null) {
+    if (typeof description !== 'undefined' || assignedPlant || parsedPadsPerSilli !== null || Array.isArray(body.bom_items)) {
       const baseDesc = typeof description !== 'undefined' ? (description || '') : (existingModel.description || '');
       const plantForTag = assignedPlant || currentPlant;
       const padsForTag = parsedPadsPerSilli !== null ? parsedPadsPerSilli : extractPadsPerSilli(existingModel);
+      const nextBom = Array.isArray(body.bom_items) ? body.bom_items : undefined;
       updatePayload.description = formatModelDescription(
         baseDesc,
         plantForTag,
-        plantForTag === 'F37' || parsedPadsPerSilli !== null ? padsForTag : null
+        plantForTag === 'F37' || parsedPadsPerSilli !== null ? padsForTag : null,
+        nextBom
       );
     }
 
@@ -457,6 +467,7 @@ export async function PATCH(request) {
         ...updatedModel,
         manufacturing_plant: resolveModelManufacturingPlant(updatedModel),
         pads_per_silli: extractPadsPerSilli(updatedModel),
+        bom_items: extractModelBom(updatedModel),
       },
     });
   } catch (error) {

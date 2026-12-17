@@ -7,10 +7,11 @@ import LoadingSpinner from '@/components/LoadingSpinner';
 import DataTable from '@/components/DataTable';
 import { useToast } from '@/components/Toast';
 import { usePlant } from '@/contexts/PlantContext';
-import { ALL_PLANTS_ID, getPlantMeta, extractPadsPerSilli, cleanModelDescription, normalizePlant, resolveModelManufacturingPlant, buildBrandPrefixedQrData, normalizeBrandQrData } from '@/lib/plants';
+import { ALL_PLANTS_ID, getPlantMeta, extractPadsPerSilli, extractModelBom, cleanModelDescription, normalizePlant, resolveModelManufacturingPlant, buildBrandPrefixedQrData, normalizeBrandQrData } from '@/lib/plants';
 
 const QRGenerator = dynamic(() => import('@/components/QRGenerator'), { ssr: false });
 const BatchQRPrintModal = dynamic(() => import('@/components/BatchQRPrintModal'), { ssr: false });
+const BomEditorModal = dynamic(() => import('@/components/BomEditorModal'), { ssr: false });
 
 export default function ModelsPage() {
   const { showToast } = useToast();
@@ -44,9 +45,10 @@ export default function ModelsPage() {
   const [filterActiveOnly, setFilterActiveOnly] = useState(false);
   const [actionLoadingId, setActionLoadingId] = useState(null);
 
-  // QR Modal State
+  // QR & BOM Modal State
   const [qrModalModel, setQrModalModel] = useState(null);
   const [printBatchModel, setPrintBatchModel] = useState(null);
+  const [bomModalModel, setBomModalModel] = useState(null);
 
   // Edit Model State
   const [editingModel, setEditingModel] = useState(null);
@@ -520,6 +522,29 @@ export default function ModelsPage() {
         },
       },
       {
+        key: 'bom_items',
+        label: 'BOM Recipe',
+        align: 'center',
+        render: (_, row) => {
+          const bomList = extractModelBom(row);
+          return (
+            <button
+              type="button"
+              onClick={() => setBomModalModel(row)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold border transition-colors ${
+                bomList.length > 0
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                  : 'bg-gray-50 text-gray-600 border-gray-200 hover:bg-amber-50 hover:text-amber-800 hover:border-amber-200'
+              }`}
+              title="Configure Bill of Materials (auto-deducts components on production)"
+            >
+              <span>🧩</span>
+              <span>{bomList.length > 0 ? `${bomList.length} parts` : 'Set BOM'}</span>
+            </button>
+          );
+        },
+      },
+      {
         key: 'is_active',
         label: 'Status',
         align: 'center',
@@ -579,6 +604,16 @@ export default function ModelsPage() {
                 </button>
               </>
             )}
+
+            {/* Edit BOM Button */}
+            <button
+              type="button"
+              onClick={() => setBomModalModel(row)}
+              className="btn-secondary text-xs py-1.5 px-2.5 inline-flex items-center space-x-1 shadow-none text-amber-800 hover:text-amber-950 hover:bg-amber-50 border-amber-200"
+              title="Configure Bill of Materials"
+            >
+              <span>🧩 BOM</span>
+            </button>
 
             {/* Edit Model Button */}
             <button
@@ -1409,6 +1444,22 @@ export default function ModelsPage() {
               </div>
             </div>
           </div>
+        )}
+
+        {/* Model BOM Editor Modal */}
+        {bomModalModel && (
+          <BomEditorModal
+            model={bomModalModel}
+            allModels={models}
+            showToast={showToast}
+            onClose={() => setBomModalModel(null)}
+            onSaved={(modelId, savedBom) => {
+              setModels((prev) =>
+                prev.map((m) => (m.id === modelId ? { ...m, bom_items: savedBom } : m))
+              );
+              fetchModels(true);
+            }}
+          />
         )}
       </div>
     </AppShell>

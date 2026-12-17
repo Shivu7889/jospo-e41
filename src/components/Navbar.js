@@ -33,6 +33,12 @@ const NAV_ITEMS = [
     roles: ['owner', 'admin', 'dispatch'],
   },
   {
+    label: 'Materials',
+    href: '/raw-material',
+    icon: '🧱',
+    roles: ['owner', 'admin', 'production', 'dispatch'],
+  },
+  {
     label: 'Stock',
     href: '/stock',
     icon: '📋',
@@ -70,18 +76,18 @@ export default function Navbar() {
   const userRole = employee?.role || 'production';
   const isF37 = normalizePlant(activePlant) === 'F37';
 
-  // For F37 Honeycomb Plant, replace Planning with Raw Material; filter by user role
-  const visibleNavItems = NAV_ITEMS.map((item) => {
-    if (isF37 && item.href === '/planning') {
-      return {
-        label: 'Raw Material',
-        href: '/raw-material',
-        icon: '🧱',
-        roles: ['owner', 'admin', 'production', 'dispatch'],
-      };
-    }
-    return item;
-  }).filter((item) => isOwner || item.roles.includes(userRole));
+  // For F37 Honeycomb Plant, hide Planning and show Raw Material once cleanly; filter by user role
+  const visibleNavItems = NAV_ITEMS.filter((item) => !(isF37 && item.href === '/planning'))
+    .map((item) => {
+      if (isF37 && item.href === '/raw-material') {
+        return {
+          ...item,
+          label: 'Raw Material',
+        };
+      }
+      return item;
+    })
+    .filter((item) => isOwner || item.roles.includes(userRole));
 
   const handleSignOut = async () => {
     try {
