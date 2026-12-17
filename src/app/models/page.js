@@ -7,7 +7,7 @@ import LoadingSpinner from '@/components/LoadingSpinner';
 import DataTable from '@/components/DataTable';
 import { useToast } from '@/components/Toast';
 import { usePlant } from '@/contexts/PlantContext';
-import { ALL_PLANTS_ID, getPlantMeta, extractPadsPerSilli, extractModelBom, cleanModelDescription, normalizePlant, resolveModelManufacturingPlant, buildBrandPrefixedQrData, normalizeBrandQrData } from '@/lib/plants';
+import { ALL_PLANTS_ID, getPlantMeta, extractPadsPerSilli, extractModelBom, resolveBaseModelFamily, cleanModelDescription, normalizePlant, resolveModelManufacturingPlant, buildBrandPrefixedQrData, normalizeBrandQrData } from '@/lib/plants';
 
 const QRGenerator = dynamic(() => import('@/components/QRGenerator'), { ssr: false });
 const BatchQRPrintModal = dynamic(() => import('@/components/BatchQRPrintModal'), { ssr: false });
@@ -26,6 +26,7 @@ export default function ModelsPage() {
   const [qrData, setQrData] = useState('');
   const [padsPerSilli, setPadsPerSilli] = useState('1');
   const [manufacturingPlant, setManufacturingPlant] = useState(activePlant || 'E41 G2');
+  const [autoInheritBom, setAutoInheritBom] = useState(true);
   const [codeManuallyEdited, setCodeManuallyEdited] = useState(false);
   const [qrManuallyEdited, setQrManuallyEdited] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -173,6 +174,22 @@ export default function ModelsPage() {
     fetchModels();
   }, [fetchModels]);
 
+  const matchingBomSibling = useMemo(() => {
+    const cleanN = name.trim();
+    const cleanC = code.trim();
+    if (!cleanN && !cleanC) return null;
+    const targetPlant = isOwnerConsolidated ? manufacturingPlant : (activePlant || 'E41 G2');
+    if (normalizePlant(targetPlant) === 'F37') return null;
+    const targetFamily = resolveBaseModelFamily({ name: cleanN, code: cleanC, qr_data: qrData }).baseKey;
+    return models.find(
+      (m) =>
+        m.is_active !== false &&
+        resolveModelManufacturingPlant(m) === normalizePlant(targetPlant) &&
+        resolveBaseModelFamily(m).baseKey === targetFamily &&
+        extractModelBom(m).length > 0
+    ) || null;
+  }, [name, code, qrData, manufacturingPlant, activePlant, isOwnerConsolidated, models]);
+
   // Form submit handler
   const handleCreateModel = async (e) => {
     e.preventDefault();
@@ -203,6 +220,8 @@ export default function ModelsPage() {
           description: description.trim() || null,
           qr_data: qrData.trim(),
           manufacturing_plant: targetPlant,
+          auto_inherit_bom: autoInheritBom,
+          ...(matchingBomSibling && autoInheritBom ? { copy_bom_from_model_id: matchingBomSibling.id } : {}),
           ...(parsedPads ? { pads_per_silli: parsedPads } : {}),
         }),
       });
@@ -212,7 +231,10 @@ export default function ModelsPage() {
         throw new Error(result.error || 'Failed to create model');
       }
 
-      showToast(`Model "${result.model.code}" created successfully!`, 'success');
+      showToast(
+        result.message || `Model "${result.model.code}" created successfully!`,
+        'success'
+      );
 
       // Optimistically add the new model immediately to the list
       if (result.model) {
@@ -866,6 +888,24 @@ export default function ModelsPage() {
               )}
             </div>
 
+            {matchingBomSibling && (
+              <label className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoInheritBom}
+                  onChange={(e) => setAutoInheritBom(e.target.checked)}
+                  className="rounded text-emerald-600"
+                />
+                <span>
+                  🧩 Matching physical model BOM detected from{' '}
+                  <strong>
+                    {matchingBomSibling.name} ({matchingBomSibling.code})
+                  </strong>{' '}
+                  ({extractModelBom(matchingBomSibling).length} parts) — automatically attach to this brand variant
+                </span>
+              </label>
+            )}
+
             {/* Form Actions */}
             <div className="pt-3 flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-gray-100">
               <div className="text-xs text-gray-500">
@@ -1453,9 +1493,10 @@ export default function ModelsPage() {
             allModels={models}
             showToast={showToast}
             onClose={() => setBomModalModel(null)}
-            onSaved={(modelId, savedBom) => {
+            onSaved={(updatedIds, savedBom) => {
+              const idSet = new Set(Array.isArray(updatedIds) ? updatedIds : [updatedIds]);
               setModels((prev) =>
-                prev.map((m) => (m.id === modelId ? { ...m, bom_items: savedBom } : m))
+                prev.map((m) => (idSet.has(m.id) ? { ...m, bom_items: savedBom } : m))
               );
               fetchModels(true);
             }}

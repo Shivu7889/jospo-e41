@@ -16,6 +16,7 @@ import {
   extractRawMaterialUnit,
   extractRawMaterialCategory,
   formatModelDescription,
+  resolveBaseModelFamily,
 } from '@/lib/plants';
 
 export const dynamic = 'force-dynamic';
@@ -113,6 +114,8 @@ export async function GET(request) {
     });
 
     const models = scopedModels.map((m) => {
+      const mPlant = resolveModelManufacturingPlant(m);
+      const family = resolveBaseModelFamily(m);
       const bom = extractModelBom(m).map((b) => {
         const mat = matMap.get(b.material_id);
         return {
@@ -129,7 +132,10 @@ export async function GET(request) {
         id: m.id,
         name: m.name,
         code: m.code,
-        manufacturing_plant: resolveModelManufacturingPlant(m),
+        manufacturing_plant: mPlant,
+        base_key: family.baseKey,
+        base_name: family.displayName,
+        brand_prefix: family.brandPrefix,
         bom_items: bom,
       };
     });
@@ -151,7 +157,8 @@ export async function GET(request) {
 
 /**
  * PUT /api/bom
- * Save Bill of Materials (BOM) items for a finished cooler / honeycomb model.
+ * Save Bill of Materials (BOM) items for one or multiple brand-variant models at once,
+ * or auto-sync missing brand variants from configured sibling base models.
  */
 export async function PUT(request) {
   try {
@@ -164,7 +171,92 @@ export async function PUT(request) {
     const adminDb = createAdminSupabase() || supabase;
 
     const body = await request.json();
-    const { model_id, bom_items = [] } = body;
+    const isOwner = isOwnerUser(employee);
+    const empPlant =
+      employee?.plant && employee.plant !== ALL_PLANTS_ID ? normalizePlant(employee.plant) : null;
+
+    // ACTION A: Bulk auto-sync missing brand variants that share a base physical model in the same plant
+    if (body?.action === 'sync_missing_variants') {
+      const reqPlantRaw = body.plant;
+      let scopePlant =
+        reqPlantRaw && String(reqPlantRaw).toUpperCase() !== ALL_PLANTS_ID
+          ? normalizePlant(reqPlantRaw)
+          : empPlant || ALL_PLANTS_ID;
+      if (!isOwner && empPlant) scopePlant = empPlant;
+
+      let { data: allModels, error: listErr } = await adminDb
+        .from('cooler_models')
+        .select('id, name, code, description, is_active, manufacturing_plant')
+        .eq('is_active', true);
+
+      if (listErr && (listErr.code === 'PGRST204' || listErr.message?.includes('manufacturing_plant'))) {
+        const fbList = await adminDb
+          .from('cooler_models')
+          .select('id, name, code, description, is_active')
+          .eq('is_active', true);
+        if (fbList.error) throw fbList.error;
+        allModels = fbList.data;
+      } else if (listErr) {
+        throw listErr;
+      }
+
+      const finished = (allModels || []).filter((m) => !isRawMaterialModel(m));
+      const groups = new Map();
+      for (const m of finished) {
+        const mPlant = resolveModelManufacturingPlant(m, DEFAULT_PLANT_ID);
+        if (scopePlant === ALL_PLANTS_ID ? mPlant === 'F37' : mPlant !== scopePlant) continue;
+        const { baseKey } = resolveBaseModelFamily(m);
+        const gKey = `${baseKey}::${mPlant}`;
+        if (!groups.has(gKey)) groups.set(gKey, { mPlant, models: [] });
+        groups.get(gKey).models.push(m);
+      }
+
+      const updateOps = [];
+      const syncedNames = [];
+      const nowIso = new Date().toISOString();
+
+      for (const group of groups.values()) {
+        if (group.models.length < 2) continue;
+        const source = group.models.find((m) => extractModelBom(m).length > 0);
+        if (!source) continue;
+        const sourceBom = extractModelBom(source);
+        for (const target of group.models) {
+          if (extractModelBom(target).length > 0) continue;
+          const updatedDesc = formatModelDescription(
+            target.description || '',
+            group.mPlant,
+            group.mPlant === 'F37' ? extractPadsPerSilli(target) : null,
+            sourceBom
+          );
+          updateOps.push(
+            adminDb
+              .from('cooler_models')
+              .update({ description: updatedDesc, updated_at: nowIso })
+              .eq('id', target.id)
+          );
+          syncedNames.push(`${target.code} <- ${source.code}`);
+        }
+      }
+
+      if (updateOps.length > 0) {
+        const results = await Promise.all(updateOps);
+        const firstErr = results.find((r) => r.error)?.error;
+        if (firstErr) throw firstErr;
+      }
+
+      invalidateCache('models_', 'bom_', 'raw_materials_', 'prod_', 'stock_');
+      return NextResponse.json({
+        success: true,
+        synced_count: updateOps.length,
+        synced: syncedNames,
+        message:
+          updateOps.length > 0
+            ? `Synced BOM automatically to ${updateOps.length} brand variant model(s).`
+            : 'All matching brand variants already have BOM recipes configured.',
+      });
+    }
+
+    const { model_id, bom_items = [], apply_to_model_ids = [] } = body;
 
     if (!model_id) {
       return NextResponse.json({ success: false, error: 'Model ID is required.' }, { status: 400 });
@@ -173,41 +265,61 @@ export async function PUT(request) {
       return NextResponse.json({ success: false, error: 'bom_items must be an array.' }, { status: 400 });
     }
 
-    let { data: targetModel, error: modelErr } = await adminDb
+    const targetIds = Array.from(
+      new Set([model_id, ...(Array.isArray(apply_to_model_ids) ? apply_to_model_ids : [])].filter(Boolean))
+    );
+
+    let { data: targetModels, error: modelErr } = await adminDb
       .from('cooler_models')
       .select('id, name, code, description, is_active, manufacturing_plant')
-      .eq('id', model_id)
-      .maybeSingle();
+      .in('id', targetIds);
 
     if (modelErr && (modelErr.code === 'PGRST204' || modelErr.message?.includes('manufacturing_plant'))) {
       const fb = await adminDb
         .from('cooler_models')
         .select('id, name, code, description, is_active')
-        .eq('id', model_id)
-        .maybeSingle();
+        .in('id', targetIds);
       if (fb.error) throw fb.error;
-      targetModel = fb.data;
+      targetModels = fb.data;
     } else if (modelErr) {
       throw modelErr;
     }
 
-    if (!targetModel || isRawMaterialModel(targetModel)) {
+    const targetById = new Map((targetModels || []).map((m) => [m.id, m]));
+    const primaryModel = targetById.get(model_id);
+    if (!primaryModel || isRawMaterialModel(primaryModel)) {
       return NextResponse.json(
         { success: false, error: 'Finished production model not found.' },
         { status: 404 }
       );
     }
 
-    const modelPlant = resolveModelManufacturingPlant(targetModel, DEFAULT_PLANT_ID);
-    const isOwner = isOwnerUser(employee);
-    const empPlant =
-      employee?.plant && employee.plant !== ALL_PLANTS_ID ? normalizePlant(employee.plant) : null;
-
+    const modelPlant = resolveModelManufacturingPlant(primaryModel, DEFAULT_PLANT_ID);
     if (!isOwner && empPlant && empPlant !== modelPlant) {
       return NextResponse.json(
         { success: false, error: `Unauthorized: You can only edit BOMs for ${empPlant} plant models.` },
         { status: 403 }
       );
+    }
+
+    for (const tid of targetIds) {
+      const tm = targetById.get(tid);
+      if (!tm || isRawMaterialModel(tm)) {
+        return NextResponse.json(
+          { success: false, error: 'One or more selected brand variant models do not exist.' },
+          { status: 404 }
+        );
+      }
+      const tmPlant = resolveModelManufacturingPlant(tm, DEFAULT_PLANT_ID);
+      if (tmPlant !== modelPlant) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `Model "${tm.code}" belongs to ${tmPlant} plant and cannot share ${modelPlant} plant's raw material BOM.`,
+          },
+          { status: 400 }
+        );
+      }
     }
 
     // Deduplicate and validate BOM lines
@@ -270,22 +382,27 @@ export async function PUT(request) {
       }
     }
 
-    const updatedDesc = formatModelDescription(
-      targetModel.description || '',
-      modelPlant,
-      modelPlant === 'F37' ? extractPadsPerSilli(targetModel) : null,
-      cleanBom
-    );
+    const nowIso = new Date().toISOString();
+    const updatePromises = targetIds.map((tid) => {
+      const tm = targetById.get(tid);
+      const updatedDesc = formatModelDescription(
+        tm.description || '',
+        modelPlant,
+        modelPlant === 'F37' ? extractPadsPerSilli(tm) : null,
+        cleanBom
+      );
+      return adminDb
+        .from('cooler_models')
+        .update({
+          description: updatedDesc,
+          updated_at: nowIso,
+        })
+        .eq('id', tid);
+    });
 
-    const { error: updErr } = await adminDb
-      .from('cooler_models')
-      .update({
-        description: updatedDesc,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', model_id);
-
-    if (updErr) throw updErr;
+    const updateResults = await Promise.all(updatePromises);
+    const firstErr = updateResults.find((r) => r.error)?.error;
+    if (firstErr) throw firstErr;
 
     invalidateCache('models_', 'bom_', 'raw_materials_', 'prod_', 'stock_');
 
@@ -293,9 +410,12 @@ export async function PUT(request) {
       success: true,
       message:
         cleanBom.length === 0
-          ? `Cleared BOM for ${targetModel.name} (${targetModel.code}).`
-          : `Saved ${cleanBom.length} BOM component(s) for ${targetModel.name} (${targetModel.code}).`,
+          ? `Cleared BOM for ${targetIds.length} model(s).`
+          : targetIds.length > 1
+          ? `Saved ${cleanBom.length} BOM part(s) & synced to all ${targetIds.length} brand variant models (${primaryModel.code} + ${targetIds.length - 1} sibling${targetIds.length > 2 ? 's' : ''})!`
+          : `Saved ${cleanBom.length} BOM component(s) for ${primaryModel.name} (${primaryModel.code}).`,
       model_id,
+      updated_model_ids: targetIds,
       bom_items: cleanBom,
     });
   } catch (error) {

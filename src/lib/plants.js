@@ -704,3 +704,65 @@ export function normalizeBrandQrData(model, brandOverride = '') {
   return stored;
 }
 
+const KNOWN_BRAND_WORD_RE = /^(?:jospo|jopso|jsp|turbocare|turbo|tbc|globeam|glbm|neelkamal|nk|agrim|agm)$/i;
+
+/**
+ * Strip brand prefixes/words to identify the underlying physical cooler model family
+ * so BOM setups can be shared or synced across OEM brand variants (e.g., Jospo vs Turbocare vs Neelkamal).
+ */
+export function resolveBaseModelFamily(model) {
+  const brandPrefix = resolveModelBrandPrefix(model);
+  const rawName = String(model?.name || '').trim();
+  const rawCode = String(model?.code || '').trim();
+
+  // Build readable brand-stripped display name
+  let words = (rawName || rawCode)
+    .replace(/[-_]+/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+
+  // Drop leading brand token(s)
+  while (words.length > 1) {
+    const cleanW = words[0].replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+    if (
+      KNOWN_BRAND_WORD_RE.test(cleanW) ||
+      (brandPrefix && brandPrefix !== 'JOSPO' && cleanW === brandPrefix)
+    ) {
+      words = words.slice(1);
+      if (cleanW === 'TURBO' && words.length > 1 && /^CARE$/i.test(words[0])) {
+        words = words.slice(1);
+      }
+      continue;
+    }
+    break;
+  }
+  // Drop trailing brand token(s) if someone named a model like "Icecool 55 NCG WG Turbocare"
+  while (words.length > 1) {
+    const cleanTail = words[words.length - 1].replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+    if (
+      KNOWN_BRAND_WORD_RE.test(cleanTail) ||
+      (brandPrefix && brandPrefix !== 'JOSPO' && cleanTail === brandPrefix)
+    ) {
+      words = words.slice(0, -1);
+      continue;
+    }
+    break;
+  }
+  // Drop trailing "(TurBo)" or standalone brand noise at start already handled; keep rest clean
+  const strippedReadable = words.join(' ').trim() || rawCode || rawName;
+
+  // Canonical key from stripped name + code fallback
+  const nameAlnum = words.join('').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const codeAlnum = stripLeadingBrandToken(rawCode, brandPrefix);
+  let baseKey = nameAlnum || codeAlnum || String(rawName || rawCode).toUpperCase().replace(/[^A-Z0-9]/g, '');
+  // Normalize "55LNCGWG" vs "55NCGWG" spec typos
+  baseKey = baseKey.replace(/(\d+)L(?=(?:NCG|CG|WG|DG|W|D))/g, '$1');
+
+  return {
+    baseKey: baseKey || String(model?.id || 'UNKNOWN'),
+    displayName: strippedReadable.toUpperCase(),
+    brandPrefix,
+  };
+}
+
+

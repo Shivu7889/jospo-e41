@@ -1,26 +1,63 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
-import { resolveModelManufacturingPlant, extractModelBom } from '@/lib/plants';
+import {
+  resolveModelManufacturingPlant,
+  extractModelBom,
+  resolveBaseModelFamily,
+} from '@/lib/plants';
+
+function serializeBomCanonical(bomList = []) {
+  return [...(bomList || [])]
+    .map((b) => `${b.material_id}:${Number(b.qty_per_unit || 0)}`)
+    .sort()
+    .join('|');
+}
 
 export default function BomEditorModal({
   model,
   allModels = [],
+  initialSyncModelIds = null,
   onClose,
   onSaved,
   showToast,
 }) {
   const modelPlant = model ? resolveModelManufacturingPlant(model) : 'E41 G2';
+  const targetFamily = useMemo(() => (model ? resolveBaseModelFamily(model) : null), [model]);
+
   const [materials, setMaterials] = useState([]);
   const [loadingMats, setLoadingMats] = useState(true);
   const [rows, setRows] = useState([]);
   const [copySourceModelId, setCopySourceModelId] = useState('');
+  const [selectedSyncIds, setSelectedSyncIds] = useState([]);
+  const [showOtherModelsPicker, setShowOtherModelsPicker] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  const samePlantOtherModels = useMemo(() => {
+    if (!model) return [];
+    return (allModels || []).filter(
+      (m) => m && m.id !== model.id && resolveModelManufacturingPlant(m) === modelPlant
+    );
+  }, [allModels, model, modelPlant]);
+
+  const siblingBrandVariants = useMemo(() => {
+    if (!model || !targetFamily) return [];
+    return samePlantOtherModels.filter(
+      (m) => resolveBaseModelFamily(m).baseKey === targetFamily.baseKey
+    );
+  }, [samePlantOtherModels, model, targetFamily]);
+
+  const extraPlantModels = useMemo(() => {
+    const sibIds = new Set(siblingBrandVariants.map((m) => m.id));
+    return samePlantOtherModels.filter((m) => !sibIds.has(m.id));
+  }, [samePlantOtherModels, siblingBrandVariants]);
 
   useEffect(() => {
     if (!model) return;
     const initialBom = extractModelBom(model);
+    const primarySig = serializeBomCanonical(initialBom);
+
     setRows(
       initialBom.length > 0
         ? initialBom.map((b, idx) => ({
@@ -31,6 +68,21 @@ export default function BomEditorModal({
         : [{ key: `bom-0-${Date.now()}`, material_id: '', qty_per_unit: '1' }]
     );
     setCopySourceModelId('');
+    setShowOtherModelsPicker(false);
+
+    if (Array.isArray(initialSyncModelIds)) {
+      setSelectedSyncIds(initialSyncModelIds.filter((id) => id && id !== model.id));
+    } else {
+      // Auto-select brand variants that either have no BOM yet or already share the exact same recipe
+      const autoIds = siblingBrandVariants
+        .filter((sib) => {
+          const sibBom = extractModelBom(sib);
+          if (sibBom.length === 0) return true;
+          return primarySig && serializeBomCanonical(sibBom) === primarySig;
+        })
+        .map((sib) => sib.id);
+      setSelectedSyncIds(autoIds);
+    }
 
     let active = true;
     const loadMaterials = async () => {
@@ -51,15 +103,17 @@ export default function BomEditorModal({
     return () => {
       active = false;
     };
-  }, [model, modelPlant, showToast]);
+  }, [model, modelPlant, showToast, initialSyncModelIds, siblingBrandVariants]);
 
   if (!model) return null;
 
-  const samePlantModelsWithBom = (allModels || []).filter((m) => {
-    if (!m || m.id === model.id) return false;
-    if (resolveModelManufacturingPlant(m) !== modelPlant) return false;
-    return extractModelBom(m).length > 0;
-  });
+  const samePlantModelsWithBom = samePlantOtherModels.filter((m) => extractModelBom(m).length > 0);
+
+  const toggleSyncId = (id) => {
+    setSelectedSyncIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
 
   const handleCopyBom = (sourceId) => {
     setCopySourceModelId(sourceId);
@@ -117,6 +171,7 @@ export default function BomEditorModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           model_id: model.id,
+          apply_to_model_ids: selectedSyncIds,
           bom_items: cleaned,
         }),
       });
@@ -125,7 +180,7 @@ export default function BomEditorModal({
         throw new Error(json.error || 'Failed to save BOM');
       }
       showToast?.(json.message || 'BOM saved successfully', 'success');
-      onSaved?.(model.id, cleaned);
+      onSaved?.(json.updated_model_ids || [model.id], cleaned);
       onClose?.();
     } catch (err) {
       showToast?.(err.message || 'Failed to save BOM', 'error');
@@ -144,8 +199,8 @@ export default function BomEditorModal({
               🧩 Bill of Materials (BOM) — {model.name}
             </h3>
             <p className="text-xs text-gray-500 mt-0.5">
-              Per 1 unit of <span className="font-mono font-bold text-gray-700">{model.code}</span> ({modelPlant} Plant)
-              • Auto-deducts on production entry
+              Base Model: <span className="font-bold text-gray-800">{targetFamily?.displayName || model.name}</span> •{' '}
+              <span className="font-mono font-bold text-gray-700">{model.code}</span> ({modelPlant} Plant)
             </p>
           </div>
           <button
@@ -254,6 +309,116 @@ export default function BomEditorModal({
             </div>
           )}
 
+          {/* Brand Variants & Other Models Multi-Sync Section */}
+          {(siblingBrandVariants.length > 0 || extraPlantModels.length > 0) && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold text-emerald-950">
+                    🔗 Also Apply Same BOM to Other Brand Variants
+                  </div>
+                  <p className="text-[11px] text-emerald-800">
+                    Same physical model different brand names — 1 save updates all checked brands together!
+                  </p>
+                </div>
+                {siblingBrandVariants.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const allSibIds = siblingBrandVariants.map((s) => s.id);
+                      const allChecked = allSibIds.every((id) => selectedSyncIds.includes(id));
+                      setSelectedSyncIds((prev) =>
+                        allChecked
+                          ? prev.filter((id) => !allSibIds.includes(id))
+                          : Array.from(new Set([...prev, ...allSibIds]))
+                      );
+                    }}
+                    className="text-[11px] font-bold text-emerald-800 underline shrink-0"
+                  >
+                    {siblingBrandVariants.every((s) => selectedSyncIds.includes(s.id))
+                      ? 'Uncheck Brands'
+                      : 'Check All Brands'}
+                  </button>
+                )}
+              </div>
+
+              {siblingBrandVariants.length > 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {siblingBrandVariants.map((sib) => {
+                    const sibBom = extractModelBom(sib);
+                    const fam = resolveBaseModelFamily(sib);
+                    const checked = selectedSyncIds.includes(sib.id);
+                    return (
+                      <label
+                        key={sib.id}
+                        className={`flex items-center justify-between gap-2 p-2 rounded-lg border text-xs cursor-pointer transition-colors ${
+                          checked
+                            ? 'bg-white border-emerald-400 text-gray-900 shadow-xs'
+                            : 'bg-white/60 border-gray-200 text-gray-600'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleSyncId(sib.id)}
+                            className="rounded text-emerald-600"
+                          />
+                          <span className="truncate font-semibold" title={sib.name}>
+                            {sib.name}
+                          </span>
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 text-[10px] font-bold shrink-0">
+                          {fam.brandPrefix}
+                          {sibBom.length === 0 ? ' • Empty' : ''}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-[11px] text-emerald-800/80 italic">
+                  No auto-detected brand siblings found at {modelPlant}.
+                </p>
+              )}
+
+              {extraPlantModels.length > 0 && (
+                <div className="pt-1 border-t border-emerald-200/70">
+                  <button
+                    type="button"
+                    onClick={() => setShowOtherModelsPicker((p) => !p)}
+                    className="text-[11px] font-bold text-indigo-800 hover:underline"
+                  >
+                    {showOtherModelsPicker
+                      ? '▼ Hide Other Models'
+                      : `▶ + Apply to Other Models at ${modelPlant} (${extraPlantModels.length})`}
+                  </button>
+                  {showOtherModelsPicker && (
+                    <div className="mt-2 max-h-36 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {extraPlantModels.map((om) => {
+                        const checked = selectedSyncIds.includes(om.id);
+                        return (
+                          <label
+                            key={om.id}
+                            className="flex items-center gap-2 p-1.5 rounded-lg bg-white border border-gray-200 text-[11px] cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleSyncId(om.id)}
+                              className="rounded text-indigo-600"
+                            />
+                            <span className="truncate font-medium">{om.name}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="flex items-center justify-between pt-3 border-t border-gray-100">
             <button
               type="button"
@@ -275,7 +440,11 @@ export default function BomEditorModal({
                 disabled={saving || loadingMats}
                 className="btn-primary text-xs py-2 px-5"
               >
-                {saving ? 'Saving BOM...' : '💾 Save Model BOM'}
+                {saving
+                  ? 'Saving BOM...'
+                  : selectedSyncIds.length > 0
+                  ? `💾 Save & Sync (${selectedSyncIds.length + 1} Models)`
+                  : '💾 Save Model BOM'}
               </button>
             </div>
           </div>

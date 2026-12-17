@@ -15,6 +15,7 @@ import {
   ALL_PLANTS_ID,
   DEFAULT_PLANT_ID,
   normalizePlant,
+  resolveBaseModelFamily,
 } from '@/lib/plants';
 
 const BomEditorModal = dynamic(() => import('@/components/BomEditorModal'), { ssr: false });
@@ -133,7 +134,10 @@ export default function RawMaterialPage() {
   const [bomModels, setBomModels] = useState([]);
   const [loadingBom, setLoadingBom] = useState(false);
   const [editingBomModel, setEditingBomModel] = useState(null);
+  const [editingBomSyncIds, setEditingBomSyncIds] = useState(null);
   const [bomSearchQuery, setBomSearchQuery] = useState('');
+  const [bomViewMode, setBomViewMode] = useState('grouped'); // 'grouped' | 'individual'
+  const [syncingBomVariants, setSyncingBomVariants] = useState(false);
 
   const reqIdRef = useRef(0);
 
@@ -297,9 +301,113 @@ export default function RawMaterialPage() {
       (m) =>
         m.name?.toLowerCase().includes(q) ||
         m.code?.toLowerCase().includes(q) ||
+        m.base_name?.toLowerCase().includes(q) ||
         m.manufacturing_plant?.toLowerCase().includes(q)
     );
   }, [bomModels, bomSearchQuery]);
+
+  const bomFamilyGroups = useMemo(() => {
+    const groupMap = new Map();
+    for (const m of filteredBomModels) {
+      const fam = m.base_key ? { baseKey: m.base_key, displayName: m.base_name, brandPrefix: m.brand_prefix } : resolveBaseModelFamily(m);
+      const plant = m.manufacturing_plant || DEFAULT_PLANT_ID;
+      const gKey = `${fam.baseKey}::${plant}`;
+      if (!groupMap.has(gKey)) {
+        groupMap.set(gKey, {
+          key: gKey,
+          baseKey: fam.baseKey,
+          displayName: fam.displayName || m.name,
+          plant,
+          variants: [],
+        });
+      }
+      groupMap.get(gKey).variants.push({
+        ...m,
+        brandPrefix: fam.brandPrefix,
+      });
+    }
+    return Array.from(groupMap.values()).map((grp) => {
+      const configured = grp.variants.filter((v) => (v.bom_items?.length || 0) > 0);
+      const unconfigured = grp.variants.filter((v) => (v.bom_items?.length || 0) === 0);
+      const primaryVariant = configured[0] || grp.variants[0];
+      const sigs = new Set(
+        configured.map((v) =>
+          [...v.bom_items]
+            .map((b) => `${b.material_id}:${Number(b.qty_per_unit)}`)
+            .sort()
+            .join('|')
+        )
+      );
+      return {
+        ...grp,
+        primaryVariant,
+        configuredCount: configured.length,
+        missingCount: unconfigured.length,
+        hasDivergence: sigs.size > 1,
+        sharedBom: primaryVariant?.bom_items || [],
+      };
+    });
+  }, [filteredBomModels]);
+
+  const totalMissingBrandVariants = useMemo(
+    () =>
+      bomFamilyGroups.reduce(
+        (sum, g) => sum + (g.configuredCount > 0 && g.missingCount > 0 ? g.missingCount : 0),
+        0
+      ),
+    [bomFamilyGroups]
+  );
+
+  const handleAutoSyncMissingBrands = async () => {
+    setSyncingBomVariants(true);
+    try {
+      const res = await fetch('/api/bom', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'sync_missing_variants',
+          plant: resolvedPlant || ALL_PLANTS_ID,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Failed to sync brand variants');
+      }
+      showToast(json.message || 'Synced brand variants', 'success');
+      await fetchBomData();
+    } catch (err) {
+      showToast(err.message || 'Failed to sync BOM variants', 'error');
+    } finally {
+      setSyncingBomVariants(false);
+    }
+  };
+
+  const handleSyncGroupNow = async (grp) => {
+    if (!grp?.primaryVariant || !grp.sharedBom?.length) return;
+    setSyncingBomVariants(true);
+    try {
+      const res = await fetch('/api/bom', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model_id: grp.primaryVariant.id,
+          apply_to_model_ids: grp.variants.map((v) => v.id),
+          bom_items: grp.sharedBom.map((b) => ({
+            material_id: b.material_id,
+            qty_per_unit: b.qty_per_unit,
+          })),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) throw new Error(json.error || 'Sync failed');
+      showToast(`Synced ${grp.displayName} BOM across all ${grp.variants.length} brand variants!`, 'success');
+      await fetchBomData();
+    } catch (err) {
+      showToast(err.message || 'Failed to sync group', 'error');
+    } finally {
+      setSyncingBomVariants(false);
+    }
+  };
 
   const handleRowChange = (index, field, value) => {
     setRows((prev) => prev.map((r, i) => (i === index ? { ...r, [field]: value } : r)));
@@ -1476,22 +1584,56 @@ export default function RawMaterialPage() {
         {/* TAB 3: MODEL BOM SETUP */}
         {activeTab === 'bom' && (
           <div className="card border border-gray-200 shadow-sm space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-gray-100 pb-3">
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 border-b border-gray-100 pb-3">
               <div>
                 <h2 className="text-base font-bold text-gray-900">
                   🧩 Cooler Model BOM (Bill of Materials) Recipes
                 </h2>
                 <p className="text-xs text-gray-500">
-                  Link components required per 1 produced unit. Whenever production is entered, components auto-deduct!
+                  Same physical models across different brands (Jospo, Turbocare, Neelkamal, Globeam) are grouped — configure once and auto-sync all brand names!
                 </p>
               </div>
-              <input
-                type="text"
-                value={bomSearchQuery}
-                onChange={(e) => setBomSearchQuery(e.target.value)}
-                placeholder="🔍 Search model name or code..."
-                className="input-field text-xs sm:w-64"
-              />
+              <div className="flex flex-wrap items-center gap-2">
+                {totalMissingBrandVariants > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleAutoSyncMissingBrands}
+                    disabled={syncingBomVariants}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs"
+                  >
+                    {syncingBomVariants
+                      ? 'Syncing...'
+                      : `⚡ Auto-Sync ${totalMissingBrandVariants} Missing Brand(s)`}
+                  </button>
+                )}
+                <div className="inline-flex bg-gray-100 p-1 rounded-lg text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setBomViewMode('grouped')}
+                    className={`px-2.5 py-1 rounded-md ${
+                      bomViewMode === 'grouped' ? 'bg-white text-gray-900 shadow-xs' : 'text-gray-600'
+                    }`}
+                  >
+                    🧩 Base Model Groups ({bomFamilyGroups.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBomViewMode('individual')}
+                    className={`px-2.5 py-1 rounded-md ${
+                      bomViewMode === 'individual' ? 'bg-white text-gray-900 shadow-xs' : 'text-gray-600'
+                    }`}
+                  >
+                    📋 All Individual ({filteredBomModels.length})
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={bomSearchQuery}
+                  onChange={(e) => setBomSearchQuery(e.target.value)}
+                  placeholder="🔍 Search model / brand..."
+                  className="input-field text-xs sm:w-56"
+                />
+              </div>
             </div>
 
             {loadingBom ? (
@@ -1501,6 +1643,127 @@ export default function RawMaterialPage() {
             ) : filteredBomModels.length === 0 ? (
               <div className="py-10 text-center text-xs text-gray-500">
                 No models found for {resolvedPlant}.
+              </div>
+            ) : bomViewMode === 'grouped' ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {bomFamilyGroups.map((grp) => (
+                  <div
+                    key={grp.key}
+                    className="rounded-2xl border border-gray-200 bg-white p-4 flex flex-col justify-between space-y-3 hover:shadow-sm transition-shadow"
+                  >
+                    <div className="space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <h3 className="text-sm font-extrabold text-gray-900 truncate">
+                            {grp.displayName}
+                          </h3>
+                          <span className="text-xs font-semibold text-gray-500">
+                            🏭 {grp.plant} • {grp.variants.length}{' '}
+                            {grp.variants.length === 1 ? 'Brand Model' : 'Brand Variants'}
+                          </span>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${
+                            grp.configuredCount === grp.variants.length
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : grp.configuredCount > 0
+                              ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                              : 'bg-amber-50 text-amber-800 border-amber-200'
+                          }`}
+                        >
+                          {grp.configuredCount === grp.variants.length
+                            ? grp.sharedBom.length > 0
+                              ? `${grp.sharedBom.length} parts • All synced`
+                              : 'All empty'
+                            : grp.configuredCount > 0
+                            ? `${grp.configuredCount}/${grp.variants.length} synced`
+                            : 'No BOM set'}
+                        </span>
+                      </div>
+
+                      {/* Brand Variant Chips (click any individual chip to customize just that brand if needed) */}
+                      <div className="flex flex-wrap gap-1.5">
+                        {grp.variants.map((v) => {
+                          const hasBom = (v.bom_items?.length || 0) > 0;
+                          return (
+                            <button
+                              key={v.id}
+                              type="button"
+                              onClick={() => {
+                                setEditingBomModel(v);
+                                setEditingBomSyncIds([]);
+                              }}
+                              title={`Click to customize ${v.name} (${v.code}) individually`}
+                              className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-colors ${
+                                hasBom
+                                  ? 'bg-emerald-50 text-emerald-900 border-emerald-200 hover:bg-emerald-100'
+                                  : 'bg-gray-50 text-gray-600 border-gray-200 hover:bg-amber-50'
+                              }`}
+                            >
+                              {v.brandPrefix}: {v.code} {hasBom ? '✓' : '• Empty'}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {grp.hasDivergence && (
+                        <div className="text-[10px] font-semibold text-indigo-700 bg-indigo-50 px-2.5 py-1 rounded-lg border border-indigo-200">
+                          ℹ️ Custom BOM differences exist between brands — click a brand badge above to edit individually.
+                        </div>
+                      )}
+
+                      {grp.sharedBom?.length > 0 ? (
+                        <div className="bg-gray-50 rounded-xl p-2.5 space-y-1 border border-gray-100">
+                          {grp.sharedBom.map((b, i) => (
+                            <div key={i} className="flex items-center justify-between text-xs">
+                              <span className="text-gray-700 truncate pr-2">{b.material_name}</span>
+                              <span className="font-mono font-bold text-gray-900 shrink-0">
+                                {b.qty_per_unit} {b.unit} / unit
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-xs text-gray-400 italic py-1.5">
+                          No parts linked yet — click below to set BOM once for {grp.variants.length === 1 ? 'this model' : `all ${grp.variants.length} brands`}.
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingBomModel(grp.primaryVariant);
+                          setEditingBomSyncIds(
+                            grp.variants
+                              .filter((v) => v.id !== grp.primaryVariant.id)
+                              .map((v) => v.id)
+                          );
+                        }}
+                        className="flex-1 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-xs font-bold transition-colors"
+                      >
+                        🧩{' '}
+                        {grp.variants.length > 1
+                          ? `${grp.configuredCount > 0 ? 'Edit' : 'Setup'} BOM (All ${grp.variants.length} Brands)`
+                          : grp.configuredCount > 0
+                          ? 'Edit BOM Recipe'
+                          : 'Setup BOM Recipe'}
+                      </button>
+                      {grp.configuredCount > 0 && grp.missingCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleSyncGroupNow(grp)}
+                          disabled={syncingBomVariants}
+                          className="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0"
+                          title="Copy configured BOM to empty brand variants in this group"
+                        >
+                          ⚡ Sync ({grp.missingCount})
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1548,7 +1811,10 @@ export default function RawMaterialPage() {
 
                     <button
                       type="button"
-                      onClick={() => setEditingBomModel(m)}
+                      onClick={() => {
+                        setEditingBomModel(m);
+                        setEditingBomSyncIds(null);
+                      }}
                       className="w-full py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-xs font-bold transition-colors"
                     >
                       🧩 {m.bom_items?.length > 0 ? 'Edit BOM Recipe' : 'Setup BOM Recipe'}
@@ -1950,8 +2216,12 @@ export default function RawMaterialPage() {
         <BomEditorModal
           model={editingBomModel}
           allModels={bomModels}
+          initialSyncModelIds={editingBomSyncIds}
           showToast={showToast}
-          onClose={() => setEditingBomModel(null)}
+          onClose={() => {
+            setEditingBomModel(null);
+            setEditingBomSyncIds(null);
+          }}
           onSaved={() => {
             fetchBomData();
           }}

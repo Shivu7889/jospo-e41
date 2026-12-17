@@ -6,6 +6,7 @@ import {
   formatModelDescription,
   extractPadsPerSilli,
   extractModelBom,
+  resolveBaseModelFamily,
   isModelManufacturableAtPlant,
   isModelVisibleInPlantStock,
   isRawMaterialModel,
@@ -205,11 +206,57 @@ export async function POST(request) {
       pads_per_silli !== undefined && pads_per_silli !== null && Number(pads_per_silli) > 0
         ? Number(pads_per_silli)
         : null;
+
+    // Auto-inherit BOM from a matching base physical model (different brand, same model spec & plant) if not explicitly supplied
+    let effectiveBomItems = Array.isArray(body.bom_items) ? body.bom_items : undefined;
+    let inheritedBomFrom = null;
+    if (effectiveBomItems === undefined && body.auto_inherit_bom !== false && assignedPlant !== 'F37') {
+      try {
+        const copySourceId = body.copy_bom_from_model_id || null;
+        let { data: samePlantModels, error: sibErr } = await supabase
+          .from('cooler_models')
+          .select('id, name, code, qr_data, description, manufacturing_plant, is_active')
+          .eq('is_active', true);
+
+        if (sibErr && (sibErr.code === 'PGRST204' || sibErr.message?.includes('manufacturing_plant'))) {
+          const fbSib = await supabase
+            .from('cooler_models')
+            .select('id, name, code, qr_data, description, is_active')
+            .eq('is_active', true);
+          samePlantModels = fbSib.data;
+        }
+
+        const targetFamilyKey = resolveBaseModelFamily({
+          name: trimmedName,
+          code: trimmedCode,
+          qr_data: trimmedQr,
+        }).baseKey;
+
+        const eligibleSiblings = (samePlantModels || []).filter(
+          (m) =>
+            !isRawMaterialModel(m) &&
+            resolveModelManufacturingPlant(m, DEFAULT_PLANT_ID) === assignedPlant &&
+            extractModelBom(m).length > 0
+        );
+
+        const sourceModel = copySourceId
+          ? eligibleSiblings.find((m) => m.id === copySourceId)
+          : eligibleSiblings.find((m) => resolveBaseModelFamily(m).baseKey === targetFamilyKey);
+
+        if (sourceModel) {
+          effectiveBomItems = extractModelBom(sourceModel);
+          inheritedBomFrom = sourceModel.code || sourceModel.name;
+        }
+      } catch (e) {
+        // Non-blocking BOM auto-inheritance fallback
+      }
+    }
+
     const formattedDesc = formatModelDescription(
       description || '',
       assignedPlant,
       parsedPadsPerSilli,
-      Array.isArray(body.bom_items) ? body.bom_items : undefined
+      effectiveBomItems
     );
 
     if (!trimmedName) {
@@ -306,7 +353,10 @@ export async function POST(request) {
     return NextResponse.json(
       {
         success: true,
-        message: `Model ${trimmedCode} created successfully (Assigned to ${assignedPlant}).`,
+        message: inheritedBomFrom
+          ? `Model ${trimmedCode} created (${assignedPlant}) & auto-linked BOM from ${inheritedBomFrom}.`
+          : `Model ${trimmedCode} created successfully (Assigned to ${assignedPlant}).`,
+        inherited_bom_from: inheritedBomFrom,
         model: {
           ...newModel,
           manufacturing_plant: assignedPlant,
