@@ -43,7 +43,7 @@ export default function CoLoadingModal({ dispatch, activePlant, currentPlant: pr
   });
 
   // Track items from prior stops to unload into currentPlant warehouse
-  const [unloadedItems, setUnloadedItems] = useState({}); // model_id -> quantity
+  const [unloadedItems, setUnloadedItems] = useState({}); // `${model_id}::${plantName}` -> quantity
   const [notes, setNotes] = useState('');
 
   // Track synced dispatch ID so background list refreshes don't wipe unsaved co-loading rows
@@ -51,6 +51,9 @@ export default function CoLoadingModal({ dispatch, activePlant, currentPlant: pr
   useEffect(() => {
     if (dispatch?.id && dispatch.id !== syncedDispatchIdRef.current) {
       syncedDispatchIdRef.current = dispatch.id;
+      setUnloadedItems({});
+      setNotes('');
+      setIsFinalStop(true);
       if (plantExistingItems.length > 0) {
         setNewItems(
           plantExistingItems.map((it, idx) => ({
@@ -105,7 +108,8 @@ export default function CoLoadingModal({ dispatch, activePlant, currentPlant: pr
     return (dispatch?.dispatch_items || []).reduce((acc, it) => {
       const p = resolveItemLoadedPlant(it, dispatch);
       if (p !== currentPlant) {
-        const unloaded = Number(unloadedItems[it.model_id]) || 0;
+        const unloadKey = `${it.model_id}::${p}`;
+        const unloaded = Number(unloadedItems[unloadKey] ?? unloadedItems[it.model_id]) || 0;
         return acc + Math.max(0, (Number(it.quantity) || 0) - unloaded);
       }
       return acc;
@@ -254,11 +258,17 @@ export default function CoLoadingModal({ dispatch, activePlant, currentPlant: pr
               quantity: parseInt(it.quantity, 10),
             };
           }),
-          unloaded_items: Object.entries(unloadedItems).map(([model_id, qty]) => ({
-            model_id,
-            quantity: qty,
-            plant: currentPlant,
-          })),
+          unloaded_items: Object.entries(unloadedItems)
+            .filter(([, qty]) => Number(qty) > 0)
+            .map(([compositeKey, qty]) => {
+              const [model_id, from_plant] = compositeKey.split('::');
+              return {
+                model_id,
+                from_plant: from_plant || undefined,
+                quantity: parseInt(qty, 10),
+                plant: currentPlant,
+              };
+            }),
           notes: effectiveNotes,
           is_final_stop: isFinal,
           next_plant: designatedNextPlant,
@@ -357,7 +367,8 @@ export default function CoLoadingModal({ dispatch, activePlant, currentPlant: pr
                     </div>
                     <div className="space-y-1.5">
                       {plantItems.map((it, idx) => {
-                        const unloadedQty = Number(unloadedItems[it.model_id]) || 0;
+                        const unloadKey = `${it.model_id}::${plantName}`;
+                        const unloadedQty = Number(unloadedItems[unloadKey] ?? unloadedItems[it.model_id]) || 0;
                         const netOnTruck = Math.max(0, Number(it.quantity) - unloadedQty);
                         return (
                           <div
@@ -387,10 +398,15 @@ export default function CoLoadingModal({ dispatch, activePlant, currentPlant: pr
                                     Number(it.quantity),
                                     Math.max(0, parseInt(e.target.value, 10) || 0)
                                   );
-                                  setUnloadedItems((prev) => ({
-                                    ...prev,
-                                    [it.model_id]: val,
-                                  }));
+                                  setUnloadedItems((prev) => {
+                                    const next = { ...prev };
+                                    if (val <= 0) {
+                                      delete next[unloadKey];
+                                    } else {
+                                      next[unloadKey] = val;
+                                    }
+                                    return next;
+                                  });
                                 }}
                                 className="w-12 text-center text-xs font-bold bg-white border border-amber-300 rounded px-1 py-0.5"
                               />

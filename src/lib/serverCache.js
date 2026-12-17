@@ -14,18 +14,26 @@ export function getCached(key) {
     cacheStore.delete(key);
     return null;
   }
-  return entry.data;
+  try {
+    return typeof structuredClone === 'function' ? structuredClone(entry.data) : entry.data;
+  } catch {
+    return entry.data;
+  }
 }
 
 export function setCached(key, data, ttlMs = 15000) {
   if (cacheStore.size >= MAX_CACHE_ENTRIES) {
-    // Evict expired first; if still full, reset store
     const now = Date.now();
     for (const [k, v] of cacheStore.entries()) {
       if (v.expiresAt <= now) cacheStore.delete(k);
     }
-    if (cacheStore.size >= MAX_CACHE_ENTRIES) {
-      cacheStore.clear();
+    // Evict oldest 50 FIFO entries instead of wiping entire store
+    let evicted = 0;
+    while (cacheStore.size >= MAX_CACHE_ENTRIES && evicted < 50) {
+      const oldestKey = cacheStore.keys().next().value;
+      if (!oldestKey) break;
+      cacheStore.delete(oldestKey);
+      evicted++;
     }
   }
   cacheStore.set(key, {
@@ -62,7 +70,7 @@ export function isFeatureDisabled(featureKey) {
   return true;
 }
 
-export function markFeatureDisabled(featureKey, ttlMs = 5 * 60 * 1000) {
+export function markFeatureDisabled(featureKey, ttlMs = 60 * 1000) {
   disabledFeatures.set(featureKey, Date.now() + ttlMs);
 }
 

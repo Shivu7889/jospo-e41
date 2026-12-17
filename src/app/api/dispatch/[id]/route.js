@@ -19,7 +19,13 @@ import {
   checkCrossTruckSerialConflicts,
   syncDispatchSerials,
 } from '@/lib/dispatch-server';
-import { normalizePlant, isOwnerUser, resolveTransferStatus } from '@/lib/plants';
+import {
+  normalizePlant,
+  isOwnerUser,
+  resolveTransferStatus,
+  isRawMaterialModel,
+  resolveModelManufacturingPlant,
+} from '@/lib/plants';
 import { createAdminSupabase } from '@/lib/supabase-server';
 import { clearStockCache } from '@/app/api/stock/route';
 import { invalidateCache } from '@/lib/serverCache';
@@ -469,16 +475,35 @@ export async function PUT(request, { params }) {
       const uniqueModelIds = Array.from(new Set(normalizedItems.map((it) => it.model_id)));
       const { data: modelRows, error: modelCheckErr } = await adminDb
         .from('cooler_models')
-        .select('id, code, qr_data')
+        .select('id, code, qr_data, manufacturing_plant, description, is_active')
         .in('id', uniqueModelIds);
 
       if (modelCheckErr) {
         return NextResponse.json({ error: `Failed to verify cooler models: ${modelCheckErr.message}` }, { status: 400 });
       }
+      const modelById = new Map((modelRows || []).map((m) => [m.id, m]));
       const modelCodeById = new Map((modelRows || []).map((m) => [m.id, { code: m.code, qr_data: m.qr_data }]));
       const missingModelId = uniqueModelIds.find((mid) => !modelCodeById.has(mid));
       if (missingModelId) {
         return NextResponse.json({ error: `Invalid cooler model ID: ${missingModelId}` }, { status: 400 });
+      }
+
+      for (const it of normalizedItems) {
+        const m = modelById.get(it.model_id);
+        if (m.is_active === false) {
+          return NextResponse.json({ error: `Model ${m.code} is inactive and cannot be dispatched.` }, { status: 400 });
+        }
+        if (isRawMaterialModel(m)) {
+          return NextResponse.json({ error: `Raw material ${m.code} cannot be dispatched as a cooler.` }, { status: 400 });
+        }
+        const mPlant = resolveModelManufacturingPlant(m);
+        const targetItemPlant = normalizePlant(it.loaded_plant || effectiveFromPlant);
+        if (targetItemPlant === 'F37' && mPlant !== 'F37') {
+          return NextResponse.json({ error: `Non-F37 model ${m.code} cannot be loaded at F37.` }, { status: 400 });
+        }
+        if (targetItemPlant !== 'F37' && mPlant === 'F37') {
+          return NextResponse.json({ error: `F37 honeycomb model ${m.code} cannot be loaded at ${targetItemPlant}.` }, { status: 400 });
+        }
       }
 
       hasSerialPayload = normalizedItems.some(
@@ -534,9 +559,17 @@ export async function PUT(request, { params }) {
           thirdPlant: updateFields.third_plant !== undefined ? updateFields.third_plant : existing.third_plant,
         }
       );
+      if (effectiveFromPlant) {
+        compRemarks = `[Plant: ${effectiveFromPlant}] ${compRemarks}`.trim();
+      }
       const destPlant = destination_plant !== undefined ? destination_plant : (existing.destination_plant || null);
+      const effectiveTransferStatus =
+        updateFields.transfer_status !== undefined
+          ? updateFields.transfer_status
+          : resolveTransferStatus(existing);
       if (destPlant && effectiveType === 'local') {
-        compRemarks = `[DestPlant: ${destPlant}] ${compRemarks}`.trim();
+        const statusTag = effectiveTransferStatus ? `[TransferStatus: ${effectiveTransferStatus}] ` : '';
+        compRemarks = `[DestPlant: ${destPlant}] ${statusTag}${compRemarks}`.trim();
       }
       const prevMeta = parseDispatchErpMeta(existing.remarks);
       const erpMetaTag = formatDispatchErpMeta({
@@ -672,11 +705,20 @@ export async function PUT(request, { params }) {
       }
 
       if (existing.status === 'confirmed') {
-        const { data: prevStockTxs } = await adminDb
+        let { data: prevStockTxs, error: prevTxErr } = await adminDb
           .from('stock_transactions')
           .select('model_id, transaction_type, quantity, reference_id, employee_id, plant, notes')
           .eq('reference_id', id)
           .eq('transaction_type', 'dispatch');
+
+        if (prevTxErr && (prevTxErr.message?.includes('plant') || prevTxErr.code === 'PGRST204' || prevTxErr.code === '42703')) {
+          const fbPrevTxs = await adminDb
+            .from('stock_transactions')
+            .select('model_id, transaction_type, quantity, reference_id, employee_id, notes')
+            .eq('reference_id', id)
+            .eq('transaction_type', 'dispatch');
+          prevStockTxs = fbPrevTxs.data;
+        }
 
         await adminDb
           .from('stock_transactions')
@@ -750,14 +792,14 @@ export async function DELETE(request, { params }) {
     // Verify existing dispatch status
     let { data: existing, error: checkError } = await adminDb
       .from('dispatches')
-      .select('status, vehicle_number, from_location')
+      .select('status, vehicle_number, from_location, destination, destination_plant, dispatch_type, transfer_status, remarks')
       .eq('id', id)
       .single();
 
     if (checkError || !existing) {
       const userCheck = await supabase
         .from('dispatches')
-        .select('status, vehicle_number, from_location')
+        .select('status, vehicle_number, from_location, destination, remarks')
         .eq('id', id)
         .single();
       existing = userCheck.data;
@@ -781,6 +823,17 @@ export async function DELETE(request, { params }) {
       return NextResponse.json(
         { error: `Unauthorized: You can only delete draft dispatches from your assigned plant (${normalizePlant(auth.employee.plant)}).` },
         { status: 403 }
+      );
+    }
+
+    if (
+      existing.status === 'confirmed' &&
+      resolveDispatchType(existing) === 'local' &&
+      resolveTransferStatus(existing) === 'received'
+    ) {
+      return NextResponse.json(
+        { error: 'Cannot delete an inter-plant transfer that has already been received by the destination plant. Use Cancel Dispatch instead so both plants remain auditable.' },
+        { status: 400 }
       );
     }
 

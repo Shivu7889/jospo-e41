@@ -56,26 +56,30 @@ export async function fetchAggregatedStockByPlant(supabase, forceRefresh = false
         setCached(AGG_STOCK_CACHE_KEY, stockMapByPlant, AGG_STOCK_TTL);
         return stockMapByPlant;
       }
-      if (isMissingSchemaError(rpcErr)) {
-        rpcUnavailableUntil = Date.now() + 5 * 60 * 1000;
+      if (rpcErr) {
+        rpcUnavailableUntil = Date.now() + (isMissingSchemaError(rpcErr) ? 60 * 1000 : 15 * 1000);
       }
     } catch {
-      rpcUnavailableUntil = Date.now() + 5 * 60 * 1000;
+      rpcUnavailableUntil = Date.now() + 15 * 1000;
     }
   }
 
-  // 2. Paginated fallback: skips plant column immediately if previously detected missing
+  // 2. Paginated fallback with deterministic id ordering
   const skipPlantCol = isFeatureDisabled('stock_tx_plant');
   let res = await fetchAllPaginated(() =>
     supabase
       .from('stock_transactions')
-      .select(skipPlantCol ? 'model_id, quantity, notes' : 'model_id, quantity, plant, notes')
+      .select(skipPlantCol ? 'id, model_id, quantity, notes' : 'id, model_id, quantity, plant, notes')
+      .order('id', { ascending: true })
   );
 
   if (res.error && isMissingSchemaError(res.error)) {
     markFeatureDisabled('stock_tx_plant');
     res = await fetchAllPaginated(() =>
-      supabase.from('stock_transactions').select('model_id, quantity, notes')
+      supabase
+        .from('stock_transactions')
+        .select('id, model_id, quantity, notes')
+        .order('id', { ascending: true })
     );
   }
 

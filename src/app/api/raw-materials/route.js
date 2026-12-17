@@ -7,6 +7,8 @@ import {
   isRawMaterialModel,
   extractRawMaterialUnit,
   extractRawMaterialMinStock,
+  isOwnerUser,
+  normalizePlant,
 } from '@/lib/plants';
 
 export const dynamic = 'force-dynamic';
@@ -112,6 +114,7 @@ export async function GET(request) {
         .select('id, model_id, transaction_type, quantity, notes, created_at, employee_id, employees(name)')
         .in('model_id', rmIds)
         .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
         .range(offset, offset + 999);
       if (txErr) throw txErr;
       if (!chunk || chunk.length === 0) break;
@@ -357,16 +360,55 @@ export async function POST(request) {
       const matIds = Array.from(new Set(validEntries.map((e) => e.material_id)));
       const { data: matRows, error: matErr } = await db
         .from('cooler_models')
-        .select('id, code, manufacturing_plant, description')
+        .select('id, name, code, manufacturing_plant, description')
         .in('id', matIds);
       if (matErr) throw matErr;
-      const rmSet = new Set((matRows || []).filter((m) => isRawMaterialModel(m)).map((m) => m.id));
-      const invalidId = matIds.find((mid) => !rmSet.has(mid));
+      const rmMap = new Map((matRows || []).filter((m) => isRawMaterialModel(m)).map((m) => [m.id, m]));
+      const invalidId = matIds.find((mid) => !rmMap.has(mid));
       if (invalidId) {
         return NextResponse.json(
           { success: false, error: 'Invalid raw material ID selected.' },
           { status: 400 }
         );
+      }
+
+      // Check current balance before use_stock so usage cannot push stock negative accidentally
+      if (isUse) {
+        const currentStockById = {};
+        matIds.forEach((mid) => { currentStockById[mid] = 0; });
+        let balOffset = 0;
+        while (true) {
+          const { data: balChunk, error: balErr } = await db
+            .from('stock_transactions')
+            .select('id, model_id, quantity')
+            .in('model_id', matIds)
+            .order('id', { ascending: true })
+            .range(balOffset, balOffset + 999);
+          if (balErr) throw balErr;
+          if (!balChunk || balChunk.length === 0) break;
+          balChunk.forEach((t) => {
+            currentStockById[t.model_id] = (currentStockById[t.model_id] || 0) + (Number(t.quantity) || 0);
+          });
+          if (balChunk.length < 1000) break;
+          balOffset += 1000;
+        }
+        const totalUseByMat = {};
+        validEntries.forEach((e) => {
+          totalUseByMat[e.material_id] = (totalUseByMat[e.material_id] || 0) + e.quantity;
+        });
+        for (const [mid, useTotal] of Object.entries(totalUseByMat)) {
+          const available = currentStockById[mid] || 0;
+          if (available - useTotal < 0) {
+            const matName = rmMap.get(mid)?.name || 'Raw Material';
+            return NextResponse.json(
+              {
+                success: false,
+                error: `Insufficient stock for "${matName}": available ${available}, trying to use ${useTotal}. Add stock first.`,
+              },
+              { status: 400 }
+            );
+          }
+        }
       }
 
       const tag = isUse ? '[RM_USE]' : '[RM_IN]';
@@ -426,13 +468,30 @@ export async function PATCH(request) {
     const db = adminDb || supabase;
 
     const body = await request.json();
-    const { id, name, unit = 'pcs', min_stock = 0, notes = '', current_stock } = body;
+    const { id, name, unit, min_stock, notes, current_stock } = body;
 
     if (!id || !String(name || '').trim()) {
       return NextResponse.json({ success: false, error: 'Material ID and name are required' }, { status: 400 });
     }
 
-    const description = buildRawMaterialDescription(unit, min_stock, notes);
+    const { data: existingMat, error: lookupErr } = await db
+      .from('cooler_models')
+      .select('id, name, manufacturing_plant, description')
+      .eq('id', id)
+      .maybeSingle();
+    if (lookupErr) throw lookupErr;
+    if (!existingMat || !isRawMaterialModel(existingMat)) {
+      return NextResponse.json(
+        { success: false, error: 'Forbidden: Target record is not an F37 raw material.' },
+        { status: 403 }
+      );
+    }
+
+    const resolvedUnit = unit !== undefined ? unit : extractRawMaterialUnit(existingMat);
+    const resolvedMin = min_stock !== undefined ? min_stock : extractRawMaterialMinStock(existingMat);
+    const resolvedNotes = notes !== undefined ? notes : cleanRawMaterialNotes(existingMat.description);
+
+    const description = buildRawMaterialDescription(resolvedUnit, resolvedMin, resolvedNotes);
     const { data, error } = await db
       .from('cooler_models')
       .update({
@@ -455,8 +514,9 @@ export async function PATCH(request) {
         while (true) {
           const { data: chunk, error: txFetchErr } = await db
             .from('stock_transactions')
-            .select('quantity')
+            .select('id, quantity')
             .eq('model_id', id)
+            .order('id', { ascending: true })
             .range(offset, offset + 999);
           if (txFetchErr) throw txFetchErr;
           if (!chunk || chunk.length === 0) break;
@@ -562,6 +622,18 @@ export async function DELETE(request) {
       if (!isOwnerOrAdmin) {
         return NextResponse.json(
           { success: false, error: 'Only Admin or Owner can remove a raw material item.' },
+          { status: 403 }
+        );
+      }
+      const { data: targetMat, error: targetErr } = await db
+        .from('cooler_models')
+        .select('id, manufacturing_plant, description')
+        .eq('id', id)
+        .maybeSingle();
+      if (targetErr) throw targetErr;
+      if (!targetMat || !isRawMaterialModel(targetMat)) {
+        return NextResponse.json(
+          { success: false, error: 'Forbidden: Only F37 raw material items can be removed here.' },
           { status: 403 }
         );
       }

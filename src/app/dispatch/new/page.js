@@ -76,7 +76,13 @@ function cleanAlphanumeric(str) {
   return (str || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
-// Detect explicit cooler brand so Jospo, Turbocare, Globeam, Neelkamal, and Agrim never collide
+const GENERIC_SERIES_WORDS = new Set([
+  'icecool', 'neo', 'rolex', 'shine', 'regal', 'glacier', 'cool', 'cooler',
+  'air', 'water', 'desert', 'tower', 'mini', 'super', 'deluxe', 'jumbo',
+  'smart', 'pro', 'plus', 'heavy', 'metal', 'body', 'ncg', 'cg', 'wg', 'dg',
+]);
+
+// Detect explicit cooler brand (known or custom multi-brand) so brands never collide
 function detectBrand(str) {
   if (!str) return null;
   const lower = String(str).toLowerCase();
@@ -100,7 +106,19 @@ function detectBrand(str) {
 }
 
 function getModelBrand(model) {
-  return detectBrand(`${model?.code || ''} ${model?.name || ''} ${model?.qr_data || ''}`) || 'jospo';
+  const known = detectBrand(`${model?.code || ''} ${model?.name || ''} ${model?.qr_data || ''}`);
+  if (known) return known;
+  // Detect custom brand name from first word of model name or qr_data prefix (e.g., "Voltas Icecool 55")
+  const nameWords = String(model?.name || '').trim().toLowerCase().split(/[\s\-_]+/).filter(Boolean);
+  const firstWord = (nameWords[0] || '').replace(/[^a-z]/g, '');
+  if (nameWords.length >= 2 && firstWord.length >= 3 && !GENERIC_SERIES_WORDS.has(firstWord)) {
+    return `custom:${firstWord}`;
+  }
+  const qrHead = String(model?.qr_data || '').split(/[-|]/)[0].trim().toLowerCase().replace(/[^a-z]/g, '');
+  if (qrHead.length >= 3 && !GENERIC_SERIES_WORDS.has(qrHead) && !/\d/.test(qrHead)) {
+    return `custom:${qrHead}`;
+  }
+  return 'jospo';
 }
 
 function stripBrandPrefix(base) {
@@ -298,7 +316,12 @@ function NewDispatchContent() {
       setLinkedPlanId(planIdParam);
       if (vehicleParam) setVehicleNumber(decodeURIComponent(vehicleParam).toUpperCase());
       if (destParam) setDestination(decodeURIComponent(destParam));
-      if (plantParam) setFromLocation(normalizePlant(decodeURIComponent(plantParam)));
+      if (plantParam) {
+        const rawPlant = decodeURIComponent(plantParam);
+        const resolvedPlant = rawPlant === 'MULTI' ? defaultPlant : normalizePlant(rawPlant);
+        setFromLocation(resolvedPlant);
+        loadModelsAndStock(resolvedPlant);
+      }
       if (typeParam) setDispatchType(decodeURIComponent(typeParam));
 
       fetch(`/api/planning?id=${encodeURIComponent(planIdParam)}`)
@@ -310,16 +333,22 @@ function NewDispatchContent() {
         })
         .catch(() => {});
     }
-  }, [planIdParam, vehicleParam, destParam, plantParam, typeParam]);
+  }, [planIdParam, vehicleParam, destParam, plantParam, typeParam, defaultPlant, loadModelsAndStock]);
 
   // Handler to select a plan from today's plans list
   const handleSelectPlan = (plan) => {
+    const targetPlanPlant = !plan.plant || plan.plant === 'MULTI'
+      ? (activePlant && activePlant !== ALL_PLANTS_ID && activePlant !== 'F37'
+          ? activePlant
+          : (plan.distinct_plants?.[0] || DEFAULT_PLANT_ID))
+      : normalizePlant(plan.plant);
     setLinkedPlanId(plan.id);
     setActivePlanData(plan);
     setVehicleNumber(plan.vehicle_number || '');
     setDestination(plan.destination || '');
     setPartyId(null);
-    setFromLocation(normalizePlant(plan.plant || 'E41 G2'));
+    setFromLocation(targetPlanPlant);
+    loadModelsAndStock(targetPlanPlant);
     setDispatchType(plan.dispatch_type || 'party');
     if (plan.driver_phone) {
       setDriverPhone(plan.driver_phone);
@@ -769,6 +798,7 @@ function NewDispatchContent() {
             if (parsed.sealNumber) setSealNumber(parsed.sealNumber);
 
             if (parsed.dispatchType) setDispatchType(parsed.dispatchType);
+            if (parsed.linkedPlanId) setLinkedPlanId(parsed.linkedPlanId);
             if (typeof parsed.isCoLoading === 'boolean') setIsCoLoading(parsed.isCoLoading);
             if (parsed.nextLoadingPlant) setNextLoadingPlant(parsed.nextLoadingPlant);
             if (parsed.scanOperationMode) setScanMode(parsed.scanOperationMode);
@@ -861,6 +891,7 @@ function NewDispatchContent() {
             entryMode,
             scanOperationMode,
             dispatchType,
+            linkedPlanId,
             isCoLoading,
             nextLoadingPlant,
             savedAt: Date.now(),
@@ -900,6 +931,7 @@ function NewDispatchContent() {
     entryMode,
     scanOperationMode,
     dispatchType,
+    linkedPlanId,
     isCoLoading,
     nextLoadingPlant,
     editId,
@@ -1160,8 +1192,21 @@ function NewDispatchContent() {
     const hasAnyBrandModel = (brand) =>
       Boolean(brand) && effectiveCatalog.some((m) => getModelBrand(m) === brand);
 
+    const detectAnyBrand = (val) => {
+      const known = detectBrand(val);
+      if (known) return known;
+      const head = cleanAlphanumeric(String(val || '').split(/[-|]/)[0]);
+      if (head.length >= 3 && !GENERIC_SERIES_WORDS.has(head) && !/\d/.test(head)) {
+        const customCandidate = `custom:${head}`;
+        if (effectiveCatalog.some((m) => getModelBrand(m) === customCandidate)) {
+          return customCandidate;
+        }
+      }
+      return null;
+    };
+
     const findMatchingModel = (modelCandidate, fallbackBrand = null) => {
-      const candBrand = detectBrand(modelCandidate) || fallbackBrand;
+      const candBrand = detectAnyBrand(modelCandidate) || fallbackBrand;
       const enforceBrand = hasAnyBrandModel(candBrand);
       const candStrict = getStrictSignatures(modelCandidate);
       const candAll = getSignatures(modelCandidate);
@@ -1216,7 +1261,7 @@ function NewDispatchContent() {
           const modelPart = parts[modelIdx];
           const serialPart = parts.slice(modelIdx + 1).join('-');
           if (!serialPart) continue;
-          const brandHint = modelIdx > 0 ? detectBrand(parts[0]) : null;
+          const brandHint = modelIdx > 0 ? detectAnyBrand(parts[0]) : null;
           const matched =
             findMatchingModel(modelPart, brandHint) ||
             (brandHint ? findMatchingModel(modelPart, null) : null);
@@ -1273,7 +1318,7 @@ function NewDispatchContent() {
       }
     }
 
-    const inputBrand = detectBrand(clean);
+    const inputBrand = detectAnyBrand(clean);
     const enforceInputBrand = hasAnyBrandModel(inputBrand);
 
     // 3. Exact match check (ONLY true full model QRs without trailing serial number)
@@ -1944,9 +1989,16 @@ function NewDispatchContent() {
         return prev.filter((item) => item.model_id !== existing.model_id);
       }
 
-      // Pop last serial & QR record if present
-      const remainingSerials = (existing.scanned_serials || []).slice(0, -1);
-      const remainingQrs = (existing.scanned_qrs || []).slice(0, -1);
+      // Pop matching serial & QR record (prefer exact serialNumber match)
+      const prevSerials = existing.scanned_serials || [];
+      const prevQrs = existing.scanned_qrs || [];
+      const snIdx = lastScannedModel.serialNumber ? prevSerials.lastIndexOf(lastScannedModel.serialNumber) : -1;
+      const remainingSerials = snIdx >= 0
+        ? [...prevSerials.slice(0, snIdx), ...prevSerials.slice(snIdx + 1)]
+        : prevSerials.slice(0, -1);
+      const remainingQrs = snIdx >= 0 && snIdx < prevQrs.length
+        ? [...prevQrs.slice(0, snIdx), ...prevQrs.slice(snIdx + 1)]
+        : prevQrs.slice(0, -1);
 
       return prev.map((item) =>
         item.model_id === existing.model_id
@@ -2157,19 +2209,24 @@ function NewDispatchContent() {
 
             let nextSerials = item.scanned_serials || [];
             let nextQrs = item.scanned_qrs || [];
-            if (delta < 0 && nextSerials.length > 0) {
-              const removedSerial = nextSerials[nextSerials.length - 1];
-              const removedQr = nextQrs[nextQrs.length - 1];
-              nextSerials = nextSerials.slice(0, -1);
-              if (nextQrs.length > 0) nextQrs = nextQrs.slice(0, -1);
-              scannedUnitIdsRef.current.delete(`${item.model_code}::${removedSerial}`);
-              for (const k of buildUnitUniquenessKeys({
-                modelCode: item.model_code,
-                qrData: removedQr?.qr_data || item.qr_data || '',
-                serialNumber: removedSerial,
-                rawQr: removedQr?.raw_qr || '',
-              })) {
-                scannedUnitIdsRef.current.delete(k);
+            // Preserve verified box serials while manual unverified units still exist (only pop serials if count exceeds nextQty)
+            if (delta < 0 && nextSerials.length > nextQty) {
+              const removedSerials = nextSerials.slice(nextQty);
+              const removedQrs = nextQrs.slice(nextQty);
+              nextSerials = nextSerials.slice(0, nextQty);
+              nextQrs = nextQrs.slice(0, nextQty);
+              for (let i = 0; i < removedSerials.length; i++) {
+                const removedSerial = removedSerials[i];
+                const removedQr = removedQrs[i];
+                scannedUnitIdsRef.current.delete(`${item.model_code}::${removedSerial}`);
+                for (const k of buildUnitUniquenessKeys({
+                  modelCode: item.model_code,
+                  qrData: removedQr?.qr_data || item.qr_data || '',
+                  serialNumber: removedSerial,
+                  rawQr: removedQr?.raw_qr || '',
+                })) {
+                  scannedUnitIdsRef.current.delete(k);
+                }
               }
               setScannedUnitIds(new Set(scannedUnitIdsRef.current));
             }
@@ -2365,15 +2422,18 @@ function NewDispatchContent() {
             invoice_number: invoiceNumber,
             seal_number: sealNumber,
             remarks: getCompiledRemarks(),
-            items: items.map((item) => ({
-              model_id: item.model_id,
-              model_code: item.model_code,
-              qr_data: item.qr_data || '',
-              quantity: parseInt(item.quantity, 10) || 1,
-              loaded_plant: item.loaded_plant || originPlant,
-              scanned_serials: item.scanned_serials || [],
-              scanned_qrs: item.scanned_qrs || [],
-            })),
+            items: items.map((item) => {
+              const qty = Math.max(1, parseInt(item.quantity, 10) || 1);
+              return {
+                model_id: item.model_id,
+                model_code: item.model_code,
+                qr_data: item.qr_data || '',
+                quantity: qty,
+                loaded_plant: item.loaded_plant || originPlant,
+                scanned_serials: (item.scanned_serials || []).slice(0, qty),
+                scanned_qrs: (item.scanned_qrs || []).slice(0, qty),
+              };
+            }),
           }),
         });
 
@@ -2409,14 +2469,17 @@ function NewDispatchContent() {
             eway_bill_no: ewayBillNo,
             invoice_number: invoiceNumber,
             seal_number: sealNumber,
-            items: items.map((item) => ({
-              model_id: item.model_id,
-              model_code: item.model_code,
-              qr_data: item.qr_data || '',
-              quantity: parseInt(item.quantity, 10) || 1,
-              scanned_serials: item.scanned_serials || [],
-              scanned_qrs: item.scanned_qrs || [],
-            })),
+            items: items.map((item) => {
+              const qty = Math.max(1, parseInt(item.quantity, 10) || 1);
+              return {
+                model_id: item.model_id,
+                model_code: item.model_code,
+                qr_data: item.qr_data || '',
+                quantity: qty,
+                scanned_serials: (item.scanned_serials || []).slice(0, qty),
+                scanned_qrs: (item.scanned_qrs || []).slice(0, qty),
+              };
+            }),
             auto_confirm: false,
           }),
         });
@@ -2566,15 +2629,18 @@ function NewDispatchContent() {
             invoice_number: invoiceNumber,
             seal_number: sealNumber,
             remarks: getCompiledRemarks(),
-            items: items.map((item) => ({
-              model_id: item.model_id,
-              model_code: item.model_code,
-              qr_data: item.qr_data || '',
-              quantity: parseInt(item.quantity, 10) || 1,
-              loaded_plant: item.loaded_plant || originPlant,
-              scanned_serials: item.scanned_serials || [],
-              scanned_qrs: item.scanned_qrs || [],
-            })),
+            items: items.map((item) => {
+              const qty = Math.max(1, parseInt(item.quantity, 10) || 1);
+              return {
+                model_id: item.model_id,
+                model_code: item.model_code,
+                qr_data: item.qr_data || '',
+                quantity: qty,
+                loaded_plant: item.loaded_plant || originPlant,
+                scanned_serials: (item.scanned_serials || []).slice(0, qty),
+                scanned_qrs: (item.scanned_qrs || []).slice(0, qty),
+              };
+            }),
           }),
         });
         const putData = await putRes.json();
@@ -2617,14 +2683,17 @@ function NewDispatchContent() {
             eway_bill_no: ewayBillNo,
             invoice_number: invoiceNumber,
             seal_number: sealNumber,
-            items: items.map((item) => ({
-              model_id: item.model_id,
-              model_code: item.model_code,
-              qr_data: item.qr_data || '',
-              quantity: parseInt(item.quantity, 10) || 1,
-              scanned_serials: item.scanned_serials || [],
-              scanned_qrs: item.scanned_qrs || [],
-            })),
+            items: items.map((item) => {
+              const qty = Math.max(1, parseInt(item.quantity, 10) || 1);
+              return {
+                model_id: item.model_id,
+                model_code: item.model_code,
+                qr_data: item.qr_data || '',
+                quantity: qty,
+                scanned_serials: (item.scanned_serials || []).slice(0, qty),
+                scanned_qrs: (item.scanned_qrs || []).slice(0, qty),
+              };
+            }),
             auto_confirm: true,
             plan_id: linkedPlanId || null,
           }),
@@ -2644,12 +2713,14 @@ function NewDispatchContent() {
           sessionStorage.removeItem('jospo_cached_dispatches');
           sessionStorage.removeItem('jospo_dashboard_cache');
           Object.keys(sessionStorage).forEach((k) => {
-            if (k.startsWith('jospo_cached_stock_')) sessionStorage.removeItem(k);
+            if (k.startsWith('jospo_cached_stock_') || k.startsWith('jospo_cached_plans_')) {
+              sessionStorage.removeItem(k);
+            }
           });
         }
       } catch (e) {}
 
-      // Sync linked plan status to completed
+      // Sync linked plan status (keep 'loading' if multi-plant co-loading still has stops remaining)
       if (linkedPlanId) {
         try {
           await fetch('/api/planning', {
@@ -2657,7 +2728,7 @@ function NewDispatchContent() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               id: linkedPlanId,
-              status: 'completed',
+              status: isCoLoad && dispatchType === 'party' ? 'loading' : 'completed',
               linked_dispatch_id: targetDispatchId,
             }),
           });
@@ -3421,13 +3492,17 @@ function NewDispatchContent() {
                       />
                       <input
                         type="text"
-                        placeholder="City / Address"
-                        value={partyAddress || partyCity}
-                        onChange={(e) => {
-                          setPartyAddress(e.target.value);
-                          setPartyCity(e.target.value);
-                        }}
+                        placeholder="Party City"
+                        value={partyCity}
+                        onChange={(e) => setPartyCity(e.target.value)}
                         className="input-field text-xs py-1.5"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Party Address"
+                        value={partyAddress}
+                        onChange={(e) => setPartyAddress(e.target.value)}
+                        className="input-field text-xs py-1.5 sm:col-span-2"
                       />
                     </div>
                   )}
@@ -4400,14 +4475,16 @@ function NewDispatchContent() {
             </button>
 
             <div className="flex items-center space-x-3 w-full sm:w-auto justify-end">
-              <button
-                type="button"
-                onClick={handleSaveAsDraft}
-                disabled={submitting || items.length === 0}
-                className="btn-secondary text-xs py-2.5 px-4 w-full sm:w-auto"
-              >
-                Save as Draft
-              </button>
+              {existingDispatchStatus !== 'confirmed' && (
+                <button
+                  type="button"
+                  onClick={handleSaveAsDraft}
+                  disabled={submitting || items.length === 0}
+                  className="btn-secondary text-xs py-2.5 px-4 w-full sm:w-auto"
+                >
+                  Save as Draft
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setCurrentStep(3)}

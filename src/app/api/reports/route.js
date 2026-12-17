@@ -3,12 +3,15 @@ import { authenticateRequest } from '@/lib/auth';
 import { getTodayIST } from '@/lib/date';
 import { getCached, setCached, isFeatureDisabled, markFeatureDisabled, isMissingSchemaError } from '@/lib/serverCache';
 import { fetchAllPaginated } from '@/lib/stockQuery';
+import { resolveDispatchType } from '@/lib/dispatch';
 import {
   resolvePlantFromRecord,
   resolveDestinationPlant,
   normalizePlant,
   resolveModelManufacturingPlant,
   isModelVisibleInPlantStock,
+  isRawMaterialModel,
+  isOwnerUser,
   ALL_PLANTS_ID,
   cleanPlantRemarks,
 } from '@/lib/plants';
@@ -34,7 +37,7 @@ export async function GET(request) {
   try {
     const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin'] });
     if (auth.error) return auth.error;
-    const { supabase } = auth;
+    const { supabase, employee } = auth;
     const { searchParams } = new URL(request.url);
 
     const type = searchParams.get('type') || 'daily_production';
@@ -42,10 +45,15 @@ export async function GET(request) {
     const [istY, istM] = getTodayIST().split('-').map((v) => parseInt(v, 10));
     const month = parseInt(searchParams.get('month') || String(istM), 10);
     const year = parseInt(searchParams.get('year') || String(istY), 10);
-    const plant = searchParams.get('plant') || '';
+    const requestedPlant = searchParams.get('plant') || '';
+    const canViewAll = isOwnerUser(employee);
+    const plant =
+      !canViewAll && employee?.plant && employee.plant !== ALL_PLANTS_ID
+        ? normalizePlant(employee.plant)
+        : requestedPlant;
     const forceRefresh = searchParams.get('refresh') === 'true';
 
-    const cacheKey = `reports_${searchParams.toString().replace(/&?refresh=true/, '')}`;
+    const cacheKey = `reports_${plant}_${searchParams.toString().replace(/&?refresh=true/, '')}`;
     if (!forceRefresh) {
       const cached = getCached(cacheKey);
       if (cached) {
@@ -55,29 +63,47 @@ export async function GET(request) {
 
     // 1. Daily Production Report
     if (type === 'daily_production') {
-      const { data, error } = await fetchAllPaginated(() =>
+      const dailySelect = `
+        id,
+        quantity,
+        production_date,
+        remarks,
+        created_at,
+        cooler_models (
+          id,
+          name,
+          code,
+          qr_data
+        ),
+        employees (
+          id,
+          name
+        )
+      `;
+      let { data, error } = await fetchAllPaginated(() =>
         supabase
           .from('production_entries')
-          .select(`
-            id,
-            quantity,
-            production_date,
-            remarks,
-            created_at,
-            cooler_models (
-              id,
-              name,
-              code,
-              qr_data
-            ),
-            employees (
-              id,
-              name
-            )
-          `)
+          .select(
+            isFeatureDisabled('prod_plant')
+              ? dailySelect
+              : `plant, contractor_name, ${dailySelect}`
+          )
           .eq('production_date', date)
           .order('created_at', { ascending: false })
       );
+
+      if (error && isMissingSchemaError(error)) {
+        markFeatureDisabled('prod_plant');
+        const fbDaily = await fetchAllPaginated(() =>
+          supabase
+            .from('production_entries')
+            .select(dailySelect)
+            .eq('production_date', date)
+            .order('created_at', { ascending: false })
+        );
+        data = fbDaily.data;
+        error = fbDaily.error;
+      }
 
       if (error) {
         return NextResponse.json({ error: error.message }, { status: 400 });
@@ -195,11 +221,11 @@ export async function GET(request) {
         const originPlant = resolvePlantFromRecord(d);
         const destPlant = resolveDestinationPlant(d);
         const targetPlant = plant && plant !== ALL_PLANTS_ID ? normalizePlant(plant) : null;
-        if (targetPlant && destPlant && destPlant === targetPlant) return;
 
         const cleanRem = cleanPlantRemarks(d.remarks || '');
 
         if (!d.dispatch_items || d.dispatch_items.length === 0) {
+          if (targetPlant && destPlant && destPlant === targetPlant) return;
           if (targetPlant ? originPlant !== targetPlant : originPlant === 'F37') return;
           rows.push({
             dispatch_id: d.id,
@@ -360,7 +386,9 @@ export async function GET(request) {
       (dispData || []).forEach((d) => {
         const originPlant = resolvePlantFromRecord(d);
         const destPlant = resolveDestinationPlant(d);
-        if (targetPlant && destPlant && destPlant === targetPlant) return;
+        const isLocalTransfer = resolveDispatchType(d) === 'local' || (destPlant && destPlant !== originPlant);
+        // In consolidated All-3-Plants summary, internal transfers between E41/D4/C116 cancel out at company level
+        if (!targetPlant && isLocalTransfer && destPlant !== 'F37') return;
 
         let totalDisp = 0;
         (d.dispatch_items || []).forEach((item) => {
@@ -450,9 +478,13 @@ export async function GET(request) {
         txStats[tx.model_id].current_stock += qty;
         if (tx.transaction_type === 'production') {
           txStats[tx.model_id].total_production += qty;
-        } else if (tx.transaction_type === 'dispatch') {
-          txStats[tx.model_id].total_dispatch += Math.abs(qty);
-        } else if (tx.transaction_type === 'adjustment') {
+        } else if (tx.transaction_type === 'dispatch' || tx.transaction_type === 'dispatch_reversal') {
+          txStats[tx.model_id].total_dispatch += -qty;
+        } else if (
+          tx.transaction_type === 'adjustment' ||
+          tx.transaction_type === 'transfer_in' ||
+          tx.transaction_type === 'transfer_out'
+        ) {
           txStats[tx.model_id].total_adjustments += qty;
         }
       });
@@ -521,7 +553,7 @@ export async function GET(request) {
         )
       `;
 
-      const [prodMainRes, modelsRes, contractorsRes] = await Promise.all([
+      let [prodMainRes, modelsRes, contractorsRes] = await Promise.all([
         fetchAllPaginated(() => {
           let q = supabase
             .from('production_entries')
@@ -535,9 +567,16 @@ export async function GET(request) {
           }
           return q;
         }),
-        supabase.from('cooler_models').select('id, name, code, manufacturing_plant, description').order('name'),
+        supabase
+          .from('cooler_models')
+          .select('id, name, code, manufacturing_plant, description, is_active')
+          .eq('is_active', true)
+          .order('name'),
         supabase.from('contractors').select('name, plant').eq('is_active', true),
       ]);
+      if (contractorsRes.error && isMissingSchemaError(contractorsRes.error)) {
+        contractorsRes = await supabase.from('contractors').select('name').eq('is_active', true);
+      }
 
       let { data, error } = prodMainRes;
 
@@ -649,7 +688,7 @@ export async function GET(request) {
         byModel[r.model_code].entry_count += 1;
       });
 
-      const rawCatalogModels = modelsRes?.data || [];
+      const rawCatalogModels = (modelsRes?.data || []).filter((m) => !isRawMaterialModel(m));
       const catalogModels = !targetPlant
         ? rawCatalogModels.filter((m) => resolveModelManufacturingPlant(m) !== 'F37')
         : rawCatalogModels.filter((m) => resolveModelManufacturingPlant(m) === targetPlant);

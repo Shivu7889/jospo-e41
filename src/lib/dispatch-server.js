@@ -252,11 +252,13 @@ export async function checkCrossTruckSerialConflicts(adminDb, serialEntries = []
 
   // Also check matching serial_number rows in case qr_data/raw_qr collides across aliases
   if (!error && serialNumbers.length > 0) {
-    const { data: snConflicts } = await adminDb
+    let { data: snConflicts, error: snErr } = await adminDb
       .from('dispatch_serials')
       .select(`
         unique_key,
         model_code,
+        qr_data,
+        raw_qr,
         serial_number,
         dispatch_id,
         dispatches!inner(id, vehicle_number, destination, dispatch_date, status, remarks)
@@ -265,6 +267,22 @@ export async function checkCrossTruckSerialConflicts(adminDb, serialEntries = []
       .eq('is_active', true)
       .neq('dispatches.status', 'cancelled')
       .limit(500);
+    if (snErr && (snErr.code === 'PGRST204' || snErr.code === '42703' || snErr.message?.includes('qr_data') || snErr.message?.includes('raw_qr'))) {
+      const fbSn = await adminDb
+        .from('dispatch_serials')
+        .select(`
+          unique_key,
+          model_code,
+          serial_number,
+          dispatch_id,
+          dispatches!inner(id, vehicle_number, destination, dispatch_date, status, remarks)
+        `)
+        .in('serial_number', serialNumbers)
+        .eq('is_active', true)
+        .neq('dispatches.status', 'cancelled')
+        .limit(500);
+      snConflicts = fbSn.data;
+    }
     if (Array.isArray(snConflicts) && snConflicts.length > 0) {
       conflicts = [...(conflicts || []), ...snConflicts];
     }
@@ -338,13 +356,26 @@ export async function checkCrossTruckSerialConflicts(adminDb, serialEntries = []
  */
 export async function syncDispatchSerials(adminDb, dispatchId, serialEntries = []) {
   try {
+    // Snapshot prior serials first so we can restore them if inserting replacements fails
+    const { data: prevRows, error: snapErr } = await adminDb
+      .from('dispatch_serials')
+      .select('*')
+      .eq('dispatch_id', dispatchId);
+
+    if (snapErr && (snapErr.code === '42P01' || snapErr.message?.includes('does not exist'))) {
+      return { tableMissing: true };
+    }
+
     const { error: delErr } = await adminDb
       .from('dispatch_serials')
       .delete()
       .eq('dispatch_id', dispatchId);
 
-    if (delErr && (delErr.code === '42P01' || delErr.message?.includes('does not exist'))) {
-      return { tableMissing: true };
+    if (delErr) {
+      if (delErr.code === '42P01' || delErr.message?.includes('does not exist')) {
+        return { tableMissing: true };
+      }
+      return { error: delErr.message };
     }
 
     if (serialEntries.length === 0) return { success: true };
@@ -385,6 +416,10 @@ export async function syncDispatchSerials(adminDb, dispatchId, serialEntries = [
     if (insErr) {
       if (insErr.code === '42P01' || insErr.message?.includes('does not exist')) {
         return { tableMissing: true };
+      }
+      if (Array.isArray(prevRows) && prevRows.length > 0) {
+        const restoreRows = prevRows.map(({ id: _rowId, created_at: _cAt, ...rest }) => rest);
+        await adminDb.from('dispatch_serials').insert(restoreRows);
       }
       return { error: insErr.message };
     }

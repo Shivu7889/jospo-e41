@@ -58,9 +58,9 @@ export const DEFAULT_PLANT_ID = 'E41 G2';
 
 /**
  * Manufacturing plants where Inbound Stock Transfer receipt & tracking is active.
- * Currently disabled across all plants until multi-plant receiving terminals are set up.
+ * Enabled across the 3 main cooler facilities (F37 remains independent).
  */
-export const INBOUND_ENABLED_PLANTS = [];
+export const INBOUND_ENABLED_PLANTS = ['E41 G2', 'D4', 'C116'];
 
 export function isInboundEnabledForPlant(plantId) {
   if (INBOUND_ENABLED_PLANTS.length === 0) return false;
@@ -71,13 +71,14 @@ export function isInboundEnabledForPlant(plantId) {
 }
 
 /**
- * Matches an explicit plant string into 'E41 G2' | 'D4' | 'C116' | 'F37' | 'ALL', or returns null if unrecognized.
+ * Matches an explicit plant string into 'E41 G2' | 'D4' | 'C116' | 'F37' | 'F37_RM' | 'ALL', or returns null if unrecognized.
  */
 export function matchExplicitPlant(plantStr) {
   if (!plantStr) return null;
   const str = String(plantStr).trim().toUpperCase();
   if (!str) return null;
   if (str === 'ALL') return ALL_PLANTS_ID;
+  if (str === 'F37_RM') return 'F37_RM';
   if (str.includes('F37') || str.includes('F-37') || str.includes('HONEYCOMB')) return 'F37';
   if (str.includes('D4')) return 'D4';
   if (str.includes('C116') || str.includes('C-116')) return 'C116';

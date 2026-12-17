@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
 import { clearStockCache } from '@/app/api/stock/route';
-import { normalizePlant, isOwnerUser, DEFAULT_PLANT_ID } from '@/lib/plants';
+import { normalizePlant, isOwnerUser, isRawMaterialModel, DEFAULT_PLANT_ID, ALL_PLANTS_ID } from '@/lib/plants';
 import { fetchAllPaginated } from '@/lib/stockQuery';
 
 export const dynamic = 'force-dynamic';
@@ -46,20 +46,39 @@ export async function POST(request) {
       );
     }
 
-    const targetPlant = plant
+    const requestedPlant = plant
       ? normalizePlant(plant)
       : (normalizePlant(employee.plant) || DEFAULT_PLANT_ID);
+    if (requestedPlant === ALL_PLANTS_ID) {
+      return NextResponse.json(
+        { error: 'Please select a specific facility (E41 G2, D4, C116, or F37) for stock adjustment.' },
+        { status: 400 }
+      );
+    }
+    if (!isOwner && employee.plant && employee.plant !== ALL_PLANTS_ID && requestedPlant !== normalizePlant(employee.plant)) {
+      return NextResponse.json(
+        { error: `Unauthorized: You can only adjust stock for ${normalizePlant(employee.plant)} plant.` },
+        { status: 403 }
+      );
+    }
+    const targetPlant = requestedPlant;
     const netDelta = adjustment_type === 'add' ? qty : -qty;
 
-    // Verify model exists
+    // Verify model exists, is active, and is not a raw material item
     const { data: model, error: modelErr } = await supabase
       .from('cooler_models')
-      .select('id, name, code')
+      .select('id, name, code, is_active, manufacturing_plant, description')
       .eq('id', model_id)
       .single();
 
     if (modelErr || !model) {
       return NextResponse.json({ error: 'Cooler model not found' }, { status: 404 });
+    }
+    if (!model.is_active || isRawMaterialModel(model)) {
+      return NextResponse.json(
+        { error: 'Inactive or raw-material models cannot be adjusted here.' },
+        { status: 400 }
+      );
     }
 
     // Check plant holding if deducting (paginated to prevent 1000-row limit)

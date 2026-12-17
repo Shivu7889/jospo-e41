@@ -100,10 +100,9 @@ export default function AdminPage() {
   // Confirmation Modal for Adjustment
   const [showConfirmAdjustmentModal, setShowConfirmAdjustmentModal] = useState(false);
 
-  // 1. Fetch Employees via cached /api/admin/users endpoint
+  // 1. Fetch Employees via cached /api/admin/users endpoint (without employees.length dep causing double-fetch)
   const fetchEmployees = useCallback(async (forceRefresh = false) => {
     try {
-      if (employees.length === 0) setLoadingUsers(true);
       const res = await fetch(`/api/admin/users${forceRefresh ? '?refresh=true' : ''}`);
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Failed to load employees');
@@ -121,7 +120,7 @@ export default function AdminPage() {
     } finally {
       setLoadingUsers(false);
     }
-  }, [showToast, employees.length]);
+  }, [showToast]);
 
   // 2. Fetch Models & Current Stock for adjustmentPlant via single cached /api/stock call
   const fetchModelsAndStock = useCallback(async (targetPlant = adjustmentPlant, forceRefresh = false) => {
@@ -182,13 +181,15 @@ export default function AdminPage() {
   }, [activePlant, isSpecificPlant]);
 
   useEffect(() => {
+    if (!employee || !['admin', 'owner'].includes(employee.role)) return;
     fetchEmployees();
     fetchRecentAdjustments();
-  }, [fetchEmployees, fetchRecentAdjustments]);
+  }, [employee, fetchEmployees, fetchRecentAdjustments]);
 
   useEffect(() => {
+    if (!employee || !['admin', 'owner'].includes(employee.role)) return;
     fetchModelsAndStock(adjustmentPlant);
-  }, [adjustmentPlant, fetchModelsAndStock]);
+  }, [employee, adjustmentPlant, fetchModelsAndStock]);
 
   // Handle Add Employee Submit
   const handleAddEmployee = async (e) => {
@@ -703,7 +704,9 @@ export default function AdminPage() {
                                       🏭 {p.id} ({p.name})
                                     </option>
                                   ))}
-                                  <option value="ALL">🌐 ALL (All Plants)</option>
+                                  {(emp.role === 'admin' || emp.role === 'owner') && (
+                                    <option value="ALL">🌐 ALL (All Plants)</option>
+                                  )}
                                 </select>
                               ) : (
                                 <span className="text-xs font-semibold px-2 py-1 bg-gray-100 text-gray-700 rounded-lg">

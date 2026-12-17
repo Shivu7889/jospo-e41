@@ -16,10 +16,9 @@ export default function PrintStockModal({
   const [printSort, setPrintSort] = useState('stock_desc'); // 'stock_desc' | 'stock_asc' | 'code_asc'
   const [pdfNotice, setPdfNotice] = useState(false);
 
-  // Strictly filter for models that have available stock (> 0)
+  // Include positive stock models AND any negative overdrafts so physical audit discrepancies are never hidden
   const printableList = useMemo(() => {
-    // 1. Only include items with current_stock > 0
-    let list = stockList.filter((it) => (Number(it.current_stock) || 0) > 0);
+    let list = stockList.filter((it) => (Number(it.current_stock) || 0) !== 0);
 
     // 2. Search query filter (if provided)
     if (searchQuery.trim()) {
@@ -109,11 +108,11 @@ export default function PrintStockModal({
               <h3 className="text-base font-bold text-gray-900 flex items-center space-x-2">
                 <span>Print Stock Sheet</span>
                 <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold">
-                  ✓ Available Stock Only (&gt;0)
+                  ✓ Non-Zero & Overdraft Stock
                 </span>
               </h3>
               <p className="text-xs text-gray-500">
-                Official physical audit report containing only models with positive available stock
+                Official physical audit report containing all positive stock &amp; negative overdrafts
               </p>
             </div>
           </div>
@@ -209,7 +208,9 @@ export default function PrintStockModal({
               JOSPO APPLIANCES PRIVATE LIMITED
             </h1>
             <p className="text-[11px] text-gray-700 font-medium tracking-wide mt-0.5">
-              Manufacturing Facilities: E41 G2 • D4 Plant • C116 Plant • Active On-Hand Inventory
+              {activePlant === ALL_PLANTS_ID
+                ? 'Manufacturing Facilities: E41 G2 • D4 Plant • C116 Plant • Active On-Hand Inventory'
+                : `Facility: ${activePlant} Plant • Active On-Hand Inventory`}
             </p>
             <div className="mt-2 inline-block px-4 py-1 bg-black text-white font-extrabold text-xs uppercase tracking-widest rounded print:bg-black print:text-white">
               AVAILABLE PHYSICAL STOCK REPORT

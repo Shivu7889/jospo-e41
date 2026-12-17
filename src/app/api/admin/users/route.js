@@ -112,10 +112,15 @@ export async function POST(request) {
           authCreateErr.message?.toLowerCase().includes('already') ||
           authCreateErr.status === 422
         ) {
-          const { data: listData } = await adminSupabase.auth.admin.listUsers({ page: 1, perPage: 100 });
-          const existingUser = listData?.users?.find(
-            (u) => u.email?.toLowerCase() === cleanEmail
-          );
+          let existingUser = null;
+          let listPage = 1;
+          while (!existingUser && listPage <= 10) {
+            const { data: listData } = await adminSupabase.auth.admin.listUsers({ page: listPage, perPage: 200 });
+            const batch = listData?.users || [];
+            existingUser = batch.find((u) => u.email?.toLowerCase() === cleanEmail) || null;
+            if (batch.length < 200) break;
+            listPage += 1;
+          }
           if (existingUser) {
             authUserId = existingUser.id;
             await adminSupabase.auth.admin.updateUserById(authUserId, {
@@ -159,12 +164,21 @@ export async function POST(request) {
       .maybeSingle();
 
     if (existingById) {
+      const resolvedExistingPlant = role === 'owner'
+        ? 'ALL'
+        : (['E41 G2', 'D4', 'C116', 'F37', 'ALL'].includes(plant) ? plant : (existingById.plant || 'E41 G2'));
+      if (role !== 'owner' && role !== 'admin' && resolvedExistingPlant === 'ALL') {
+        return NextResponse.json(
+          { error: 'Only Owner or Admin accounts can be assigned "ALL" plants access.' },
+          { status: 400 }
+        );
+      }
       // Profile already exists for this auth user: update details and ensure is_active
       const updateData = {
         name: name.trim(),
         email: cleanEmail,
         role,
-        plant: role === 'owner' ? 'ALL' : plant,
+        plant: resolvedExistingPlant,
         is_active: is_active !== undefined ? is_active : true,
         updated_at: new Date().toISOString(),
       };
@@ -320,19 +334,54 @@ export async function PATCH(request) {
       );
     }
 
+    const { data: currentTarget, error: targetLookupErr } = await supabase
+      .from('employees')
+      .select('id, role, plant, is_owner')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (targetLookupErr) {
+      return NextResponse.json({ error: targetLookupErr.message }, { status: 400 });
+    }
+    if (!currentTarget) {
+      return NextResponse.json({ error: 'Employee profile not found.' }, { status: 404 });
+    }
+
     const updateFields = { updated_at: new Date().toISOString() };
     if (typeof is_active === 'boolean') updateFields.is_active = is_active;
-    if (role && ['owner', 'admin', 'production', 'dispatch'].includes(role)) updateFields.role = role;
-    if (name && name.trim()) updateFields.name = name.trim();
-    if (plant && ['E41 G2', 'D4', 'C116', 'F37', 'ALL'].includes(plant)) {
-      const targetRole = updateFields.role || role;
-      if (plant === 'ALL' && targetRole && !['owner', 'admin'].includes(targetRole)) {
+    if (role !== undefined) {
+      if (!['owner', 'admin', 'production', 'dispatch'].includes(role)) {
+        return NextResponse.json({ error: 'Invalid role provided.' }, { status: 400 });
+      }
+      updateFields.role = role;
+    }
+    if (name !== undefined) {
+      if (!String(name).trim()) {
+        return NextResponse.json({ error: 'Employee name cannot be empty.' }, { status: 400 });
+      }
+      updateFields.name = String(name).trim();
+    }
+    const effectiveRole = updateFields.role || currentTarget.role;
+    if (plant !== undefined) {
+      if (!['E41 G2', 'D4', 'C116', 'F37', 'ALL'].includes(plant)) {
+        return NextResponse.json({ error: 'Invalid plant provided.' }, { status: 400 });
+      }
+      if (plant === 'ALL' && !['owner', 'admin'].includes(effectiveRole)) {
         return NextResponse.json(
           { error: 'Only Owner or Admin accounts can be assigned "ALL" plants access.' },
           { status: 400 }
         );
       }
-      updateFields.plant = plant;
+      updateFields.plant = effectiveRole === 'owner' ? 'ALL' : plant;
+    } else if (
+      updateFields.role &&
+      !['owner', 'admin'].includes(effectiveRole) &&
+      currentTarget.plant === 'ALL'
+    ) {
+      // Automatically restrict plant when demoting an ALL-access user to production/dispatch
+      updateFields.plant = 'E41 G2';
+    } else if (effectiveRole === 'owner' && currentTarget.plant !== 'ALL') {
+      updateFields.plant = 'ALL';
     }
 
     let { data, error } = await supabase
@@ -408,7 +457,7 @@ export async function DELETE(request) {
     if (action === 'purge_all' || action === 'purge_non_owners') {
       const { data: nonOwners, error: listErr } = await db
         .from('employees')
-        .select('id, name, email, role')
+        .select('id, name, email, role, is_owner')
         .neq('id', ownerId)
         .neq('role', 'owner');
 
@@ -416,7 +465,9 @@ export async function DELETE(request) {
         return NextResponse.json({ error: listErr.message }, { status: 400 });
       }
 
-      const nonOwnerIds = (nonOwners || []).map((e) => e.id);
+      const nonOwnerIds = (nonOwners || [])
+        .filter((e) => e.is_owner !== true)
+        .map((e) => e.id);
 
       if (nonOwnerIds.length === 0) {
         return NextResponse.json({
@@ -426,35 +477,38 @@ export async function DELETE(request) {
         });
       }
 
-      // 1. Reassign historical foreign key records to Owner to preserve ledger audit trail
-      await db
+      // 1. Reassign historical foreign key records to Owner and verify every update error
+      const { error: prodReassignErr } = await db
         .from('production_entries')
         .update({ employee_id: ownerId })
         .in('employee_id', nonOwnerIds);
+      if (prodReassignErr) return NextResponse.json({ error: prodReassignErr.message }, { status: 400 });
 
-      await db
+      const { error: dispEmpReassignErr } = await db
         .from('dispatches')
         .update({ employee_id: ownerId })
         .in('employee_id', nonOwnerIds);
+      if (dispEmpReassignErr) return NextResponse.json({ error: dispEmpReassignErr.message }, { status: 400 });
 
-      await db
+      const { error: dispCancelReassignErr } = await db
         .from('dispatches')
         .update({ cancelled_by: ownerId })
         .in('cancelled_by', nonOwnerIds);
+      if (dispCancelReassignErr) return NextResponse.json({ error: dispCancelReassignErr.message }, { status: 400 });
 
-      try {
-        await db
-          .from('dispatches')
-          .update({ received_by: ownerId })
-          .in('received_by', nonOwnerIds);
-      } catch (e) {
-        // Column might not exist in older migrations
+      const { error: rcvErr } = await db
+        .from('dispatches')
+        .update({ received_by: ownerId })
+        .in('received_by', nonOwnerIds);
+      if (rcvErr && rcvErr.code !== 'PGRST204' && rcvErr.code !== '42703') {
+        return NextResponse.json({ error: rcvErr.message }, { status: 400 });
       }
 
-      await db
+      const { error: stockReassignErr } = await db
         .from('stock_transactions')
         .update({ employee_id: ownerId })
         .in('employee_id', nonOwnerIds);
+      if (stockReassignErr) return NextResponse.json({ error: stockReassignErr.message }, { status: 400 });
 
       // 2. Delete non-owner profiles from public.employees
       const { error: delErr } = await db
@@ -507,7 +561,7 @@ export async function DELETE(request) {
 
     const { data: targetEmp, error: fetchErr } = await db
       .from('employees')
-      .select('id, name, email, role')
+      .select('id, name, email, role, is_owner')
       .eq('id', targetId)
       .maybeSingle();
 
@@ -519,42 +573,45 @@ export async function DELETE(request) {
       return NextResponse.json({ error: 'Employee profile not found.' }, { status: 404 });
     }
 
-    if (targetEmp.role === 'owner') {
+    if (targetEmp.role === 'owner' || targetEmp.is_owner === true) {
       return NextResponse.json(
         { error: 'Cannot delete an Enterprise Owner profile.' },
         { status: 400 }
       );
     }
 
-    // 1. Reassign FK records to Owner
-    await db
+    // 1. Reassign FK records to Owner and verify errors
+    const { error: prodErr } = await db
       .from('production_entries')
       .update({ employee_id: ownerId })
       .eq('employee_id', targetId);
+    if (prodErr) return NextResponse.json({ error: prodErr.message }, { status: 400 });
 
-    await db
+    const { error: dispErr } = await db
       .from('dispatches')
       .update({ employee_id: ownerId })
       .eq('employee_id', targetId);
+    if (dispErr) return NextResponse.json({ error: dispErr.message }, { status: 400 });
 
-    await db
+    const { error: dispCancelErr } = await db
       .from('dispatches')
       .update({ cancelled_by: ownerId })
       .eq('cancelled_by', targetId);
+    if (dispCancelErr) return NextResponse.json({ error: dispCancelErr.message }, { status: 400 });
 
-    try {
-      await db
-        .from('dispatches')
-        .update({ received_by: ownerId })
-        .eq('received_by', targetId);
-    } catch (e) {
-      // Column might not exist in older migrations
+    const { error: dispRcvErr } = await db
+      .from('dispatches')
+      .update({ received_by: ownerId })
+      .eq('received_by', targetId);
+    if (dispRcvErr && dispRcvErr.code !== 'PGRST204' && dispRcvErr.code !== '42703') {
+      return NextResponse.json({ error: dispRcvErr.message }, { status: 400 });
     }
 
-    await db
+    const { error: stockErr } = await db
       .from('stock_transactions')
       .update({ employee_id: ownerId })
       .eq('employee_id', targetId);
+    if (stockErr) return NextResponse.json({ error: stockErr.message }, { status: 400 });
 
     // 2. Delete from public.employees
     const { error: delErr } = await db

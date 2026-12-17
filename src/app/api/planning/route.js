@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
 import { createAdminSupabase } from '@/lib/supabase-server';
-import { normalizePlant, resolveModelManufacturingPlant, ALL_PLANTS_ID } from '@/lib/plants';
+import { normalizePlant, resolveModelManufacturingPlant, ALL_PLANTS_ID, isOwnerUser, isRawMaterialModel } from '@/lib/plants';
 import { getCached, setCached, invalidateCache } from '@/lib/serverCache';
 import { getTodayIST } from '@/lib/date';
 
@@ -17,7 +17,7 @@ export async function GET(request) {
   try {
     const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'dispatch'] });
     if (auth.error) return auth.error;
-    const { supabase } = auth;
+    const { supabase, employee } = auth;
     const adminDb = createAdminSupabase() || supabase;
 
     const { searchParams } = new URL(request.url);
@@ -27,7 +27,12 @@ export async function GET(request) {
     const idParam = searchParams.get('id');
     const forceRefresh = searchParams.get('refresh') === 'true';
 
-    const cacheKey = `planning_${idParam || ''}_${dateParam || ''}_${plantParam || ''}_${statusParam || ''}`;
+    const isOwner = isOwnerUser(employee);
+    const empPlant = employee?.plant ? normalizePlant(employee.plant) : ALL_PLANTS_ID;
+    const isPlantScoped = !isOwner && empPlant && empPlant !== ALL_PLANTS_ID;
+    const effectivePlantParam = isPlantScoped ? empPlant : (plantParam || 'ALL');
+
+    const cacheKey = `planning_${effectivePlantParam}_${idParam || ''}_${dateParam || ''}_${statusParam || ''}`;
     if (!forceRefresh) {
       const cached = getCached(cacheKey);
       if (cached) {
@@ -94,21 +99,51 @@ export async function GET(request) {
       throw error;
     }
 
-    // Calculate loaded quantities for each plan item if linked to a dispatch
-    const linkedDispatchIds = (plans || [])
-      .map((p) => p.linked_dispatch_id)
-      .filter(Boolean);
+    // Calculate loaded quantities across ALL non-cancelled dispatches tied to each plan (supports multi-truck split & co-loading)
+    const planIds = (plans || []).map((p) => p.id).filter(Boolean);
+    const linkedDispatchIds = (plans || []).map((p) => p.linked_dispatch_id).filter(Boolean);
 
-    let dispatchItemsMap = {};
-    if (linkedDispatchIds.length > 0) {
+    const dispatchIdsByPlan = new Map();
+    for (const p of plans || []) {
+      if (p.linked_dispatch_id) {
+        dispatchIdsByPlan.set(p.id, new Set([p.linked_dispatch_id]));
+      }
+    }
+
+    if (planIds.length > 0) {
+      const { data: planDispatches, error: planDispErr } = await adminDb
+        .from('dispatches')
+        .select('id, plan_id, status')
+        .in('plan_id', planIds)
+        .neq('status', 'cancelled');
+
+      if (!planDispErr && Array.isArray(planDispatches)) {
+        for (const d of planDispatches) {
+          if (!d.plan_id || !d.id) continue;
+          if (!dispatchIdsByPlan.has(d.plan_id)) dispatchIdsByPlan.set(d.plan_id, new Set());
+          dispatchIdsByPlan.get(d.plan_id).add(d.id);
+        }
+      }
+    }
+
+    const allDispatchIds = new Set(linkedDispatchIds);
+    for (const s of dispatchIdsByPlan.values()) {
+      for (const did of s) allDispatchIds.add(did);
+    }
+
+    let dispatchItemsByDispatch = new Map();
+    if (allDispatchIds.size > 0) {
       const { data: dispItems } = await adminDb
         .from('dispatch_items')
         .select('dispatch_id, model_id, quantity')
-        .in('dispatch_id', linkedDispatchIds);
+        .in('dispatch_id', Array.from(allDispatchIds));
 
       (dispItems || []).forEach((di) => {
-        const key = `${di.dispatch_id}::${di.model_id}`;
-        dispatchItemsMap[key] = (dispatchItemsMap[key] || 0) + Number(di.quantity || 0);
+        if (!dispatchItemsByDispatch.has(di.dispatch_id)) {
+          dispatchItemsByDispatch.set(di.dispatch_id, new Map());
+        }
+        const mMap = dispatchItemsByDispatch.get(di.dispatch_id);
+        mMap.set(di.model_id, (mMap.get(di.model_id) || 0) + Number(di.quantity || 0));
       });
     }
 
@@ -116,15 +151,21 @@ export async function GET(request) {
       let totalPlanned = 0;
       let totalLoaded = 0;
       const plantBreakdown = {};
+      const countedModels = new Set();
+      const planDispatchSet = dispatchIdsByPlan.get(plan.id) || new Set();
 
       const items = (plan.dispatch_plan_items || []).map((item) => {
         const plannedQty = Number(item.planned_quantity || 0);
         totalPlanned += plannedQty;
 
-        const loadedQty = plan.linked_dispatch_id
-          ? dispatchItemsMap[`${plan.linked_dispatch_id}::${item.model_id}`] || 0
-          : 0;
-        totalLoaded += loadedQty;
+        let loadedQty = 0;
+        for (const dId of planDispatchSet) {
+          loadedQty += dispatchItemsByDispatch.get(dId)?.get(item.model_id) || 0;
+        }
+        if (!countedModels.has(item.model_id)) {
+          countedModels.add(item.model_id);
+          totalLoaded += loadedQty;
+        }
 
         const itemPlant = normalizePlant(
           item.plant || item.cooler_models?.manufacturing_plant || 'E41 G2'
@@ -167,11 +208,10 @@ export async function GET(request) {
       };
     });
 
-    // Plant filter: If user selected a specific plant (e.g. E41 G2 or D4),
-    // include plans that belong to this plant OR contain any models produced by this plant!
+    // Plant filter: enforce effectivePlantParam for plant-scoped users or requested plant filter
     let filteredPlans = enrichedPlans;
-    if (plantParam && plantParam !== ALL_PLANTS_ID && plantParam !== 'ALL') {
-      const targetPlant = normalizePlant(plantParam);
+    if (effectivePlantParam && effectivePlantParam !== ALL_PLANTS_ID && effectivePlantParam !== 'ALL') {
+      const targetPlant = normalizePlant(effectivePlantParam);
       filteredPlans = enrichedPlans.filter((p) => {
         if (p.plant === targetPlant) return true;
         if (p.distinct_plants && p.distinct_plants.includes(targetPlant)) return true;
@@ -243,17 +283,32 @@ export async function POST(request) {
       );
     }
 
-    // Fetch models catalog to accurately determine manufacturing plant for each model
+    // Fetch models catalog to accurately determine manufacturing plant & reject inactive/raw materials
     const modelIds = validItems.map((it) => it.model_id);
     const { data: dbModels } = await adminDb
       .from('cooler_models')
-      .select('id, name, code, manufacturing_plant')
+      .select('id, name, code, manufacturing_plant, description, is_active')
       .in('id', modelIds);
 
     const modelMap = {};
     (dbModels || []).forEach((m) => {
       modelMap[m.id] = m;
     });
+
+    for (const m of dbModels || []) {
+      if (m.is_active === false || isRawMaterialModel(m)) {
+        return NextResponse.json(
+          { success: false, error: `Model ${m.code} is inactive or a raw material and cannot be added to dispatch planning.` },
+          { status: 400 }
+        );
+      }
+      if (resolveModelManufacturingPlant(m) === 'F37') {
+        return NextResponse.json(
+          { success: false, error: `F37 honeycomb item ${m.code} cannot be planned on cooler dispatch planning.` },
+          { status: 400 }
+        );
+      }
+    }
 
     // Detect distinct manufacturing plants across items
     const distinctPlantSet = new Set();
@@ -268,6 +323,18 @@ export async function POST(request) {
         plant: mfgPlant,
       };
     });
+
+    const isOwner = isOwnerUser(employee);
+    const isOwnerOrAdmin = isOwner || employee?.role === 'admin';
+    const empPlant = employee?.plant ? normalizePlant(employee.plant) : ALL_PLANTS_ID;
+    if (!isOwnerOrAdmin && empPlant && empPlant !== ALL_PLANTS_ID) {
+      if (!distinctPlantSet.has(empPlant) && normalizePlant(plant || empPlant) !== empPlant) {
+        return NextResponse.json(
+          { success: false, error: `Unauthorized: You can only create plans involving your assigned plant (${empPlant}).` },
+          { status: 403 }
+        );
+      }
+    }
 
     const distinctPlants = Array.from(distinctPlantSet);
     const isMultiPlant = distinctPlants.length > 1;
@@ -397,6 +464,29 @@ export async function PATCH(request) {
       return NextResponse.json({ success: false, error: 'Plan id is required' }, { status: 400 });
     }
 
+    const { employee: patchEmp } = auth;
+    const isPatchOwnerOrAdmin = isOwnerUser(patchEmp) || patchEmp?.role === 'admin';
+    const patchEmpPlant = patchEmp?.plant ? normalizePlant(patchEmp.plant) : ALL_PLANTS_ID;
+    if (!isPatchOwnerOrAdmin && patchEmpPlant && patchEmpPlant !== ALL_PLANTS_ID) {
+      const { data: targetPlan } = await adminDb
+        .from('dispatch_plans')
+        .select('id, plant, dispatch_plan_items(plant)')
+        .eq('id', id)
+        .maybeSingle();
+      if (!targetPlan) {
+        return NextResponse.json({ success: false, error: 'Plan not found' }, { status: 404 });
+      }
+      const planInvolvesEmpPlant =
+        targetPlan.plant === patchEmpPlant ||
+        (targetPlan.dispatch_plan_items || []).some((pi) => normalizePlant(pi.plant) === patchEmpPlant);
+      if (!planInvolvesEmpPlant) {
+        return NextResponse.json(
+          { success: false, error: `Unauthorized: This plan does not involve your assigned plant (${patchEmpPlant}).` },
+          { status: 403 }
+        );
+      }
+    }
+
     const updatePayload = {
       updated_at: new Date().toISOString(),
     };
@@ -502,6 +592,25 @@ export async function DELETE(request) {
 
     if (!id) {
       return NextResponse.json({ success: false, error: 'Plan id is required' }, { status: 400 });
+    }
+
+    const isDelOwnerOrAdmin = isOwnerUser(employee) || employee?.role === 'admin';
+    const delEmpPlant = employee?.plant ? normalizePlant(employee.plant) : ALL_PLANTS_ID;
+    if (!isDelOwnerOrAdmin) {
+      const { data: delPlan } = await adminDb
+        .from('dispatch_plans')
+        .select('id, plant')
+        .eq('id', id)
+        .maybeSingle();
+      if (!delPlan) {
+        return NextResponse.json({ success: false, error: 'Plan not found' }, { status: 404 });
+      }
+      if (delEmpPlant && delEmpPlant !== ALL_PLANTS_ID && delPlan.plant !== delEmpPlant) {
+        return NextResponse.json(
+          { success: false, error: `Unauthorized: Only admins or ${delPlan.plant} staff can delete this plan.` },
+          { status: 403 }
+        );
+      }
     }
 
     // 1. Unlink any dispatches referencing this plan so foreign key does not block deletion

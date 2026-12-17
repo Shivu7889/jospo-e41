@@ -3,9 +3,12 @@ import { createServerSupabase, createAdminSupabase } from './supabase-server';
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 
-// Server-side in-memory auth cache (TTL: 5 minutes; invalidated on admin user mutations)
+// Server-side in-memory auth cache (short 30s TTL; invalidated on admin user mutations)
 const authCache = new Map();
-const AUTH_CACHE_TTL = 5 * 60 * 1000;
+const AUTH_CACHE_TTL = 30 * 1000;
+const MAX_AUTH_CACHE_SIZE = 300;
+const failedKidsCache = new Map();
+const FAILED_KID_TTL = 60 * 1000;
 
 // Seeded Supabase Auth ES256 Public JWK (eliminates ~250-350ms auth.getUser() HTTP call on cold lambdas)
 const BUILTIN_SUPABASE_URL = 'https://egumwbmnvxemxousaujj.supabase.co';
@@ -38,6 +41,8 @@ function getInitialSeedKey() {
 async function getJwkPublicKey(kid) {
   if (!kid) return null;
   if (jwkKeyCache.has(kid)) return jwkKeyCache.get(kid);
+  const failedUntil = failedKidsCache.get(kid);
+  if (failedUntil && Date.now() < failedUntil) return null;
   getInitialSeedKey();
   if (jwkKeyCache.has(kid)) return jwkKeyCache.get(kid);
 
@@ -54,7 +59,11 @@ async function getJwkPublicKey(kid) {
       }
     }
   } catch {}
-  return jwkKeyCache.get(kid) || null;
+  const resolved = jwkKeyCache.get(kid) || null;
+  if (!resolved) {
+    failedKidsCache.set(kid, Date.now() + FAILED_KID_TTL);
+  }
+  return resolved;
 }
 
 export function clearAuthCache(userId = null) {
@@ -75,6 +84,11 @@ function cleanExpiredCache() {
     if (val.expiresAt <= now) {
       authCache.delete(key);
     }
+  }
+  while (authCache.size >= MAX_AUTH_CACHE_SIZE) {
+    const oldestKey = authCache.keys().next().value;
+    if (!oldestKey) break;
+    authCache.delete(oldestKey);
   }
 }
 
@@ -122,9 +136,12 @@ function parseSessionFromAuthCookies(authCookies) {
  */
 async function verifyJwtLocally(parsedSession) {
   if (!parsedSession) return null;
-  const { header, payload, signingInput, signature, cookieUser } = parsedSession;
+  const { header, payload, signingInput, signature } = parsedSession;
   if (header?.alg !== 'ES256' || !header?.kid) return null;
   if (!payload?.sub || payload?.aud !== 'authenticated') return null;
+
+  const expectedIssuer = `${(process.env.NEXT_PUBLIC_SUPABASE_URL || BUILTIN_SUPABASE_URL).replace(/\/+$/, '')}/auth/v1`;
+  if (payload.iss && payload.iss !== expectedIssuer) return null;
 
   const nowSec = Math.floor(Date.now() / 1000);
   if (!payload.exp || payload.exp <= nowSec + 5) return null; // Expired or within 5s of expiry
@@ -143,8 +160,9 @@ async function verifyJwtLocally(parsedSession) {
 
   return {
     id: payload.sub,
-    email: payload.email || cookieUser?.email || null,
+    email: payload.email || null,
     role: payload.role || 'authenticated',
+    exp: payload.exp,
   };
 }
 
@@ -183,7 +201,13 @@ export async function authenticateRequest({ allowedRoles = null, requireActive =
   try {
     const cookieStore = await cookies();
     const allCookies = cookieStore.getAll();
-    authCookies = allCookies.filter((c) => c.name.includes('auth-token') || c.name.includes('sb-'));
+    authCookies = allCookies.filter(
+      (c) =>
+        (c.name === 'sb-jospo-auth-token' ||
+          c.name.startsWith('sb-jospo-auth-token.') ||
+          c.name.includes('auth-token')) &&
+        !c.name.includes('code-verifier')
+    );
     if (authCookies.length > 0) {
       cacheKey = authCookies.map((c) => `${c.name}:${c.value}`).join('|');
     }
@@ -193,10 +217,12 @@ export async function authenticateRequest({ allowedRoles = null, requireActive =
 
   const adminSupabase = createAdminSupabase();
 
-  // Fast-path 1: Server in-memory auth cache hit (0ms)
+  // Fast-path 1: Server in-memory auth cache hit (0ms) — re-verify JWT exp!
   if (cacheKey && authCache.has(cacheKey)) {
     const cached = authCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const tokenStillValid = !cached?.exp || cached.exp > nowSec + 5;
+    if (cached && cached.expiresAt > Date.now() && tokenStillValid) {
       const { employee } = cached;
       const roleError = authorizeEmployee(employee, { allowedRoles, requireActive });
       if (roleError) {
@@ -232,10 +258,11 @@ export async function authenticateRequest({ allowedRoles = null, requireActive =
 
     if (!empError && employee) {
       if (cacheKey) {
-        if (authCache.size > 200) cleanExpiredCache();
+        if (authCache.size >= MAX_AUTH_CACHE_SIZE) cleanExpiredCache();
         authCache.set(cacheKey, {
           user: locallyVerifiedUser,
           employee,
+          exp: locallyVerifiedUser.exp || null,
           expiresAt: Date.now() + AUTH_CACHE_TTL,
         });
       }
@@ -314,10 +341,11 @@ export async function authenticateRequest({ allowedRoles = null, requireActive =
   }
 
   if (cacheKey && employee) {
-    if (authCache.size > 200) cleanExpiredCache();
+    if (authCache.size >= MAX_AUTH_CACHE_SIZE) cleanExpiredCache();
     authCache.set(cacheKey, {
       user,
       employee,
+      exp: parsedSession?.payload?.exp || null,
       expiresAt: Date.now() + AUTH_CACHE_TTL,
     });
   }

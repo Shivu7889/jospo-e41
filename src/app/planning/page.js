@@ -843,7 +843,11 @@ export default function PlanningPage() {
                           : `/dispatch/new?plan_id=${plan.id}&destination=${encodeURIComponent(
                               plan.destination
                             )}&vehicle=${encodeURIComponent(plan.vehicle_number || '')}&plant=${encodeURIComponent(
-                              plan.plant === 'MULTI' ? 'E41 G2' : plan.plant
+                              plan.plant === 'MULTI'
+                                ? (activePlant !== ALL_PLANTS_ID && activePlant !== 'F37'
+                                    ? activePlant
+                                    : (plan.distinct_plants?.[0] || 'E41 G2'))
+                                : plan.plant
                             )}&type=${encodeURIComponent(plan.dispatch_type)}`
                       }
                       className={`btn-primary text-xs py-1.5 px-3.5 inline-flex items-center space-x-1.5 font-bold shadow-xs ${

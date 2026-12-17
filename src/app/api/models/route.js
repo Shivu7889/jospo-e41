@@ -23,7 +23,7 @@ export const dynamic = 'force-dynamic';
 const MODELS_CACHE_TTL = 60 * 1000;
 
 export function clearModelsCache() {
-  invalidateCache('models_', 'stock_', 'dashboard_', 'reports_');
+  invalidateCache('models_', 'stock_', 'dashboard_', 'reports_', 'prod_', 'agg_stock_');
 }
 
 /**
@@ -191,7 +191,14 @@ export async function POST(request) {
     }
 
     const userPlant = auth.employee?.plant ? normalizePlant(auth.employee.plant) : null;
-    const assignedPlant = normalizePlant(manufacturing_plant || userPlant || DEFAULT_PLANT_ID);
+    const isAdminOrOwner = auth.employee?.role === 'admin' || auth.employee?.role === 'owner' || auth.employee?.is_owner === true;
+    let assignedPlant = normalizePlant(manufacturing_plant || userPlant || DEFAULT_PLANT_ID);
+    if (!isAdminOrOwner && userPlant && userPlant !== ALL_PLANTS_ID) {
+      // Production staff can only create models for their own assigned plant
+      assignedPlant = userPlant;
+    } else if (assignedPlant === ALL_PLANTS_ID) {
+      assignedPlant = userPlant && userPlant !== ALL_PLANTS_ID ? userPlant : DEFAULT_PLANT_ID;
+    }
     const parsedPadsPerSilli =
       pads_per_silli !== undefined && pads_per_silli !== null && Number(pads_per_silli) > 0
         ? Number(pads_per_silli)
@@ -334,6 +341,26 @@ export async function PATCH(request) {
       );
     }
 
+    const { data: existingModel, error: existingErr } = await adminDb
+      .from('cooler_models')
+      .select('id, name, code, description, manufacturing_plant')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (existingErr) throw existingErr;
+    if (!existingModel) {
+      return NextResponse.json(
+        { success: false, error: 'Cooler model not found.' },
+        { status: 404 }
+      );
+    }
+    if (isRawMaterialModel(existingModel)) {
+      return NextResponse.json(
+        { success: false, error: 'Forbidden: F37 Raw Material items must be updated via /api/raw-materials.' },
+        { status: 403 }
+      );
+    }
+
     const updatePayload = {
       updated_at: new Date().toISOString(),
     };
@@ -348,10 +375,10 @@ export async function PATCH(request) {
     const cleanCode = typeof code === 'string' && code.trim() ? code.trim().toUpperCase() : null;
     const cleanQR = typeof qr_data === 'string' && qr_data.trim() ? qr_data.trim() : null;
 
-    // Parallel uniqueness checks (1 round-trip instead of 2)
+    // Parallel case-insensitive uniqueness checks (1 round-trip instead of 2)
     const [codeCheck, qrCheck] = await Promise.all([
       cleanCode
-        ? adminDb.from('cooler_models').select('id').eq('code', cleanCode).neq('id', id).maybeSingle()
+        ? adminDb.from('cooler_models').select('id').ilike('code', cleanCode).neq('id', id).maybeSingle()
         : Promise.resolve({ data: null }),
       cleanQR
         ? adminDb.from('cooler_models').select('id').eq('qr_data', cleanQR).neq('id', id).maybeSingle()
@@ -374,9 +401,11 @@ export async function PATCH(request) {
     if (cleanCode) updatePayload.code = cleanCode;
     if (cleanQR) updatePayload.qr_data = cleanQR;
 
+    const currentPlant = resolveModelManufacturingPlant(existingModel);
     let assignedPlant = null;
     if (typeof manufacturing_plant === 'string' && manufacturing_plant.trim()) {
-      assignedPlant = normalizePlant(manufacturing_plant);
+      const normalized = normalizePlant(manufacturing_plant);
+      assignedPlant = normalized === ALL_PLANTS_ID ? currentPlant : normalized;
       updatePayload.manufacturing_plant = assignedPlant;
     }
 
@@ -386,14 +415,14 @@ export async function PATCH(request) {
         : null;
 
     if (typeof description !== 'undefined' || assignedPlant || parsedPadsPerSilli !== null) {
-      const baseDesc = typeof description !== 'undefined' ? description : '';
-      if (assignedPlant) {
-        updatePayload.description = formatModelDescription(baseDesc, assignedPlant, parsedPadsPerSilli);
-      } else if (parsedPadsPerSilli !== null) {
-        updatePayload.description = formatModelDescription(baseDesc, DEFAULT_PLANT_ID, parsedPadsPerSilli);
-      } else if (typeof description !== 'undefined') {
-        updatePayload.description = description ? description.trim() : null;
-      }
+      const baseDesc = typeof description !== 'undefined' ? (description || '') : (existingModel.description || '');
+      const plantForTag = assignedPlant || currentPlant;
+      const padsForTag = parsedPadsPerSilli !== null ? parsedPadsPerSilli : extractPadsPerSilli(existingModel);
+      updatePayload.description = formatModelDescription(
+        baseDesc,
+        plantForTag,
+        plantForTag === 'F37' || parsedPadsPerSilli !== null ? padsForTag : null
+      );
     }
 
     let updatedModel = null;
@@ -480,7 +509,7 @@ export async function DELETE(request) {
 
     // 1. Fetch model & referencing foreign key counts in parallel (1 round-trip)
     const [modelRes, prodRes, dispRes, stockRes] = await Promise.all([
-      adminDb.from('cooler_models').select('id, name, code').eq('id', id).maybeSingle(),
+      adminDb.from('cooler_models').select('id, name, code, manufacturing_plant, description').eq('id', id).maybeSingle(),
       adminDb.from('production_entries').select('id', { count: 'exact', head: true }).eq('model_id', id),
       adminDb.from('dispatch_items').select('id', { count: 'exact', head: true }).eq('model_id', id),
       adminDb.from('stock_transactions').select('id', { count: 'exact', head: true }).eq('model_id', id),
@@ -495,6 +524,12 @@ export async function DELETE(request) {
       return NextResponse.json(
         { success: false, error: 'Cooler model not found or already deleted.' },
         { status: 404 }
+      );
+    }
+    if (isRawMaterialModel(model)) {
+      return NextResponse.json(
+        { success: false, error: 'Forbidden: F37 Raw Material items must be deleted via /api/raw-materials.' },
+        { status: 403 }
       );
     }
 

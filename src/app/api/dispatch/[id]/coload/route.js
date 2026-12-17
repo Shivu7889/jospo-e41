@@ -254,13 +254,57 @@ export async function POST(request, { params }) {
     }
 
     // 5. Synchronize stock transactions for loadingPlant (Live Plant Inventory Reconciliation)
-    // Deleting previous deductions automatically restores stock for any removed or reduced items to loadingPlant
-    await adminDb
+    // Snapshot prior stock deductions first so any failure restores dispatch_items & stock_transactions
+    let { data: allPriorDispatchTxs, error: prevTxFetchErr } = await adminDb
       .from('stock_transactions')
-      .delete()
+      .select('id, model_id, transaction_type, quantity, reference_id, employee_id, plant, notes')
       .eq('reference_id', id)
-      .eq('plant', loadingPlant)
       .eq('transaction_type', 'dispatch');
+
+    if (prevTxFetchErr && (prevTxFetchErr.message?.includes('plant') || prevTxFetchErr.code === 'PGRST204' || prevTxFetchErr.code === '42703')) {
+      const fbPrev = await adminDb
+        .from('stock_transactions')
+        .select('id, model_id, transaction_type, quantity, reference_id, employee_id, notes')
+        .eq('reference_id', id)
+        .eq('transaction_type', 'dispatch');
+      allPriorDispatchTxs = fbPrev.data;
+    }
+
+    const priorPlantTxIds = (allPriorDispatchTxs || [])
+      .filter((tx) => {
+        const txPlant = tx.plant
+          ? normalizePlant(tx.plant)
+          : normalizePlant(tx.notes?.match(/\[Plant:\s*([^\]]+)\]/i)?.[1] || originPlant);
+        return txPlant === loadingPlant;
+      })
+      .map((tx) => tx.id)
+      .filter(Boolean);
+
+    const priorPlantTxsBackup = (allPriorDispatchTxs || [])
+      .filter((tx) => priorPlantTxIds.includes(tx.id))
+      .map(({ id: _txId, ...rest }) => rest);
+
+    if (priorPlantTxIds.length > 0) {
+      await adminDb.from('stock_transactions').delete().in('id', priorPlantTxIds);
+    }
+
+    const restoreCoLoadItemsAndStock = async () => {
+      await adminDb.from('dispatch_items').delete().eq('dispatch_id', id).eq('loaded_plant', loadingPlant);
+      if (previousPlantItems.length > 0) {
+        await adminDb.from('dispatch_items').insert(
+          previousPlantItems.map((p) => ({
+            dispatch_id: id,
+            model_id: p.model_id,
+            quantity: p.quantity,
+            loaded_plant: p.loaded_plant || loadingPlant,
+            loaded_by: p.loaded_by || employee.id,
+          }))
+        );
+      }
+      if (priorPlantTxsBackup.length > 0) {
+        await adminDb.from('stock_transactions').insert(priorPlantTxsBackup);
+      }
+    };
 
     // Inserting new deductions debits newly filled items from loadingPlant
     if (safeItems.length > 0) {
@@ -291,6 +335,7 @@ export async function POST(request, { params }) {
       }
 
       if (stockErr) {
+        await restoreCoLoadItemsAndStock();
         return NextResponse.json(
           { error: `Failed to deduct co-loading stock: ${stockErr.message}` },
           { status: 500 }
@@ -299,28 +344,40 @@ export async function POST(request, { params }) {
     }
 
     // 6. Handle unloaded items from prior stops (coolers unloaded into loadingPlant warehouse)
-    // Deduplicate & require positive integers capped at priorItem.quantity
-    const unloadedByModel = new Map();
+    // Deduplicate by (model_id, from_plant) & require non-negative integer capped at priorItem.quantity
+    const unloadedEntries = new Map();
     if (Array.isArray(body.unloaded_items)) {
       for (const u of body.unloaded_items) {
         if (!u || !u.model_id) continue;
         const q = Number(u.quantity);
-        if (!Number.isInteger(q) || q <= 0) {
+        if (!Number.isInteger(q) || q < 0) {
           return NextResponse.json(
-            { error: 'Unloaded quantity must be a positive integer.' },
+            { error: 'Unloaded quantity must be a whole number.' },
             { status: 400 }
           );
         }
-        unloadedByModel.set(u.model_id, (unloadedByModel.get(u.model_id) || 0) + q);
+        if (q === 0) continue;
+        const fromPlantNorm = u.from_plant ? normalizePlant(u.from_plant) : '';
+        const entryKey = `${u.model_id}::${fromPlantNorm}`;
+        const prevEntry = unloadedEntries.get(entryKey);
+        if (prevEntry) {
+          prevEntry.quantity += q;
+        } else {
+          unloadedEntries.set(entryKey, { modelId: u.model_id, fromPlant: fromPlantNorm, quantity: q });
+        }
       }
     }
 
     let totalUnloadedQty = 0;
-    if (unloadedByModel.size > 0) {
-      for (const [modelId, requestedQty] of unloadedByModel.entries()) {
-        const priorItem = (dispatch.dispatch_items || []).find(
-          (it) => it.model_id === modelId && (it.loaded_plant ? normalizePlant(it.loaded_plant) : originPlant) !== loadingPlant
-        );
+    if (unloadedEntries.size > 0) {
+      for (const { modelId, fromPlant, quantity: requestedQty } of unloadedEntries.values()) {
+        const priorItem = (dispatch.dispatch_items || []).find((it) => {
+          if (it.model_id !== modelId) return false;
+          const itemPlant = it.loaded_plant ? normalizePlant(it.loaded_plant) : originPlant;
+          if (itemPlant === loadingPlant) return false;
+          if (fromPlant && itemPlant !== fromPlant) return false;
+          return true;
+        });
         if (!priorItem) continue;
         const maxQty = Math.max(0, Number(priorItem.quantity) || 0);
         if (requestedQty > maxQty) {
@@ -362,6 +419,21 @@ export async function POST(request, { params }) {
           offloadErr = fbOffload.error;
         }
         if (offloadErr) {
+          // Restore priorItem quantity so dispatch_items and warehouse stock never drift apart
+          if (priorItem.quantity <= qtyToUnload) {
+            await adminDb.from('dispatch_items').insert({
+              dispatch_id: id,
+              model_id: priorItem.model_id,
+              quantity: priorItem.quantity,
+              loaded_plant: priorItem.loaded_plant || originPlant,
+              loaded_by: priorItem.loaded_by || employee.id,
+            });
+          } else {
+            await adminDb
+              .from('dispatch_items')
+              .update({ quantity: priorItem.quantity })
+              .eq('id', priorItem.id);
+          }
           return NextResponse.json(
             { error: `Failed to credit offloaded stock: ${offloadErr.message}` },
             { status: 500 }
@@ -434,15 +506,34 @@ export async function POST(request, { params }) {
         remarks: updatedRemarks,
         updated_at: nowIso,
       };
-      if (!hasSecondPlant) {
+      if (!hasSecondPlant || dispatch.second_plant === loadingPlant) {
         fallbackPayload.second_plant = loadingPlant;
         fallbackPayload.second_plant_confirmed_at = nowIso;
-        fallbackPayload.second_plant_notes = effectiveNotes;
+        if (effectiveNotes) fallbackPayload.second_plant_notes = effectiveNotes;
       }
-      await adminDb
+      const { error: fbUpdateErr } = await adminDb
         .from('dispatches')
         .update(fallbackPayload)
         .eq('id', id);
+      if (fbUpdateErr) {
+        return NextResponse.json(
+          { error: `Failed to update vehicle routing state: ${fbUpdateErr.message}` },
+          { status: 500 }
+        );
+      }
+    }
+
+    if (dispatch.plan_id && isFinal) {
+      try {
+        await adminDb
+          .from('dispatch_plans')
+          .update({
+            status: 'completed',
+            linked_dispatch_id: id,
+            updated_at: nowIso,
+          })
+          .eq('id', dispatch.plan_id);
+      } catch (e) {}
     }
 
     const addedQty = safeItems.reduce((acc, it) => acc + Number(it.quantity), 0);

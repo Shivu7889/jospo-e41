@@ -19,6 +19,7 @@ import {
   isModelManufacturableAtPlant,
   resolveModelManufacturingPlant,
   extractPadsPerSilli,
+  buildBrandPrefixedQrData,
 } from '@/lib/plants';
 
 export default function ProductionPage() {
@@ -504,7 +505,7 @@ export default function ProductionPage() {
       });
       return;
     }
-    setContractorName(cleanTh === 'General Assembly' ? '' : cleanTh);
+    setSelectedThekedar(cleanTh === 'General Assembly' ? '' : cleanTh);
     if (manpowerVal !== undefined && manpowerVal !== null) setManpower(String(manpowerVal));
     if (plantVal) setEntryPlant(plantVal);
     if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1511,9 +1512,9 @@ export default function ProductionPage() {
                             const matchedModel = isF37 ? models.find((m) => m.id === row.model_id) : null;
                             const rowRate = isF37 ? extractPadsPerSilli(matchedModel) : 1;
                             const rowSilliCount = isF37 ? Number((Number(row.quantity || 0) / rowRate).toFixed(2)) : 0;
-                            const cleanNote = row.remarks
-                              ? row.remarks.replace(/\[Silli:[^\]]*\]/gi, '').trim()
-                              : '';
+                            const cleanNote = (row.display_remarks ?? row.remarks ?? '')
+                              .replace(/\[(?:Plant|Manpower|Thekedar|Silli):[^\]]*\]/gi, '')
+                              .trim();
 
                             return (
                               <tr key={row.id || idx} className="hover:bg-gray-50/60 transition-colors">
@@ -1629,13 +1630,13 @@ export default function ProductionPage() {
                       {category.entries.map((row, idx) => {
                         const isToday = isEntryFromToday(row);
                         const isAuthor = !row.employee_id || row.employee_id === employee?.id;
-                        const canModify = isAdmin || (isToday && isAuthor) || isF37;
+                        const canModify = isAdmin || (isToday && isAuthor);
                         const matchedModel = isF37 ? models.find((m) => m.id === row.model_id) : null;
                         const rowRate = isF37 ? extractPadsPerSilli(matchedModel) : 1;
                         const rowSilliCount = isF37 ? Number((Number(row.quantity || 0) / rowRate).toFixed(2)) : 0;
-                        const cleanNote = row.remarks
-                          ? row.remarks.replace(/\[Silli:[^\]]*\]/gi, '').trim()
-                          : '';
+                        const cleanNote = (row.display_remarks ?? row.remarks ?? '')
+                          .replace(/\[(?:Plant|Manpower|Thekedar|Silli):[^\]]*\]/gi, '')
+                          .trim();
 
                         return (
                           <div key={row.id || idx} className="p-3 hover:bg-gray-50/60 transition-colors space-y-2">
@@ -1868,7 +1869,9 @@ export default function ProductionPage() {
                     Cooler Model <span className="text-red-500">*</span>
                   </label>
                   <SearchableSelect
-                    options={models}
+                    options={(models || []).filter((m) =>
+                      isModelManufacturableAtPlant(m, normalizePlant(editingEntry.plant || entryPlant))
+                    )}
                     value={editModelId}
                     onChange={(val) => setEditModelId(val)}
                     onAddNew={(search) => handleOpenAddModelModal(null, search, (newId) => setEditModelId(newId))}
@@ -2152,7 +2155,7 @@ export default function ProductionPage() {
                       setNewModelName(val);
                       const autoCode = generateModelCodeFromName(val);
                       setNewModelCode(autoCode);
-                      setNewModelQr(autoCode ? `JOSPO-${autoCode.replace(/[^A-Z0-9]/g, '')}` : '');
+                      setNewModelQr(autoCode ? buildBrandPrefixedQrData({ name: val, code: autoCode }) : '');
                     }}
                     placeholder="e.g. Jospo Icecool 65 NCG WG"
                     className="input-field text-xs bg-white font-medium"
@@ -2176,7 +2179,7 @@ export default function ProductionPage() {
                       onChange={(e) => {
                         const codeVal = e.target.value.toUpperCase();
                         setNewModelCode(codeVal);
-                        setNewModelQr(codeVal ? `JOSPO-${codeVal.replace(/[^A-Z0-9]/g, '')}` : '');
+                        setNewModelQr(codeVal ? buildBrandPrefixedQrData({ name: newModelName, code: codeVal }) : '');
                       }}
                       placeholder="e.g. ICECOOL-65-NCG-WG"
                       className="input-field text-xs font-mono font-bold bg-white"

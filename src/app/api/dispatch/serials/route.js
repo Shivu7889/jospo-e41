@@ -176,7 +176,7 @@ export async function GET(request) {
             cooler_models(id, name, code, qr_data),
             dispatches(id, vehicle_number, destination, from_location, dispatch_date, status, challan_number, driver_name, lr_number, remarks)
           `)
-          .or(`serial_number.ilike.%${safeQuery}%,unique_key.ilike.%${safeQuery}%,model_code.ilike.%${safeQuery}%`)
+          .or(`serial_number.ilike.%${safeQuery}%,unique_key.ilike.%${safeQuery}%,model_code.ilike.%${safeQuery}%,qr_data.ilike.%${safeQuery}%,raw_qr.ilike.%${safeQuery}%`)
           .order('created_at', { ascending: false })
           .limit(50)
       : { data: [], error: null };

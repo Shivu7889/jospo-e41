@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
-import { getCached, setCached } from '@/lib/serverCache';
+import { getCached, setCached, isFeatureDisabled, markFeatureDisabled, isMissingSchemaError } from '@/lib/serverCache';
 import { normalizePlant, isOwnerUser, ALL_PLANTS_ID } from '@/lib/plants';
 
 export const dynamic = 'force-dynamic';
@@ -29,10 +29,9 @@ export async function GET(request) {
     const forceRefresh = searchParams.get('refresh') === 'true';
 
     const isOwner = isOwnerUser(employee);
-    const isOwnerOrAdmin = isOwner || employee.role === 'admin';
-    const targetPlant = isOwnerOrAdmin
-      ? (plantParam ? (plantParam === ALL_PLANTS_ID ? ALL_PLANTS_ID : normalizePlant(plantParam)) : (normalizePlant(employee?.plant) || ALL_PLANTS_ID))
-      : normalizePlant(employee?.plant);
+    const targetPlant = isOwner
+      ? (plantParam ? (plantParam === ALL_PLANTS_ID ? ALL_PLANTS_ID : normalizePlant(plantParam)) : ALL_PLANTS_ID)
+      : normalizePlant(employee?.plant || 'E41 G2');
 
     const cacheKey = `ledger_${targetPlant}_${modelCode}_${txType}_${startDate}_${endDate}_${page}_${pageSize}`;
     if (!forceRefresh) {
@@ -45,38 +44,41 @@ export async function GET(request) {
     const fromIndex = (page - 1) * pageSize;
     const toIndex = fromIndex + pageSize - 1;
 
-    let query = supabase
-      .from('stock_ledger')
-      .select('*', { count: 'estimated' })
-      .order('created_at', { ascending: false });
+    let entries = [];
+    let resolvedTotal = 0;
+    let useView = !isFeatureDisabled('stock_ledger_view_plant');
 
-    if (targetPlant && targetPlant !== ALL_PLANTS_ID) {
-      query = query.eq('plant', targetPlant);
-    } else {
-      query = query.neq('plant', 'F37');
-    }
-    query = query.neq('plant', 'F37_RM');
-    if (modelCode) {
-      query = query.eq('model_code', modelCode);
-    }
-    if (txType) {
-      query = query.eq('transaction_type', txType);
-    }
-    if (startDate) {
-      query = query.gte('created_at', `${startDate}T00:00:00+05:30`);
-    }
-    if (endDate) {
-      query = query.lte('created_at', `${endDate}T23:59:59.999+05:30`);
+    if (useView) {
+      let query = supabase
+        .from('stock_ledger')
+        .select('*', { count: 'estimated' })
+        .order('created_at', { ascending: false });
+
+      if (targetPlant && targetPlant !== ALL_PLANTS_ID) {
+        query = query.eq('plant', targetPlant);
+      } else {
+        query = query.neq('plant', 'F37');
+      }
+      query = query.neq('plant', 'F37_RM');
+      if (modelCode) query = query.eq('model_code', modelCode);
+      if (txType) query = query.eq('transaction_type', txType);
+      if (startDate) query = query.gte('created_at', `${startDate}T00:00:00+05:30`);
+      if (endDate) query = query.lte('created_at', `${endDate}T23:59:59.999+05:30`);
+
+      const { data, count, error } = await query.range(fromIndex, toIndex);
+      if (!error) {
+        entries = data || [];
+        resolvedTotal = page === 1 && entries.length < pageSize ? entries.length : (count || entries.length);
+      } else {
+        if (isMissingSchemaError(error)) {
+          markFeatureDisabled('stock_ledger_view_plant', 10 * 60 * 1000);
+        }
+        useView = false;
+      }
     }
 
-    query = query.range(fromIndex, toIndex);
-    const { data, count, error } = await query;
-
-    let entries = data || [];
-    let resolvedTotal = page === 1 && entries.length < pageSize ? entries.length : (count || entries.length);
-
-    if (error) {
-      // Fallback to stock_transactions table if stock_ledger view lacks plant or doesn't exist
+    if (!useView) {
+      // Fallback to stock_transactions table cleanly
       const selectStr = modelCode
         ? `
           id,
@@ -109,9 +111,8 @@ export async function GET(request) {
       if (targetPlant && targetPlant !== ALL_PLANTS_ID) {
         fbQuery = fbQuery.eq('plant', targetPlant);
       } else {
-        fbQuery = fbQuery.or('plant.is.null,plant.neq.F37');
+        fbQuery = fbQuery.or('plant.is.null,and(plant.neq.F37,plant.neq.F37_RM)');
       }
-      fbQuery = fbQuery.or('plant.is.null,plant.neq.F37_RM');
       if (modelCode) {
         fbQuery = fbQuery.eq('cooler_models.code', modelCode);
       }

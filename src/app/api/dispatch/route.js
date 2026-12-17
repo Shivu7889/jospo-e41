@@ -1,7 +1,12 @@
 import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
 import { getTodayIST } from '@/lib/date';
-import { formatDispatchRemarks, formatDispatchErpMeta, cleanDispatchRemarks } from '@/lib/dispatch';
+import {
+  formatDispatchRemarks,
+  formatDispatchErpMeta,
+  cleanDispatchRemarks,
+  isDispatchRelevantToPlant,
+} from '@/lib/dispatch';
 import {
   generateNextChallanNumber,
   resolveOrUpsertParty,
@@ -11,6 +16,7 @@ import {
   sanitizePostgrestSearch,
 } from '@/lib/dispatch-server';
 import {
+  ALL_PLANTS_ID,
   normalizePlant,
   matchExplicitPlant,
   isOwnerUser,
@@ -29,7 +35,7 @@ export async function GET(request) {
   try {
     const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'dispatch'] });
     if (auth.error) return auth.error;
-    const { supabase } = auth;
+    const { supabase, employee } = auth;
     const adminDb = createAdminSupabase() || supabase;
     const { searchParams } = new URL(request.url);
 
@@ -41,7 +47,12 @@ export async function GET(request) {
     const limitParam = Math.min(parseInt(searchParams.get('limit') || '150', 10) || 150, 300);
     const forceRefresh = searchParams.get('refresh') === 'true';
 
-    const cacheKey = `dispatch_${status || 'all'}_${dateFrom || ''}_${dateTo || ''}_${search}_${offsetParam}_${limitParam}`;
+    const isOwner = isOwnerUser(employee);
+    const empPlant = employee?.plant ? normalizePlant(employee.plant) : ALL_PLANTS_ID;
+    const isPlantScoped = !isOwner && empPlant && empPlant !== ALL_PLANTS_ID;
+    const scopeKey = isPlantScoped ? empPlant : 'ALL';
+
+    const cacheKey = `dispatch_${scopeKey}_${status || 'all'}_${dateFrom || ''}_${dateTo || ''}_${search}_${offsetParam}_${limitParam}`;
     if (!forceRefresh) {
       const cached = getCached(cacheKey);
       if (cached) {
@@ -148,7 +159,7 @@ export async function GET(request) {
     let { data, error } = await buildDispatchQuery(useExtended);
 
     if (useExtended && error && isMissingSchemaError(error)) {
-      markFeatureDisabled('dispatch_ext');
+      markFeatureDisabled('dispatch_ext', 30 * 1000);
       const fbRes = await buildDispatchQuery(false);
       data = fbRes.data;
       error = fbRes.error;
@@ -158,8 +169,11 @@ export async function GET(request) {
       return NextResponse.json({ error: error.message }, { status: 400 });
     }
 
-    const list = data || [];
-    const payload = { data: list, hasMore: list.length === limitParam };
+    const rawList = data || [];
+    const list = isPlantScoped
+      ? rawList.filter((d) => isDispatchRelevantToPlant(d, empPlant))
+      : rawList;
+    const payload = { data: list, hasMore: rawList.length === limitParam };
     setCached(cacheKey, payload, DISPATCH_CACHE_TTL);
 
     return NextResponse.json(payload, { status: 200 });
@@ -331,9 +345,9 @@ export async function POST(request) {
       }
     }
 
-    // 2.8 Generate sequential FY Challan No & auto-resolve Party Master
+    // 2.8 Only reserve an official sequential FY Challan No when confirming; always resolve Party Master
     const [challanNumber, resolvedPartyId] = await Promise.all([
-      generateNextChallanNumber(adminDb),
+      auto_confirm ? generateNextChallanNumber(adminDb) : Promise.resolve(null),
       resolveOrUpsertParty(adminDb, {
         party_id,
         destination: destination.trim(),
@@ -561,13 +575,28 @@ export async function POST(request) {
       clearStockCache();
     }
 
-    // 5.5 Only mark linked dispatch plan completed when dispatch is actually confirmed
+    // 5.5 Update linked dispatch plan status (mark 'loading' if multi-plant/co-load stops remain, else 'completed')
     if (plan_id && dispatchRecord.status === 'confirmed') {
       try {
+        let nextPlanStatus = isCoLoad ? 'loading' : 'completed';
+        if (!isCoLoad) {
+          const { data: planMeta } = await adminDb
+            .from('dispatch_plans')
+            .select('plant, dispatch_mode, dispatch_plan_items(model_id, plant)')
+            .eq('id', plan_id)
+            .maybeSingle();
+          if (planMeta && (planMeta.plant === 'MULTI' || planMeta.dispatch_mode === 'split')) {
+            const dispatchedIds = new Set(lineItems.map((it) => it.model_id));
+            const hasRemainingPlantItems = (planMeta.dispatch_plan_items || []).some(
+              (pi) => pi.plant && normalizePlant(pi.plant) !== normalizedFromPlant && !dispatchedIds.has(pi.model_id)
+            );
+            if (hasRemainingPlantItems) nextPlanStatus = 'loading';
+          }
+        }
         await adminDb
           .from('dispatch_plans')
           .update({
-            status: 'completed',
+            status: nextPlanStatus,
             linked_dispatch_id: dispatchRecord.id,
             updated_at: new Date().toISOString(),
           })

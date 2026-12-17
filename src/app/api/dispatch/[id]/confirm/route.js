@@ -4,6 +4,8 @@ import { createAdminSupabase } from '@/lib/supabase-server';
 import { normalizePlant, isOwnerUser } from '@/lib/plants';
 import { clearStockCache } from '@/app/api/stock/route';
 import { invalidateCache } from '@/lib/serverCache';
+import { generateNextChallanNumber } from '@/lib/dispatch-server';
+import { formatDispatchErpMeta, parseDispatchErpMeta, resolveDispatchChallanNumber, isCoLoadingDispatch, resolveCoLoadingStatus } from '@/lib/dispatch';
 
 export const dynamic = 'force-dynamic';
 
@@ -70,6 +72,20 @@ export async function POST(request, { params }) {
         ? 'in_transit'
         : dispatch.transfer_status || 'completed';
 
+    const existingChallan = dispatch.challan_number || parseDispatchErpMeta(dispatch.remarks).challan_number || '';
+    const challanNumber = existingChallan || (await generateNextChallanNumber(adminDb));
+    let confirmedRemarks = dispatch.remarks || '';
+    if (!existingChallan) {
+      const prevMeta = parseDispatchErpMeta(dispatch.remarks);
+      const nextMetaTag = formatDispatchErpMeta({
+        ...prevMeta,
+        challan_number: challanNumber,
+      });
+      if (nextMetaTag) {
+        confirmedRemarks = `${confirmedRemarks.replace(/\[ERP_META:[^\]]+\]/gi, '').trim()} ${nextMetaTag}`.trim();
+      }
+    }
+
     let { data: claimed, error: claimErr } = await adminDb
       .from('dispatches')
       .update({
@@ -77,19 +93,21 @@ export async function POST(request, { params }) {
         confirmed_at: nowIso,
         updated_at: nowIso,
         transfer_status: transferStatus,
+        ...(!existingChallan ? { challan_number: challanNumber, remarks: confirmedRemarks } : {}),
       })
       .eq('id', id)
       .eq('status', 'draft')
       .select('id')
       .maybeSingle();
 
-    if (claimErr && (claimErr.message?.includes('transfer_status') || claimErr.code === 'PGRST204')) {
+    if (claimErr && (claimErr.message?.includes('transfer_status') || claimErr.message?.includes('challan_number') || claimErr.code === 'PGRST204')) {
       const fbClaim = await adminDb
         .from('dispatches')
         .update({
           status: 'confirmed',
           confirmed_at: nowIso,
           updated_at: nowIso,
+          ...(!existingChallan ? { remarks: confirmedRemarks } : {}),
         })
         .eq('id', id)
         .eq('status', 'draft')
@@ -149,12 +167,30 @@ export async function POST(request, { params }) {
       );
     }
 
+    // Update linked dispatch plan status if this draft was tied to a dispatch plan
+    if (dispatch.plan_id) {
+      try {
+        const isPendingCoLoad = isCoLoadingDispatch(dispatch) && resolveCoLoadingStatus(dispatch) === 'part_loaded';
+        await adminDb
+          .from('dispatch_plans')
+          .update({
+            status: isPendingCoLoad ? 'loading' : 'completed',
+            linked_dispatch_id: id,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', dispatch.plan_id);
+      } catch (planErr) {
+        console.warn('Could not sync dispatch_plans on confirm:', planErr);
+      }
+    }
+
     clearStockCache();
     invalidateCache('dispatch_', 'planning_');
 
     return NextResponse.json(
       {
         success: true,
+        challan_number: challanNumber,
         message: 'Dispatch confirmed successfully and stock deducted.',
       },
       { status: 200 }

@@ -46,6 +46,7 @@ export default function ReportsPage() {
 
   // 3. Monthly Summary Tab Filter States (IST)
   const [istYearNum, istMonthNum] = todayStr.split('-').map((v) => parseInt(v, 10));
+  const currentYear = istYearNum;
   const [selectedMonth, setSelectedMonth] = useState(istMonthNum);
   const [selectedYear, setSelectedYear] = useState(istYearNum);
 
@@ -84,78 +85,49 @@ export default function ReportsPage() {
     }
   }, []);
 
+  const computeIstDateRange = (preset) => {
+    const todayIst = getTodayIST();
+    const [y, m, d] = todayIst.split('-').map((v) => parseInt(v, 10));
+    const utcToday = new Date(Date.UTC(y, m - 1, d));
+    const toYMD = (dt) => dt.toISOString().slice(0, 10);
+
+    if (preset === 'today') return [todayIst, todayIst];
+    if (preset === 'yesterday') {
+      const yest = new Date(utcToday);
+      yest.setUTCDate(yest.getUTCDate() - 1);
+      const s = toYMD(yest);
+      return [s, s];
+    }
+    if (preset === 'this_week') {
+      const start = new Date(utcToday);
+      const day = start.getUTCDay() || 7; // Monday = 1
+      start.setUTCDate(start.getUTCDate() - day + 1);
+      return [toYMD(start), todayIst];
+    }
+    if (preset === 'this_month') {
+      const start = new Date(Date.UTC(y, m - 1, 1));
+      return [toYMD(start), todayIst];
+    }
+    if (preset === 'last_month') {
+      const start = new Date(Date.UTC(y, m - 2, 1));
+      const end = new Date(Date.UTC(y, m - 1, 0));
+      return [toYMD(start), toYMD(end)];
+    }
+    return ['2024-01-01', todayIst];
+  };
+
   // Quick Date Preset helper for Production
   const handleSetProductionDatePreset = (preset) => {
-    const today = new Date();
-    const pad = (n) => String(n).padStart(2, '0');
-    const toYMD = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-
-    if (preset === 'today') {
-      const s = toYMD(today);
-      setProductionStartDate(s);
-      setProductionEndDate(s);
-    } else if (preset === 'yesterday') {
-      const y = new Date(today);
-      y.setDate(y.getDate() - 1);
-      const s = toYMD(y);
-      setProductionStartDate(s);
-      setProductionEndDate(s);
-    } else if (preset === 'this_week') {
-      const d = new Date(today);
-      const day = d.getDay() || 7; // Monday = 1
-      d.setDate(d.getDate() - day + 1);
-      setProductionStartDate(toYMD(d));
-      setProductionEndDate(toYMD(today));
-    } else if (preset === 'this_month') {
-      const d = new Date(today.getFullYear(), today.getMonth(), 1);
-      setProductionStartDate(toYMD(d));
-      setProductionEndDate(toYMD(today));
-    } else if (preset === 'last_month') {
-      const start = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-      const end = new Date(today.getFullYear(), today.getMonth(), 0);
-      setProductionStartDate(toYMD(start));
-      setProductionEndDate(toYMD(end));
-    } else if (preset === 'all') {
-      setProductionStartDate('2024-01-01');
-      setProductionEndDate(toYMD(today));
-    }
+    const [start, end] = computeIstDateRange(preset);
+    setProductionStartDate(start);
+    setProductionEndDate(end);
   };
 
   // Quick Date Preset helper for Dispatch
   const handleSetDispatchDatePreset = (preset) => {
-    const today = new Date();
-    const pad = (n) => String(n).padStart(2, '0');
-    const toYMD = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-
-    if (preset === 'today') {
-      const s = toYMD(today);
-      setDispatchStartDate(s);
-      setDispatchEndDate(s);
-    } else if (preset === 'yesterday') {
-      const y = new Date(today);
-      y.setDate(y.getDate() - 1);
-      const s = toYMD(y);
-      setDispatchStartDate(s);
-      setDispatchEndDate(s);
-    } else if (preset === 'this_week') {
-      const d = new Date(today);
-      const day = d.getDay() || 7;
-      d.setDate(d.getDate() - day + 1);
-      setDispatchStartDate(toYMD(d));
-      setDispatchEndDate(toYMD(today));
-    } else if (preset === 'this_month') {
-      const d = new Date(today.getFullYear(), today.getMonth(), 1);
-      setDispatchStartDate(toYMD(d));
-      setDispatchEndDate(toYMD(today));
-    } else if (preset === 'last_month') {
-      const start = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-      const end = new Date(today.getFullYear(), today.getMonth(), 0);
-      setDispatchStartDate(toYMD(start));
-      setDispatchEndDate(toYMD(end));
-    } else if (preset === 'all') {
-      setDispatchStartDate('2024-01-01');
-      setDispatchEndDate(toYMD(today));
-    }
+    const [start, end] = computeIstDateRange(preset);
+    setDispatchStartDate(start);
+    setDispatchEndDate(end);
   };
 
   // Reset Production Filters

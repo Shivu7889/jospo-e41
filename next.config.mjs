@@ -30,6 +30,24 @@ const nextConfig = {
       ],
     },
     {
+      source: '/sw.js',
+      headers: [
+        {
+          key: 'Cache-Control',
+          value: 'no-cache, no-store, must-revalidate',
+        },
+      ],
+    },
+    {
+      source: '/manifest.json',
+      headers: [
+        {
+          key: 'Cache-Control',
+          value: 'no-cache, must-revalidate',
+        },
+      ],
+    },
+    {
       source: '/(.*)',
       headers: [
         {
@@ -41,8 +59,8 @@ const nextConfig = {
           value: 'DENY',
         },
         {
-          key: 'X-XSS-Protection',
-          value: '1; mode=block',
+          key: 'Strict-Transport-Security',
+          value: 'max-age=31536000; includeSubDomains',
         },
       ],
     },

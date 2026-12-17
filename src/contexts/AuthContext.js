@@ -39,12 +39,13 @@ export function AuthProvider({ children }) {
       try {
         const lastSync = Number(localStorage.getItem('jospo_auth_last_sync') || 0);
         const cachedEmp = localStorage.getItem(CACHE_EMP_KEY);
-        if (cachedEmp && Date.now() - lastSync < 5 * 60 * 1000) {
+        // Short 60s revalidation cache so role/deactivation updates sync quickly
+        if (cachedEmp && Date.now() - lastSync < 60 * 1000) {
           return;
         }
       } catch (e) {}
     }
-    if (fetchingEmpRef.current) return;
+    if (!force && fetchingEmpRef.current) return;
     fetchingEmpRef.current = true;
     try {
       let empData = null;
@@ -93,7 +94,10 @@ export function AuthProvider({ children }) {
   };
 
   useEffect(() => {
-    if (!supabase) return;
+    if (!supabase) {
+      setLoading(false);
+      return;
+    }
 
     let mounted = true;
 
@@ -110,17 +114,17 @@ export function AuthProvider({ children }) {
       } catch (e) {}
     }
 
-    // Background validation: verify session with Supabase (Stale-While-Revalidate)
+    // Server-side verified session check
     const verifySession = async () => {
       try {
-        const { data: { session } } = await supabase.auth.getSession();
+        const { data: { user: verifiedUser }, error: getUserErr } = await supabase.auth.getUser();
         if (!mounted) return;
 
-        if (session?.user) {
-          updateCachedUser(session.user);
-          await fetchEmployee(session.user.id, false);
+        if (!getUserErr && verifiedUser) {
+          updateCachedUser(verifiedUser);
+          await fetchEmployee(verifiedUser.id, false);
         } else {
-          // No active session: clear cached credentials
+          // No active server-verified session: clear cached credentials
           updateCachedUser(null);
           updateCachedEmployee(null);
         }
@@ -141,6 +145,13 @@ export function AuthProvider({ children }) {
         if (event === 'SIGNED_OUT' || !session?.user) {
           updateCachedUser(null);
           updateCachedEmployee(null);
+          if (typeof window !== 'undefined') {
+            try {
+              localStorage.removeItem('jospo_auth_last_sync');
+              localStorage.removeItem('jospo_active_plant');
+              sessionStorage.clear();
+            } catch (e) {}
+          }
           setLoading(false);
         } else if (event === 'SIGNED_IN' || event === 'USER_UPDATED') {
           updateCachedUser(session.user);
@@ -179,6 +190,8 @@ export function AuthProvider({ children }) {
     updateCachedEmployee(null);
     if (typeof window !== 'undefined') {
       try {
+        localStorage.removeItem('jospo_auth_last_sync');
+        localStorage.removeItem('jospo_active_plant');
         sessionStorage.clear();
       } catch (e) {}
     }

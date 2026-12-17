@@ -326,6 +326,9 @@ export function resolveDispatchChallanNumber(dispatch) {
   if (dispatch.challan_number) return dispatch.challan_number;
   const meta = parseDispatchErpMeta(dispatch.remarks);
   if (meta.challan_number) return meta.challan_number;
+  if (dispatch.status === 'draft') {
+    return `DRAFT-${(dispatch.id || 'NEW').slice(0, 6).toUpperCase()}`;
+  }
   return `MSA-DC-${(dispatch.id || 'NEW').slice(0, 8).toUpperCase()}`;
 }
 

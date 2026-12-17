@@ -2,7 +2,12 @@ import { NextResponse } from 'next/server';
 import { createAdminSupabase } from '@/lib/supabase-server';
 import { authenticateRequest } from '@/lib/auth';
 import { getTodayIST } from '@/lib/date';
-import { normalizePlant, resolveModelManufacturingPlant, ALL_PLANTS_ID } from '@/lib/plants';
+import {
+  normalizePlant,
+  resolveModelManufacturingPlant,
+  isRawMaterialModel,
+  ALL_PLANTS_ID,
+} from '@/lib/plants';
 
 import { clearStockCache } from '@/app/api/stock/route';
 import { getCached, setCached, invalidateCache } from '@/lib/serverCache';
@@ -363,13 +368,32 @@ export async function POST(request) {
     }
 
     const modelsMap = Object.fromEntries(modelsData.map((m) => [m.id, m]));
-    const targetPlant = normalizePlant(body.plant || employee.plant || 'E41 G2');
+    const isAdminOrOwner = employee.role === 'admin' || employee.role === 'owner' || employee.is_owner === true;
+    const requestedPlant = normalizePlant(body.plant || employee.plant || 'E41 G2');
+    if (
+      !isAdminOrOwner &&
+      employee.plant &&
+      employee.plant !== ALL_PLANTS_ID &&
+      requestedPlant !== normalizePlant(employee.plant)
+    ) {
+      return NextResponse.json(
+        { success: false, error: `Unauthorized: You can only record production for ${normalizePlant(employee.plant)} plant.` },
+        { status: 403 }
+      );
+    }
+    const targetPlant = requestedPlant;
 
     for (const item of rawItems) {
       const model = modelsMap[item.model_id];
       if (!model) {
         return NextResponse.json(
           { success: false, error: `Model ID ${item.model_id} does not exist.` },
+          { status: 400 }
+        );
+      }
+      if (isRawMaterialModel(model)) {
+        return NextResponse.json(
+          { success: false, error: `"${model.name}" is a raw material item, not a finished production model.` },
           { status: 400 }
         );
       }
@@ -460,10 +484,20 @@ export async function POST(request) {
         delete c.plant;
         return c;
       });
+      const fbSelectFields = `
+        id,
+        model_id,
+        quantity,
+        production_date,
+        remarks,
+        created_at,
+        cooler_models (id, name, code),
+        employees (id, name)
+      `;
       const retryResult = await supabase
         .from('production_entries')
         .insert(fbPayloads)
-        .select(selectFields);
+        .select(fbSelectFields);
       insertedEntries = retryResult.data;
       prodErr = retryResult.error;
     }
@@ -659,6 +693,12 @@ export async function PUT(request) {
           { status: 400 }
         );
       }
+      if (isRawMaterialModel(m)) {
+        return NextResponse.json(
+          { success: false, error: `"${m.name}" is a raw material item and cannot be logged in production.` },
+          { status: 400 }
+        );
+      }
       const mfgPlant = resolveModelManufacturingPlant(m);
       if (targetPlant !== ALL_PLANTS_ID && mfgPlant !== targetPlant) {
         return NextResponse.json(
@@ -828,8 +868,10 @@ export async function PUT(request) {
           if (txErr && (txErr.message?.includes('plant') || txErr.code === 'PGRST204')) {
             delete txUpdate.plant;
             txUpdate.notes = `[Plant: ${targetPlant}] ${stockNote}`;
-            await db.from('stock_transactions').update(txUpdate).eq('id', existingTx.id);
+            const fbTxUpd = await db.from('stock_transactions').update(txUpdate).eq('id', existingTx.id);
+            txErr = fbTxUpd.error;
           }
+          if (txErr) throw txErr;
         } else {
           let txInsert = {
             model_id: item.model_id,
@@ -844,8 +886,10 @@ export async function PUT(request) {
           if (txErr && (txErr.message?.includes('plant') || txErr.code === 'PGRST204')) {
             delete txInsert.plant;
             txInsert.notes = `[Plant: ${targetPlant}] ${stockNote}`;
-            await db.from('stock_transactions').insert(txInsert);
+            const fbTxIns = await db.from('stock_transactions').insert(txInsert);
+            txErr = fbTxIns.error;
           }
+          if (txErr) throw txErr;
         }
       } else {
         // INSERT new entry (e.g. missed model added to sheet)
@@ -1000,11 +1044,11 @@ export async function PATCH(request) {
     // Fetch the existing production entry to verify ownership, plant, and creation date
     let { data: targetEntry, error: fetchErr } = await db
       .from('production_entries')
-      .select('id, model_id, quantity, production_date, remarks, employee_id, created_at, contractor_name, plant')
+      .select('id, model_id, quantity, production_date, remarks, employee_id, created_at, contractor_name, manpower, plant')
       .eq('id', id)
       .single();
 
-    if (fetchErr && (fetchErr.code === 'PGRST204' || fetchErr.message?.includes('plant'))) {
+    if (fetchErr && (fetchErr.code === 'PGRST204' || fetchErr.message?.includes('plant') || fetchErr.message?.includes('manpower'))) {
       const fbFetch = await db
         .from('production_entries')
         .select('id, model_id, quantity, production_date, remarks, employee_id, created_at, contractor_name')
@@ -1020,6 +1064,13 @@ export async function PATCH(request) {
     const entryPlant = resolveProductionEntryPlant(targetEntry, employee.plant || 'E41 G2');
 
     // Strict Permissions:
+    // Plant-bound staff cannot edit entries from another plant
+    if (!isAdmin && employee.plant && employee.plant !== ALL_PLANTS_ID && normalizePlant(employee.plant) !== entryPlant) {
+      return NextResponse.json(
+        { success: false, error: `Forbidden: This entry belongs to ${entryPlant} plant.` },
+        { status: 403 }
+      );
+    }
     // If not Admin, user MUST be the employee who logged it, AND entry MUST be from today!
     if (!isAdmin) {
       if (targetEntry.employee_id && targetEntry.employee_id !== employee.id) {
@@ -1081,11 +1132,27 @@ export async function PATCH(request) {
     if (model_id !== undefined && model_id !== targetEntry.model_id) {
       const { data: modelData, error: modelErr } = await db
         .from('cooler_models')
-        .select('id, name, code, is_active')
+        .select('id, name, code, is_active, description, manufacturing_plant')
         .eq('id', model_id)
         .single();
       if (modelErr || !modelData) {
         return NextResponse.json({ success: false, error: 'Selected cooler model not found.' }, { status: 400 });
+      }
+      if (!modelData.is_active || isRawMaterialModel(modelData)) {
+        return NextResponse.json(
+          { success: false, error: `Model "${modelData.name}" is inactive or not a valid production model.` },
+          { status: 400 }
+        );
+      }
+      const newModelPlant = resolveModelManufacturingPlant(modelData);
+      if (newModelPlant !== entryPlant) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `Model "${modelData.code}" belongs to ${newModelPlant} plant and cannot be assigned to a ${entryPlant} entry.`,
+          },
+          { status: 400 }
+        );
       }
 
       // Plant-accurate negative stock guard: verify current stock of original model at entryPlant
@@ -1204,12 +1271,14 @@ export async function PATCH(request) {
 
     if (existingTx) {
       let txPatch = { model_id: newModelId, quantity: newQuantity, plant: entryPlant, notes: stockNote };
-      const { error: txErr } = await db.from('stock_transactions').update(txPatch).eq('id', existingTx.id);
+      let { error: txErr } = await db.from('stock_transactions').update(txPatch).eq('id', existingTx.id);
       if (txErr && (txErr.message?.includes('plant') || txErr.code === 'PGRST204')) {
         delete txPatch.plant;
         txPatch.notes = `[Plant: ${entryPlant}] ${stockNote}`;
-        await db.from('stock_transactions').update(txPatch).eq('id', existingTx.id);
+        const fbTx = await db.from('stock_transactions').update(txPatch).eq('id', existingTx.id);
+        txErr = fbTx.error;
       }
+      if (txErr) throw txErr;
     } else {
       let txIns = {
         model_id: newModelId,
@@ -1220,12 +1289,14 @@ export async function PATCH(request) {
         plant: entryPlant,
         notes: stockNote,
       };
-      const { error: txErr } = await db.from('stock_transactions').insert(txIns);
+      let { error: txErr } = await db.from('stock_transactions').insert(txIns);
       if (txErr && (txErr.message?.includes('plant') || txErr.code === 'PGRST204')) {
         delete txIns.plant;
         txIns.notes = `[Plant: ${entryPlant}] ${stockNote}`;
-        await db.from('stock_transactions').insert(txIns);
+        const fbTx = await db.from('stock_transactions').insert(txIns);
+        txErr = fbTx.error;
       }
+      if (txErr) throw txErr;
     }
 
     clearProductionCache();
@@ -1306,6 +1377,13 @@ export async function DELETE(request) {
       return NextResponse.json({ success: false, error: 'Production entry not found.' }, { status: 404 });
     }
     const delEntryPlant = resolveProductionEntryPlant(targetEntry, employee.plant || 'E41 G2');
+
+    if (!isAdmin && employee.plant && employee.plant !== ALL_PLANTS_ID && normalizePlant(employee.plant) !== delEntryPlant) {
+      return NextResponse.json(
+        { success: false, error: `Forbidden: This entry belongs to ${delEntryPlant} plant.` },
+        { status: 403 }
+      );
+    }
 
     // Strict Permissions:
     // If not Admin, user MUST be the employee who logged it, AND entry MUST be from today!

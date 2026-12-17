@@ -111,7 +111,7 @@ export default function StockPage() {
 
     if (!hasOverviewCache) {
       setStockList([]);
-      setStats({ totalUnitsInStock: 0, totalModels: 0, todayProduction: 0, todayDispatch: 0, lowStockCount: 0, outOfStockCount: 0 });
+      setStats({ totalStock: 0, todayProduction: 0, todayDispatch: 0, activeModelsCount: 0 });
       setLoadingOverview(true);
     }
     if (!hasLedgerCache) {
@@ -208,7 +208,7 @@ export default function StockPage() {
         setLoadingLedger(false);
       }
     }
-  }, [activePlant, selectedModel, selectedType, startDate, endDate, page, pageSize, showToast]);
+  }, [effectiveStockPlant, activePlant, selectedModel, selectedType, startDate, endDate, page, pageSize, showToast]);
 
   useEffect(() => {
     fetchStockOverview();
@@ -350,7 +350,8 @@ export default function StockPage() {
     const rows = filteredStockList.map((item, idx) => {
       const stock = item.current_stock ?? 0;
       let status = 'In Stock';
-      if (stock === 0) status = 'Out of Stock';
+      if (stock < 0) status = 'Overdraft (< 0)';
+      else if (stock === 0) status = 'Out of Stock';
       else if (stock < 10) status = 'Low Stock (< 10)';
 
       return {

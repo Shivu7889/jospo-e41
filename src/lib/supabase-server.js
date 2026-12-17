@@ -34,10 +34,10 @@ export async function createServerSupabase() {
           try {
             cookiesToSet.forEach(({ name, value, options }) =>
               cookieStore.set(name, value, {
-                ...options,
-                maxAge: 60 * 60 * 24 * 365,
                 path: '/',
                 sameSite: 'lax',
+                maxAge: 60 * 60 * 24 * 365,
+                ...options,
               })
             );
           } catch {

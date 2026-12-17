@@ -42,12 +42,21 @@ export default function DeliveryChallanModal({ dispatch, onClose }) {
   const logistics = resolveDispatchLogistics(dispatch);
   const verifiedSerials = resolveDispatchSerialsList(dispatch);
 
-  const serialsByModel = verifiedSerials.reduce((acc, s) => {
-    const key = s.model_code || 'UNIT';
-    if (!acc[key]) acc[key] = [];
-    acc[key].push(`#${s.serial_number}`);
-    return acc;
-  }, {});
+  const serialGroups = isCoLoad
+    ? verifiedSerials.reduce((acc, s) => {
+        const plantLabel = s.loaded_plant || plantName;
+        const key = `${s.model_code || 'UNIT'} (${plantLabel})`;
+        if (!acc[key]) acc[key] = [];
+        acc[key].push(`#${s.serial_number}`);
+        return acc;
+      }, {})
+    : verifiedSerials.reduce((acc, s) => {
+        const key = s.model_code || 'UNIT';
+        if (!acc[key]) acc[key] = [];
+        acc[key].push(`#${s.serial_number}`);
+        return acc;
+      }, {});
+  const serialsByModel = serialGroups;
 
   // Strip raw Verified Box Serials block from free-text remarks when rendering structured serial box separately
   const cleanUserNotes = cleanDispatchRemarks(dispatch.remarks || '')
@@ -124,11 +133,26 @@ export default function DeliveryChallanModal({ dispatch, onClose }) {
         {/* Scrollable Printable Document Sheet */}
         <div className="overflow-y-auto flex-1 p-4 sm:p-6 print:overflow-visible print:p-0">
         <div className="border-2 border-gray-900 p-6 rounded-lg text-gray-900 text-xs font-sans print:border-2 print:border-black print:p-6 print:rounded-none">
+          {/* Status Banner for Draft / Cancelled */}
+          {dispatch.status === 'draft' && (
+            <div className="mb-3 px-3 py-1.5 bg-amber-100 border-2 border-amber-500 text-amber-950 font-black text-center text-xs uppercase tracking-widest rounded print:bg-white print:text-black">
+              ⚠️ DRAFT GATE PASS — NOT CONFIRMED / STOCK NOT DEDUCTED
+            </div>
+          )}
+          {dispatch.status === 'cancelled' && (
+            <div className="mb-3 px-3 py-1.5 bg-rose-100 border-2 border-rose-600 text-rose-900 font-black text-center text-xs uppercase tracking-widest rounded print:bg-white print:text-black">
+              🚫 CANCELLED DISPATCH — VOID GATE PASS
+            </div>
+          )}
+
           {/* Header */}
           <div className="text-center border-b-2 border-gray-900 pb-3 mb-4">
             <h1 className="text-2xl font-black uppercase tracking-wider text-gray-950">
               MS APPLIANCES
             </h1>
+            <p className="text-[11px] font-bold uppercase tracking-widest text-gray-700 mt-0.5">
+              JOSPO AIR COOLERS — MANUFACTURING &amp; DISPATCH DIVISION
+            </p>
             <p className="text-xs text-gray-800 font-semibold mt-1">
               Plot no - {plantName}, salarpur kharithal tijara rajasthan 301018
             </p>
@@ -179,12 +203,18 @@ export default function DeliveryChallanModal({ dispatch, onClose }) {
                 {typeMeta.type === 'local' ? 'Destination Plant / Receiving Unit:' : 'Destination / Consignee:'}
               </p>
               <p className="font-bold text-gray-900">{dispatch.destination || 'N/A'}</p>
-              {(logistics.party_gstin || logistics.party_phone || logistics.party_address) && (
+              {(logistics.party_gstin || logistics.party_phone || logistics.party_city || logistics.party_address) && (
                 <p className="text-[10px] text-gray-700 mt-0.5 leading-snug">
-                  {logistics.party_gstin ? `GSTIN: ${logistics.party_gstin}` : ''}
-                  {logistics.party_gstin && logistics.party_phone ? ' · ' : ''}
-                  {logistics.party_phone ? `Ph: ${logistics.party_phone}` : ''}
-                  {logistics.party_address ? ` · ${logistics.party_address}` : ''}
+                  {[
+                    logistics.party_gstin ? `GSTIN: ${logistics.party_gstin}` : '',
+                    logistics.party_phone ? `Ph: ${logistics.party_phone}` : '',
+                    logistics.party_city || '',
+                    logistics.party_address && logistics.party_address !== logistics.party_city
+                      ? logistics.party_address
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
                 </p>
               )}
               {isCoLoad && (
@@ -349,11 +379,11 @@ export default function DeliveryChallanModal({ dispatch, onClose }) {
           {isCoLoad ? (
             <div className="pt-6 border-t-2 border-dashed border-gray-400">
               <div className="flex flex-wrap items-end justify-between gap-3 text-center text-[10px]">
-                {Object.keys(byPlantSummary).map((plantName, pIdx) => (
-                  <div key={plantName} className="flex-1 min-w-[90px]">
+                {Object.keys(byPlantSummary).map((stopPlant, pIdx) => (
+                  <div key={stopPlant} className="flex-1 min-w-[90px]">
                     <div className="h-10"></div>
                     <div className="border-t border-gray-700 pt-1 font-semibold">
-                      Stop {pIdx + 1} ({plantName})
+                      Stop {pIdx + 1} ({stopPlant})
                     </div>
                   </div>
                 ))}

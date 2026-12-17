@@ -79,7 +79,7 @@ export async function POST(request, { params }) {
 
     if (!isInboundEnabledForPlant(resolvedDestPlant)) {
       return NextResponse.json(
-        { error: `Inbound transfer receiving is currently disabled for ${resolvedDestPlant} plant. It is active on E41 G2 plant only.` },
+        { error: `Inbound transfer receiving is currently disabled for ${resolvedDestPlant} plant.` },
         { status: 400 }
       );
     }

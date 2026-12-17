@@ -321,12 +321,25 @@ export default function DispatchListPage() {
     return items.reduce((acc, item) => acc + (Number(item.quantity) || 0), 0);
   };
 
+  // Helper: checks if dispatch originated from or co-loaded stock at the target plant
+  const isOutwardOrCoLoadedForPlant = useCallback((d, plant) => {
+    if (!d) return false;
+    if (plant === ALL_PLANTS_ID) return true;
+    if (isOutwardDispatchForPlant(d, plant)) return true;
+    if (isCoLoadingDispatch(d)) {
+      const pNorm = normalizePlant(plant);
+      if (normalizePlant(d.second_plant) === pNorm || normalizePlant(d.third_plant) === pNorm) return true;
+      if ((d.dispatch_items || []).some((it) => resolveItemLoadedPlant(it, d) === pNorm)) return true;
+    }
+    return false;
+  }, []);
+
   // Filtered dispatches (scoped to activePlant)
   const filteredDispatches = useMemo(() => {
     return dispatches.filter((d) => {
-      // Plant scope: if activePlant is not ALL, dispatch must be an outward dispatch from activePlant
+      // Plant scope: outward or co-loaded from activePlant
       if (activePlant !== ALL_PLANTS_ID) {
-        if (!isOutwardDispatchForPlant(d, activePlant)) return false;
+        if (!isOutwardOrCoLoadedForPlant(d, activePlant)) return false;
       }
       // Status filter
       if (statusFilter !== 'all' && d.status !== statusFilter) {
@@ -388,7 +401,7 @@ export default function DispatchListPage() {
       }
       return true;
     });
-  }, [dispatches, activePlant, statusFilter, typeFilter, dateFrom, dateTo, searchTerm]);
+  }, [dispatches, activePlant, statusFilter, typeFilter, dateFrom, dateTo, searchTerm, isOutwardOrCoLoadedForPlant]);
 
   // Incoming vehicles waiting for secondary co-loading at this plant (active for cooler plants & All Plants)
   const incomingCoLoadVehicles = useMemo(() => {
@@ -463,7 +476,7 @@ export default function DispatchListPage() {
     const todayStr = getTodayIST();
     const relevant = activePlant === ALL_PLANTS_ID
       ? dispatches
-      : dispatches.filter((d) => isOutwardDispatchForPlant(d, activePlant));
+      : dispatches.filter((d) => isOutwardOrCoLoadedForPlant(d, activePlant));
 
     const total = relevant.length;
     const drafts = relevant.filter((d) => d.status === 'draft').length;
@@ -483,7 +496,7 @@ export default function DispatchListPage() {
       }, 0);
 
     return { total, drafts, confirmedToday, totalUnitsDispatched };
-  }, [dispatches, activePlant]);
+  }, [dispatches, activePlant, isOutwardOrCoLoadedForPlant]);
 
   // Handle Accept Inbound Transfer (adds stock to receiving plant)
   const handleAcceptTransfer = async () => {
@@ -940,7 +953,7 @@ export default function DispatchListPage() {
   };
 
   // Export filtered dispatches to Excel (.xlsx)
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
     if (!filteredDispatches.length) {
       showToast('No dispatches to export matching current filters.', 'warning');
       return;
@@ -976,7 +989,7 @@ export default function DispatchListPage() {
     });
 
     const dateStr = getTodayIST();
-    exportToExcel(rows, `Jospo_Dispatches_${dateStr}`, 'Dispatches');
+    await exportToExcel(rows, `Jospo_Dispatches_${dateStr}`, 'Dispatches');
     showToast(`Exported ${rows.length} dispatch records to Excel`, 'success');
   };
 
@@ -1555,11 +1568,14 @@ export default function DispatchListPage() {
                                 <span className="text-gray-900 font-semibold">{dispatch.destination}</span>
                               </div>
                             </div>
-                            {cleanDispatchRemarks(dispatch.remarks) && (
-                              <p className="text-xs text-gray-500 truncate max-w-xs mt-1">
-                                Note: {cleanDispatchRemarks(dispatch.remarks)}
-                              </p>
-                            )}
+                            {(() => {
+                              const noteText = cleanDispatchRemarks(dispatch.remarks).split('Verified Box Serials:')[0].trim();
+                              return noteText ? (
+                                <p className="text-xs text-gray-500 truncate max-w-xs mt-1">
+                                  Note: {noteText}
+                                </p>
+                              ) : null;
+                            })()}
                           </td>
 
                           {/* Total Quantity */}
@@ -2346,7 +2362,7 @@ export default function DispatchListPage() {
                         }}
                         className="input-field text-xs font-medium"
                       >
-                        {PLANTS.map((p) => (
+                        {PLANTS.filter((p) => p.id !== 'F37' || editFromLocation === 'F37').map((p) => (
                           <option key={p.id} value={p.id}>{p.name}</option>
                         ))}
                       </select>
@@ -3317,7 +3333,7 @@ export default function DispatchListPage() {
                   Select Next Loading Plant (Stop 2): <span className="text-red-500">*</span>
                 </label>
                 <div className="grid grid-cols-2 gap-2">
-                  {PLANTS.filter((p) => p.id !== normalizePlant(sendToNextPlantModal.from_location)).map((plant) => (
+                  {PLANTS.filter((p) => p.id !== 'F37' && p.id !== normalizePlant(sendToNextPlantModal.from_location)).map((plant) => (
                     <button
                       key={plant.id}
                       type="button"

@@ -34,32 +34,16 @@ export function PlantProvider({ children }) {
   const [inboundTransfersCount, setInboundTransfersCount] = useState(0);
   const [loadingTransfers, setLoadingTransfers] = useState(false);
 
-  // Hydrate saved plant & cached inbound count on client mount
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) setActivePlantState(saved);
-      const cached = sessionStorage.getItem('jospo_inbound_count');
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (typeof parsed?.count === 'number') setInboundTransfersCount(parsed.count);
-      }
-    } catch (e) {}
-  }, []);
-
-  // Sync activePlant based on role / userPlant
+  // Sync activePlant based on role / userPlant once auth resolves (prevents wrong-plant flash)
   useEffect(() => {
     if (authLoading) return;
 
     if (!isOwner) {
-      // Non-owner employees are strictly bound to their assigned plant
       setActivePlantState(userPlant);
       if (typeof window !== 'undefined') {
         localStorage.setItem(STORAGE_KEY, userPlant);
       }
     } else {
-      // Owner can view ALL or any specific plant
       if (typeof window !== 'undefined') {
         const saved = localStorage.getItem(STORAGE_KEY);
         if (saved && (saved === ALL_PLANTS_ID || PLANTS.some((p) => p.id === saved))) {
@@ -112,23 +96,29 @@ export function PlantProvider({ children }) {
 
     try {
       setLoadingTransfers(true);
-      // Only fetch local transfers in_transit instead of scanning all confirmed party dispatches!
-      let { data, error } = await supabase
+      // Only fetch local transfers in_transit ordered newest first instead of scanning arbitrary rows
+      let q = supabase
         .from('dispatches')
         .select('id, destination, destination_plant, transfer_status, status, remarks, from_location, received_at, dispatch_type')
         .eq('status', 'confirmed')
         .eq('dispatch_type', 'local')
         .eq('transfer_status', 'in_transit')
         .is('received_at', null)
-        .limit(50);
+        .order('created_at', { ascending: false })
+        .limit(100);
+      if (activePlant !== ALL_PLANTS_ID) {
+        q = q.eq('destination_plant', activePlant);
+      }
+      let { data, error } = await q;
 
-      if (error && (error.message?.includes('dispatch_type') || error.message?.includes('transfer_status') || error.message?.includes('received_at'))) {
+      if (error && (error.message?.includes('dispatch_type') || error.message?.includes('transfer_status') || error.message?.includes('received_at') || error.message?.includes('destination_plant'))) {
         const retry = await supabase
           .from('dispatches')
-          .select('id, destination, destination_plant, transfer_status, status, remarks, from_location')
+          .select('id, destination, transfer_status, status, remarks, from_location')
           .eq('status', 'confirmed')
+          .ilike('remarks', '%[DestPlant:%')
           .order('created_at', { ascending: false })
-          .limit(50);
+          .limit(100);
         data = retry.data;
         error = retry.error;
       }

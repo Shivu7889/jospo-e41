@@ -28,10 +28,9 @@ export async function GET(request) {
     const forceRefresh = searchParams.get('refresh') === 'true';
 
     const isOwner = isOwnerUser(employee);
-    const isOwnerOrAdmin = isOwner || employee.role === 'admin' || employee.role === 'dispatch';
-    const targetPlant = isOwnerOrAdmin
-      ? (plantParam ? (plantParam === ALL_PLANTS_ID ? ALL_PLANTS_ID : normalizePlant(plantParam)) : (normalizePlant(employee?.plant) || ALL_PLANTS_ID))
-      : normalizePlant(employee?.plant);
+    const targetPlant = isOwner
+      ? (plantParam ? (plantParam === ALL_PLANTS_ID ? ALL_PLANTS_ID : normalizePlant(plantParam)) : ALL_PLANTS_ID)
+      : normalizePlant(employee?.plant || 'E41 G2');
 
     const cacheKey = `dashboard_${targetPlant}`;
     if (!forceRefresh) {
