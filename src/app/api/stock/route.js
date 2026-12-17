@@ -8,6 +8,7 @@ import {
   isOwnerUser,
   resolveModelManufacturingPlant,
   isModelVisibleInPlantStock,
+  normalizeBrandQrData,
   ALL_PLANTS_ID,
 } from '@/lib/plants';
 
@@ -147,7 +148,7 @@ export async function GET(request) {
         model_id: m.id,
         model_name: m.name,
         model_code: m.code,
-        qr_data: m.qr_data || null,
+        qr_data: normalizeBrandQrData(m) || null,
         is_active: m.is_active !== false,
         manufacturing_plant: mfgPlant,
         // In D4, indicate if model is locally transferred from E41 G2 / C116 or manufactured at D4

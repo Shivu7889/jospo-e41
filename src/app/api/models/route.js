@@ -8,6 +8,8 @@ import {
   isModelManufacturableAtPlant,
   isModelVisibleInPlantStock,
   isRawMaterialModel,
+  buildBrandPrefixedQrData,
+  normalizeBrandQrData,
   DEFAULT_PLANT_ID,
   ALL_PLANTS_ID,
 } from '@/lib/plants';
@@ -106,6 +108,7 @@ export async function GET(request) {
       const resolvedPlant = resolveModelManufacturingPlant(m);
       return {
         ...m,
+        qr_data: normalizeBrandQrData(m),
         manufacturing_plant: resolvedPlant,
         pads_per_silli: extractPadsPerSilli(m),
         current_stock: stockMap[m.id] ?? 0,
@@ -182,9 +185,9 @@ export async function POST(request) {
     const trimmedCode = typeof code === 'string' ? code.trim().toUpperCase() : '';
     let trimmedQr = typeof qr_data === 'string' ? qr_data.trim() : '';
 
-    // Auto-generate QR data if omitted
-    if (!trimmedQr && trimmedCode) {
-      trimmedQr = `JOSPO-${trimmedCode.replace(/[^A-Z0-9]/g, '')}`;
+    // Auto-generate brand-aware QR data if omitted (JOSPO-... only for Jospo models)
+    if (!trimmedQr && (trimmedCode || trimmedName)) {
+      trimmedQr = buildBrandPrefixedQrData({ name: trimmedName, code: trimmedCode });
     }
 
     const userPlant = auth.employee?.plant ? normalizePlant(auth.employee.plant) : null;

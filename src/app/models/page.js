@@ -7,7 +7,7 @@ import LoadingSpinner from '@/components/LoadingSpinner';
 import DataTable from '@/components/DataTable';
 import { useToast } from '@/components/Toast';
 import { usePlant } from '@/contexts/PlantContext';
-import { ALL_PLANTS_ID, getPlantMeta, extractPadsPerSilli, cleanModelDescription, normalizePlant, resolveModelManufacturingPlant } from '@/lib/plants';
+import { ALL_PLANTS_ID, getPlantMeta, extractPadsPerSilli, cleanModelDescription, normalizePlant, resolveModelManufacturingPlant, buildBrandPrefixedQrData, normalizeBrandQrData } from '@/lib/plants';
 
 const QRGenerator = dynamic(() => import('@/components/QRGenerator'), { ssr: false });
 const BatchQRPrintModal = dynamic(() => import('@/components/BatchQRPrintModal'), { ssr: false });
@@ -73,11 +73,10 @@ export default function ModelsPage() {
     return clean || 'MODEL';
   };
 
-  // Helper to generate QR data from code
-  const generateQrFromCode = (modelCode) => {
-    if (!modelCode) return '';
-    const clean = modelCode.toUpperCase().replace(/[^A-Z0-9]/g, '');
-    return `JOSPO-${clean}`;
+  // Helper to generate brand-aware QR data (JOSPO-... for Jospo models, {BRAND}-... for other brands)
+  const generateQrFromCode = (modelCode, modelName = '') => {
+    if (!modelCode && !modelName) return '';
+    return buildBrandPrefixedQrData({ name: modelName, code: modelCode });
   };
 
   // Name change handler
@@ -89,8 +88,10 @@ export default function ModelsPage() {
       const generatedCode = generateCodeFromName(newName);
       setCode(generatedCode);
       if (!qrManuallyEdited) {
-        setQrData(generateQrFromCode(generatedCode));
+        setQrData(generateQrFromCode(generatedCode, newName));
       }
+    } else if (!qrManuallyEdited) {
+      setQrData(generateQrFromCode(code, newName));
     }
   };
 
@@ -101,7 +102,7 @@ export default function ModelsPage() {
     setCodeManuallyEdited(true);
 
     if (!qrManuallyEdited) {
-      setQrData(generateQrFromCode(newCode));
+      setQrData(generateQrFromCode(newCode, name));
     }
   };
 
@@ -310,7 +311,7 @@ export default function ModelsPage() {
     setEditName(model.name || '');
     setEditCode(model.code || '');
     setEditDescription(cleanModelDescription(model.description || ''));
-    setEditQrData(model.qr_data || '');
+    setEditQrData(normalizeBrandQrData(model));
     setEditManufacturingPlant(model.manufacturing_plant || activePlant || 'E41 G2');
     setEditPadsPerSilli(String(extractPadsPerSilli(model)));
   };
@@ -472,9 +473,9 @@ export default function ModelsPage() {
       cols.push({
         key: 'qr_data',
         label: 'QR Code Data',
-        render: (val) => (
+        render: (val, row) => (
           <span className="font-mono text-xs text-gray-600 bg-gray-100 px-2.5 py-1 rounded border border-gray-200">
-            {val}
+            {normalizeBrandQrData(row) || val}
           </span>
         ),
       });
@@ -802,14 +803,14 @@ export default function ModelsPage() {
                     </label>
                     <input
                       type="text"
-                      placeholder="e.g. JOSPO-J50"
+                      placeholder="e.g. JOSPO-J50 / AGRIM-NEO100"
                       value={qrData}
                       onChange={handleQrChange}
                       className="input-field font-mono text-xs bg-gray-50"
                       required
                     />
                     <span className="text-[11px] text-gray-400 mt-1 block">
-                      Scanned payload format: JOSPO-{'{CODE}'}
+                      Scanned payload format: {'{BRAND}'}-{'{CODE}'} (e.g. JOSPO-J50 or brand name)
                     </span>
                   </div>
 
@@ -1163,14 +1164,24 @@ export default function ModelsPage() {
                     </div>
 
                     <div>
-                      <label className="text-xs font-bold text-gray-700 block mb-1">
-                        QR Code Payload
-                      </label>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-xs font-bold text-gray-700 block">
+                          QR Code Payload
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setEditQrData(buildBrandPrefixedQrData({ name: editName, code: editCode }))}
+                          className="text-[10px] font-bold text-primary-700 hover:underline"
+                          title="Generate QR data from model brand & code"
+                        >
+                          ↻ Auto Brand QR
+                        </button>
+                      </div>
                       <input
                         type="text"
                         value={editQrData}
                         onChange={(e) => setEditQrData(e.target.value)}
-                        placeholder="e.g. JOSPO-ICECOOL-65"
+                        placeholder="e.g. JOSPO-ICECOOL65 / AGRIM-NEO100"
                         className="input-field text-sm font-mono font-semibold bg-white"
                       />
                       <span className="text-[10px] text-gray-400 mt-0.5 block">Encoded in carton QR labels</span>

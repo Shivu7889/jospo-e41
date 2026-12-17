@@ -3,7 +3,7 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { resolveModelBrandHeader } from '@/lib/plants';
+import { resolveModelBrandHeader, resolveModelBrandPrefix, normalizeBrandQrData } from '@/lib/plants';
 
 const MAX_BATCH_QTY = 500;
 const BRAND_CACHE_PREFIX = 'jospo_qr_brand_';
@@ -77,10 +77,15 @@ export default function BatchQRPrintModal({ model, onClose }) {
     return Number.isNaN(n) || n < 1 ? 1 : n;
   }, [startSeq]);
 
-  const modelBaseQr = (model?.qr_data || model?.code || model?.name || 'MODEL')
+  const effectiveBrandHeader = (brandHeader || '').trim().toUpperCase() || resolveModelBrandHeader(model);
+  const effectiveBrandPrefix = resolveModelBrandPrefix({
+    name: effectiveBrandHeader,
+    code: '',
+    qr_data: effectiveBrandHeader,
+  });
+  const modelBaseQr = (normalizeBrandQrData(model, effectiveBrandHeader) || model?.code || model?.name || 'MODEL')
     .trim()
     .replace(/\|/g, '-');
-  const effectiveBrandHeader = (brandHeader || '').trim().toUpperCase() || resolveModelBrandHeader(model);
   const plantLabel = model?.manufacturing_plant || 'E41 G2';
 
   const buildSerial = (indexOffset) => {
@@ -89,7 +94,8 @@ export default function BatchQRPrintModal({ model, onClose }) {
     return cleanPrefix ? `${cleanPrefix}-${num}` : num;
   };
 
-  const buildPayload = (serial) => `JSP|${modelBaseQr}|${serial}`;
+  const payloadTag = effectiveBrandPrefix === 'JOSPO' ? 'JSP' : effectiveBrandPrefix;
+  const buildPayload = (serial) => `${payloadTag}|${modelBaseQr}|${serial}`;
 
   const firstSerial = buildSerial(0);
   const lastSerial = buildSerial(Math.max(0, parsedQty - 1));

@@ -409,7 +409,7 @@ const JOSPO_SERIES_FIRST_WORDS = new Set([
 
 /**
  * Resolve the brand header to display on QR stickers for a given model.
- * Detects Turbocare, Globeam, Neelkamal, Jospo, or any custom brand name prefix.
+ * Detects Turbocare, Globeam, Neelkamal, Agrim, Jospo, or any custom brand name prefix.
  */
 export function resolveModelBrandHeader(model) {
   const name = String(model?.name || '').trim();
@@ -434,6 +434,9 @@ export function resolveModelBrandHeader(model) {
   if (primaryText.includes('neelkamal') || /\bnk\b/.test(primaryText) || code.toLowerCase().startsWith('nk')) {
     return 'NEELKAMAL';
   }
+  if (primaryText.includes('agrim') || /\bagm\b/.test(primaryText) || code.toLowerCase().startsWith('agm')) {
+    return 'AGRIM';
+  }
   if (primaryText.includes('jospo') || primaryText.includes('jopso') || /\bjsp\b/.test(primaryText)) {
     return 'JOSPO AIR COOLERS';
   }
@@ -447,6 +450,9 @@ export function resolveModelBrandHeader(model) {
   }
   if (fullText.includes('neelkamal')) {
     return 'NEELKAMAL';
+  }
+  if (fullText.includes('agrim')) {
+    return 'AGRIM';
   }
 
   // If model name starts with another brand word (e.g. "Symphony Diet 50", "Kenstar Tall 80"), use that brand
@@ -464,5 +470,94 @@ export function resolveModelBrandHeader(model) {
   }
 
   return 'JOSPO AIR COOLERS';
+}
+
+/**
+ * Resolve clean short QR brand prefix (e.g. JOSPO, TURBOCARE, GLOBEAM, NEELKAMAL, AGRIM, SYMPHONY).
+ */
+export function resolveModelBrandPrefix(model) {
+  const header = resolveModelBrandHeader(model);
+  const upper = String(header || '').trim().toUpperCase();
+  if (!upper || upper.startsWith('JOSPO') || upper.startsWith('JOPSO') || upper === 'JSP') {
+    return 'JOSPO';
+  }
+  const firstToken = upper.split(/[\s-]+/).filter(Boolean)[0] || upper;
+  return firstToken.replace(/[^A-Z0-9]/g, '') || 'JOSPO';
+}
+
+function stripLeadingBrandToken(cleanAlnum, brandPrefix) {
+  let out = String(cleanAlnum || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!out) return '';
+  if (brandPrefix === 'JOSPO') {
+    const stripped = out.replace(/^(?:JOSPO|JOPSO|JSP)+/, '');
+    return stripped || out;
+  }
+  if (brandPrefix === 'TURBOCARE') {
+    const stripped = out.replace(/^(?:TURBOCARE|TURBO|TBC)+/, '');
+    return stripped || out;
+  }
+  if (brandPrefix === 'GLOBEAM') {
+    const stripped = out.replace(/^(?:GLOBEAM|GLBM)+/, '');
+    return stripped || out;
+  }
+  if (brandPrefix === 'NEELKAMAL') {
+    const stripped = out.replace(/^(?:NEELKAMAL|NK)+/, '');
+    return stripped || out;
+  }
+  if (brandPrefix === 'AGRIM') {
+    const stripped = out.replace(/^(?:AGRIM|AGM)+/, '');
+    return stripped || out;
+  }
+  if (brandPrefix && out.startsWith(brandPrefix) && out.length > brandPrefix.length) {
+    return out.slice(brandPrefix.length);
+  }
+  return out;
+}
+
+/**
+ * Generate brand-aware QR payload: JOSPO-{CODE} only for Jospo models,
+ * otherwise {BRAND}-{CODE} for Turbocare, Globeam, Neelkamal, Agrim, or any other brand.
+ */
+export function buildBrandPrefixedQrData({ name = '', code = '', qrData = '', brandOverride = '' } = {}) {
+  const cleanOverride = String(brandOverride || '').trim();
+  const brandSource = cleanOverride
+    ? { name: cleanOverride, code: '', qr_data: cleanOverride }
+    : (name || code)
+    ? { name, code, qr_data: '' }
+    : { name, code, qr_data: qrData };
+  const prefix = resolveModelBrandPrefix(brandSource);
+  const rawBase = String(code || name || '').trim() || String(qrData || '').trim();
+  if (!rawBase) return '';
+  const body = stripLeadingBrandToken(rawBase, prefix);
+  return body ? `${prefix}-${body}` : prefix;
+}
+
+/**
+ * Normalize model QR data for display/printing so non-Jospo models never keep a stale JOSPO- prefix.
+ */
+export function normalizeBrandQrData(model, brandOverride = '') {
+  if (!model) return '';
+  const cleanOverride = String(brandOverride || '').trim();
+  const expectedPrefix = cleanOverride
+    ? resolveModelBrandPrefix({ name: cleanOverride, code: '', qr_data: cleanOverride })
+    : resolveModelBrandPrefix({
+        name: model.name,
+        code: model.code,
+        qr_data: model.qr_data,
+      });
+  const stored = String(model.qr_data || '').trim();
+  if (!stored) {
+    return buildBrandPrefixedQrData({
+      name: model.name,
+      code: model.code,
+      brandOverride: cleanOverride,
+    });
+  }
+  if (expectedPrefix !== 'JOSPO' && /^(?:JOSPO|JOPSO|JSP)(?:[-_|:\s]|$)/i.test(stored)) {
+    const remainder = stored.replace(/^(?:JOSPO|JOPSO|JSP)[-_|:\s]*/i, '').trim();
+    const cleanBody = stripLeadingBrandToken(remainder || model.code || model.name, expectedPrefix);
+    return cleanBody ? `${expectedPrefix}-${cleanBody}` : expectedPrefix;
+  }
+  return stored;
 }
 

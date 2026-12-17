@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { resolveModelBrandHeader } from '@/lib/plants';
+import { resolveModelBrandHeader, resolveModelBrandPrefix, normalizeBrandQrData } from '@/lib/plants';
 
 export default function QRGenerator({
   value,
@@ -35,16 +35,26 @@ export default function QRGenerator({
     }
   }, [modelCode, defaultBrandHeader]);
 
-  // If a custom value was explicitly passed without serial, use it, otherwise generate unique serialized payload
+  // If a custom value was explicitly passed without serial, normalize brand prefix and serialize cleanly
   const effectiveSerial = (serial || '000001').padStart(6, '0');
   const effectiveBrandHeader = (brandHeader || defaultBrandHeader || 'JOSPO AIR COOLERS').trim().toUpperCase();
+  const payloadBrandPrefix = resolveModelBrandPrefix({
+    name: effectiveBrandHeader,
+    code: '',
+    qr_data: effectiveBrandHeader,
+  });
+  const payloadPipeTag = payloadBrandPrefix === 'JOSPO' ? 'JSP' : payloadBrandPrefix;
   const unitLabel = String(manufacturingPlant || 'E41 G2').trim().toUpperCase();
-  const nameToDisplay = modelName || (modelCode ? `Jospo ${modelCode}` : 'Cooler Model');
+  const nameToDisplay = modelName || modelCode || 'Cooler Model';
 
-  // Format payload for BarTender / Jospo scanner: JSP|<Model>|<Serial> or JOSPO-<Code>-<Serial>
-  const uniquePayload = value
-    ? (value.includes(effectiveSerial) ? value : `${value}-${effectiveSerial}`)
-    : `JSP|${nameToDisplay}|${effectiveSerial}`;
+  const normalizedValue = value
+    ? normalizeBrandQrData({ name: modelName, code: modelCode, qr_data: value }, effectiveBrandHeader)
+    : '';
+
+  // Format serialized payload: {BRAND}-{CODE}-{SERIAL} or {BRAND}|{Model}|{Serial}
+  const uniquePayload = normalizedValue
+    ? (normalizedValue.includes(effectiveSerial) ? normalizedValue : `${normalizedValue}-${effectiveSerial}`)
+    : `${payloadPipeTag}|${nameToDisplay}|${effectiveSerial}`;
 
   const advanceSerial = () => {
     const currentNum = parseInt(effectiveSerial, 10) || 0;

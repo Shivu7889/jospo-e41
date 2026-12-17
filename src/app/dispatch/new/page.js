@@ -40,6 +40,7 @@ import {
   formatPlantRemarks,
   cleanPlantRemarks,
   resolveDestinationPlant,
+  normalizeBrandQrData,
 } from '@/lib/plants';
 
 // Static 20 models registry to ensure zero-latency & offline scanning fallback
@@ -539,6 +540,10 @@ function NewDispatchContent() {
         }));
       }
 
+      loadedModels = (loadedModels || []).map((m) => ({
+        ...m,
+        qr_data: normalizeBrandQrData(m) || m.qr_data,
+      }));
       setModelsCatalog(loadedModels);
       setStockMap(loadedStocks);
     } catch (err) {
@@ -1482,7 +1487,7 @@ function NewDispatchContent() {
           (item) => item.model_id === model.id || item.model_code === model.code
         );
 
-        const modelQrData = String(model.qr_data || matchedModel.qr_data || model.code || '').trim();
+        const modelQrData = String(normalizeBrandQrData(model) || matchedModel.qr_data || model.code || '').trim();
 
         if (isUnique && uniqueId) {
           const boxKeys = buildUnitUniquenessKeys({
@@ -1643,7 +1648,7 @@ function NewDispatchContent() {
       }
 
       // ==================== GUN 1: ADD / LOAD BOX ====================
-      const modelQrData = String(model.qr_data || matchedModel.qr_data || model.code || '').trim();
+      const modelQrData = String(normalizeBrandQrData(model) || matchedModel.qr_data || model.code || '').trim();
       let effectiveSerial = serialNumber;
       let effectiveUniqueId = uniqueId || (serialNumber ? formatQrSerialUniqueKey(modelQrData, model.code, serialNumber) : null);
       let effectiveRawQr = cleanCode;
