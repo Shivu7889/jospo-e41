@@ -59,6 +59,7 @@ export default function DispatchListPage() {
 
   const [refreshing, setRefreshing] = useState(false);
   const [hasMoreDispatches, setHasMoreDispatches] = useState(false);
+  const [nextDispatchOffset, setNextDispatchOffset] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
 
   useEffect(() => {
@@ -124,6 +125,14 @@ export default function DispatchListPage() {
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedSearch(searchTerm.trim());
+    }, 350);
+    return () => clearTimeout(t);
+  }, [searchTerm]);
 
   // Row expansion state (Set of dispatch ids)
   const [expandedRows, setExpandedRows] = useState(new Set());
@@ -251,21 +260,40 @@ export default function DispatchListPage() {
     return () => clearTimeout(timer);
   }, [supabase, availableModels.length]);
 
-  // Fetch dispatches via cached server endpoint (limited to recent 40 records + Load More support)
+  const buildDispatchQueryString = useCallback(
+    (offset = 0, limit = 80, isRefresh = false) => {
+      const p = new URLSearchParams();
+      p.set('limit', String(limit));
+      p.set('offset', String(offset));
+      if (activePlant && activePlant !== ALL_PLANTS_ID) p.set('plant', activePlant);
+      if (statusFilter && statusFilter !== 'all') p.set('status', statusFilter);
+      if (typeFilter && typeFilter !== 'all') p.set('type', typeFilter);
+      if (dateFrom) p.set('date_from', dateFrom);
+      if (dateTo) p.set('date_to', dateTo);
+      if (debouncedSearch) p.set('search', debouncedSearch);
+      if (isRefresh) p.set('refresh', 'true');
+      return p.toString();
+    },
+    [activePlant, statusFilter, typeFilter, dateFrom, dateTo, debouncedSearch]
+  );
+
+  // Fetch dispatches via server-side filtered & plant-aware endpoint (+ Load More pagination)
   const fetchDispatches = useCallback(async (isRefresh = false) => {
     try {
       const hasCached = dispatches.length > 0;
       if (isRefresh || hasCached) setRefreshing(true);
       else setLoading(true);
 
-      const res = await fetch(`/api/dispatch?limit=40&offset=0${isRefresh ? '&refresh=true' : ''}`);
+      const qs = buildDispatchQueryString(0, 80, isRefresh);
+      const res = await fetch(`/api/dispatch?${qs}`);
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Failed to load dispatches');
 
       const data = json.data || [];
       setDispatches(data);
+      setNextDispatchOffset(Number.isFinite(json.nextOffset) ? json.nextOffset : data.length);
       setHasMoreDispatches(Boolean(json.hasMore));
-      if (typeof window !== 'undefined') {
+      if (typeof window !== 'undefined' && !debouncedSearch && !dateFrom && !dateTo && statusFilter === 'all' && typeFilter === 'all') {
         try {
           sessionStorage.setItem('jospo_cached_dispatches', JSON.stringify(data));
         } catch (e) {}
@@ -277,13 +305,14 @@ export default function DispatchListPage() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [showToast, dispatches.length]);
+  }, [showToast, dispatches.length, buildDispatchQueryString, debouncedSearch, dateFrom, dateTo, statusFilter, typeFilter]);
 
   const loadMoreDispatches = async () => {
     if (loadingMore || !hasMoreDispatches) return;
     try {
       setLoadingMore(true);
-      const res = await fetch(`/api/dispatch?limit=60&offset=${dispatches.length}`);
+      const qs = buildDispatchQueryString(nextDispatchOffset || dispatches.length, 80, false);
+      const res = await fetch(`/api/dispatch?${qs}`);
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Failed to load older dispatches');
       const nextRows = json.data || [];
@@ -295,6 +324,8 @@ export default function DispatchListPage() {
         });
         return merged;
       });
+      if (Number.isFinite(json.nextOffset)) setNextDispatchOffset(json.nextOffset);
+      else setNextDispatchOffset((prev) => prev + nextRows.length);
       setHasMoreDispatches(Boolean(json.hasMore));
     } catch (err) {
       showToast(err.message || 'Could not load older dispatches', 'error');
@@ -305,7 +336,7 @@ export default function DispatchListPage() {
 
   useEffect(() => {
     fetchDispatches(false);
-  }, []);
+  }, [buildDispatchQueryString]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Toggle row expansion
   const toggleRowExpansion = (dispatchId) => {

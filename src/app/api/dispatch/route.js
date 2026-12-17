@@ -41,19 +41,28 @@ export async function GET(request) {
     const { searchParams } = new URL(request.url);
 
     const status = searchParams.get('status');
+    const dispatchTypeParam = searchParams.get('type');
+    const plantParam = searchParams.get('plant');
     const dateFrom = searchParams.get('date_from');
     const dateTo = searchParams.get('date_to');
     const search = (searchParams.get('search') || '').trim();
     const offsetParam = Math.max(parseInt(searchParams.get('offset') || '0', 10) || 0, 0);
-    const limitParam = Math.min(parseInt(searchParams.get('limit') || '150', 10) || 150, 300);
+    const limitParam = Math.min(parseInt(searchParams.get('limit') || '80', 10) || 80, 300);
     const forceRefresh = searchParams.get('refresh') === 'true';
 
     const isOwner = isOwnerUser(employee);
     const empPlant = employee?.plant ? normalizePlant(employee.plant) : ALL_PLANTS_ID;
     const isPlantScoped = !isOwner && empPlant && empPlant !== ALL_PLANTS_ID;
-    const scopeKey = isPlantScoped ? empPlant : 'ALL';
+    const targetPlant = isPlantScoped
+      ? empPlant
+      : plantParam && plantParam !== ALL_PLANTS_ID && plantParam !== 'ALL'
+      ? normalizePlant(plantParam)
+      : ALL_PLANTS_ID;
+    const scopeKey = targetPlant || ALL_PLANTS_ID;
+    // Scan a larger window when scoped to a plant so secondary plants (D4, C116) aren't starved by E41 volume
+    const dbScanLimit = scopeKey !== ALL_PLANTS_ID ? Math.min(Math.max(limitParam * 4, 200), 400) : limitParam;
 
-    const cacheKey = `dispatch_${scopeKey}_${status || 'all'}_${dateFrom || ''}_${dateTo || ''}_${search}_${offsetParam}_${limitParam}`;
+    const cacheKey = `dispatch_${scopeKey}_${status || 'all'}_${dispatchTypeParam || 'all'}_${dateFrom || ''}_${dateTo || ''}_${search}_${offsetParam}_${limitParam}`;
     if (!forceRefresh) {
       const cached = getCached(cacheKey);
       if (cached) {
@@ -137,10 +146,14 @@ export async function GET(request) {
       let q = adminDb
         .from('dispatches')
         .select(selectClause)
+        .or('remarks.is.null,remarks.not.ilike.%[Inward: true]%')
         .order('created_at', { ascending: false })
-        .range(offsetParam, offsetParam + limitParam - 1);
+        .range(offsetParam, offsetParam + dbScanLimit - 1);
 
       if (status && status !== 'all') q = q.eq('status', status);
+      if (withExtendedRelations && dispatchTypeParam && (dispatchTypeParam === 'local' || dispatchTypeParam === 'party')) {
+        q = q.eq('dispatch_type', dispatchTypeParam);
+      }
       if (dateFrom) q = q.gte('dispatch_date', dateFrom);
       if (dateTo) q = q.lte('dispatch_date', dateTo);
       if (search) {
@@ -148,7 +161,7 @@ export async function GET(request) {
         if (cleanSearch) {
           q = withExtendedRelations
             ? q.or(
-                `vehicle_number.ilike.%${cleanSearch}%,destination.ilike.%${cleanSearch}%,challan_number.ilike.%${cleanSearch}%,lr_number.ilike.%${cleanSearch}%,driver_name.ilike.%${cleanSearch}%`
+                `vehicle_number.ilike.%${cleanSearch}%,destination.ilike.%${cleanSearch}%,challan_number.ilike.%${cleanSearch}%,lr_number.ilike.%${cleanSearch}%,driver_name.ilike.%${cleanSearch}%,remarks.ilike.%${cleanSearch}%`
               )
             : q.or(`vehicle_number.ilike.%${cleanSearch}%,destination.ilike.%${cleanSearch}%`);
         }
@@ -170,11 +183,16 @@ export async function GET(request) {
       return NextResponse.json({ error: error.message }, { status: 400 });
     }
 
+    const fetchedCount = (data || []).length;
     const rawList = (data || []).filter((d) => !isVehicleInward(d));
-    const list = isPlantScoped
-      ? rawList.filter((d) => isDispatchRelevantToPlant(d, empPlant))
+    const list = scopeKey !== ALL_PLANTS_ID
+      ? rawList.filter((d) => isDispatchRelevantToPlant(d, scopeKey))
       : rawList;
-    const payload = { data: list, hasMore: (data || []).length === limitParam };
+    const payload = {
+      data: list,
+      nextOffset: offsetParam + fetchedCount,
+      hasMore: fetchedCount === dbScanLimit,
+    };
     setCached(cacheKey, payload, DISPATCH_CACHE_TTL);
 
     return NextResponse.json(payload, { status: 200 });

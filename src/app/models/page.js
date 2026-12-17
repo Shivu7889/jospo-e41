@@ -1036,6 +1036,7 @@ export default function ModelsPage() {
 
               {/* QR Label Component */}
               <QRGenerator
+                modelId={qrModalModel.id}
                 value={qrModalModel.qr_data}
                 modelName={qrModalModel.name}
                 modelCode={qrModalModel.code}

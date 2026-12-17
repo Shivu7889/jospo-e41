@@ -6,6 +6,7 @@ import { resolveModelBrandHeader, resolveModelBrandPrefix, normalizeBrandQrData 
 
 export default function QRGenerator({
   value,
+  modelId = null,
   modelName = '',
   modelCode = '',
   manufacturingPlant = 'E41 G2',
@@ -27,13 +28,36 @@ export default function QRGenerator({
   const [brandHeader, setBrandHeader] = useState(defaultBrandHeader);
 
   useEffect(() => {
+    let active = true;
     try {
       const savedBrand = modelCode ? localStorage.getItem(`jospo_qr_brand_${modelCode}`) : null;
       setBrandHeader(savedBrand !== null ? savedBrand : defaultBrandHeader);
+      const localSeq = modelCode ? parseInt(localStorage.getItem(`jospo_qr_seq_${modelCode}`) || '0', 10) : 0;
+      if (localSeq >= 1) {
+        setSerial(String(localSeq).padStart(6, '0'));
+      }
     } catch {
       setBrandHeader(defaultBrandHeader);
     }
-  }, [modelCode, defaultBrandHeader]);
+
+    if (modelId || modelCode) {
+      const q = modelId
+        ? `model_id=${encodeURIComponent(modelId)}`
+        : `model_code=${encodeURIComponent(modelCode)}`;
+      fetch(`/api/models/qr-sequence?${q}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (!active || !data?.success || !data.next_seq) return;
+          const localSeq = modelCode ? parseInt(localStorage.getItem(`jospo_qr_seq_${modelCode}`) || '0', 10) : 0;
+          const chosen = Math.max(Number(data.next_seq) || 1, Number.isNaN(localSeq) ? 1 : localSeq);
+          setSerial(String(chosen).padStart(6, '0'));
+        })
+        .catch(() => {});
+    }
+    return () => {
+      active = false;
+    };
+  }, [modelId, modelCode, defaultBrandHeader]);
 
   // If a custom value was explicitly passed without serial, normalize brand prefix and serialize cleanly
   const effectiveSerial = (serial || '000001').padStart(6, '0');
@@ -57,9 +81,30 @@ export default function QRGenerator({
     : `${payloadPipeTag}|${nameToDisplay}|${effectiveSerial}`;
 
   const advanceSerial = () => {
-    const currentNum = parseInt(effectiveSerial, 10) || 0;
-    const nextSerial = String(currentNum + 1).padStart(6, '0');
+    const currentNum = parseInt(effectiveSerial, 10) || 1;
+    const nextNum = currentNum + 1;
+    const nextSerial = String(nextNum).padStart(6, '0');
     setSerial(nextSerial);
+    try {
+      if (modelCode) localStorage.setItem(`jospo_qr_seq_${modelCode}`, String(nextNum));
+    } catch {}
+    if (modelId || modelCode) {
+      fetch('/api/models/qr-sequence', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model_id: modelId, model_code: modelCode, start_seq: currentNum, count: 1 }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data?.success && data.next_seq > nextNum) {
+            setSerial(String(data.next_seq).padStart(6, '0'));
+            try {
+              if (modelCode) localStorage.setItem(`jospo_qr_seq_${modelCode}`, String(data.next_seq));
+            } catch {}
+          }
+        })
+        .catch(() => {});
+    }
     return nextSerial;
   };
 

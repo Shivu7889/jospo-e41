@@ -7,6 +7,7 @@ import { resolveDispatchType, isVehicleInward } from '@/lib/dispatch';
 import {
   resolvePlantFromRecord,
   resolveDestinationPlant,
+  resolveTransactionPlant,
   normalizePlant,
   resolveModelManufacturingPlant,
   isModelVisibleInPlantStock,
@@ -461,12 +462,8 @@ export async function GET(request) {
 
       const txStats = {};
       (txRes.data || []).forEach((tx) => {
-        let p = normalizePlant(tx.plant);
-        if (!tx.plant && tx.notes) {
-          const match = tx.notes.match(/\[Plant:\s*([^\]]+)\]/i);
-          if (match && match[1]) p = normalizePlant(match[1]);
-        }
-        if (targetPlant === ALL_PLANTS_ID ? p === 'F37' : p !== targetPlant) return;
+        const p = resolveTransactionPlant(tx);
+        if (targetPlant === ALL_PLANTS_ID ? p === 'F37' || p === 'F37_RM' : p !== targetPlant) return;
 
         if (!txStats[tx.model_id]) {
           txStats[tx.model_id] = {

@@ -7,7 +7,7 @@ import {
   formatDispatchRemarks,
   resolveDispatchType,
 } from '@/lib/dispatch';
-import { normalizePlant, matchExplicitPlant, isOwnerUser } from '@/lib/plants';
+import { normalizePlant, matchExplicitPlant, isOwnerUser, resolveTransactionPlant } from '@/lib/plants';
 import { createAdminSupabase } from '@/lib/supabase-server';
 import { clearStockCache } from '@/app/api/stock/route';
 import { invalidateCache } from '@/lib/serverCache';
@@ -388,6 +388,7 @@ export async function POST(request, { params }) {
         }
         const qtyToUnload = requestedQty;
         totalUnloadedQty += qtyToUnload;
+        const priorItemPlant = priorItem.loaded_plant ? normalizePlant(priorItem.loaded_plant) : originPlant;
 
         if (priorItem.quantity <= qtyToUnload) {
           await adminDb.from('dispatch_items').delete().eq('id', priorItem.id);
@@ -396,6 +397,70 @@ export async function POST(request, { params }) {
             .from('dispatch_items')
             .update({ quantity: priorItem.quantity - qtyToUnload })
             .eq('id', priorItem.id);
+        }
+
+        // Pair offload into balanced transfer_out (priorItemPlant) + transfer_in (loadingPlant)
+        // and reduce priorItemPlant customer dispatch deduction so future edits never double-credit stock
+        let { data: originDispTxs } = await adminDb
+          .from('stock_transactions')
+          .select('id, quantity, plant, notes')
+          .eq('reference_id', id)
+          .eq('model_id', modelId)
+          .eq('transaction_type', 'dispatch');
+
+        const matchingOriginTx = (originDispTxs || []).find(
+          (tx) => resolveTransactionPlant(tx) === priorItemPlant && Number(tx.quantity) < 0
+        );
+        if (matchingOriginTx) {
+          const remainingDispNeg = Number(matchingOriginTx.quantity) + qtyToUnload;
+          if (remainingDispNeg >= 0) {
+            await adminDb.from('stock_transactions').delete().eq('id', matchingOriginTx.id);
+          } else {
+            await adminDb
+              .from('stock_transactions')
+              .update({ quantity: remainingDispNeg })
+              .eq('id', matchingOriginTx.id);
+          }
+        }
+
+        const transferOutTx = {
+          model_id: modelId,
+          transaction_type: 'transfer_out',
+          quantity: -qtyToUnload,
+          reference_id: id,
+          employee_id: employee.id,
+          plant: priorItemPlant,
+          notes: `[Co-Load Unloaded] Offloaded from ${priorItemPlant} into ${loadingPlant} Plant (Vehicle: ${dispatch.vehicle_number})`,
+        };
+        let { error: transferOutErr } = await adminDb.from('stock_transactions').insert(transferOutTx);
+        if (transferOutErr) {
+          const { plant, ...restOut } = transferOutTx;
+          const fbOut = await adminDb.from('stock_transactions').insert({
+            ...restOut,
+            transaction_type: 'adjustment',
+            notes: `[Transfer-Out] [Plant: ${plant}] ${restOut.notes}`,
+          });
+          transferOutErr = fbOut.error;
+        }
+        if (transferOutErr) {
+          if (matchingOriginTx) {
+            await adminDb.from('stock_transactions').upsert({ ...matchingOriginTx });
+          }
+          if (priorItem.quantity <= qtyToUnload) {
+            await adminDb.from('dispatch_items').insert({
+              dispatch_id: id,
+              model_id: priorItem.model_id,
+              quantity: priorItem.quantity,
+              loaded_plant: priorItem.loaded_plant || originPlant,
+              loaded_by: priorItem.loaded_by || employee.id,
+            });
+          } else {
+            await adminDb.from('dispatch_items').update({ quantity: priorItem.quantity }).eq('id', priorItem.id);
+          }
+          return NextResponse.json(
+            { error: `Failed to record offload transfer-out ledger: ${transferOutErr.message}` },
+            { status: 500 }
+          );
         }
 
         // Credit stock to loadingPlant warehouse (with schema fallback)
@@ -419,7 +484,17 @@ export async function POST(request, { params }) {
           offloadErr = fbOffload.error;
         }
         if (offloadErr) {
-          // Restore priorItem quantity so dispatch_items and warehouse stock never drift apart
+          // Restore priorItem quantity & origin dispatch tx so dispatch_items and stock never drift apart
+          await adminDb
+            .from('stock_transactions')
+            .delete()
+            .eq('reference_id', id)
+            .eq('model_id', modelId)
+            .lt('quantity', 0)
+            .in('transaction_type', ['transfer_out', 'adjustment']);
+          if (matchingOriginTx) {
+            await adminDb.from('stock_transactions').upsert({ ...matchingOriginTx });
+          }
           if (priorItem.quantity <= qtyToUnload) {
             await adminDb.from('dispatch_items').insert({
               dispatch_id: id,

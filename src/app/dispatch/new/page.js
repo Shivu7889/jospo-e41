@@ -500,63 +500,21 @@ function NewDispatchContent() {
         }
       }
 
-      // 3. Fallback to direct supabase query strictly scoped by plant
-      if (loadedModels.length === 0 && supabase) {
-        if (plantToLoad === 'C116' || plantToLoad === 'F37') {
-          // Only load models belonging to this independent plant
-          const { data: plantModels } = await supabase
-            .from('cooler_models')
-            .select('*')
-            .eq('is_active', true)
-            .eq('manufacturing_plant', plantToLoad)
-            .order('code', { ascending: true });
-
-          if (plantModels && plantModels.length > 0) {
-            loadedModels = plantModels;
-            const { data: txs } = await supabase
-              .from('stock_transactions')
-              .select('model_id, quantity')
-              .eq('plant', plantToLoad);
-            (txs || []).forEach((t) => {
-              loadedStocks[t.model_id] = (loadedStocks[t.model_id] || 0) + Number(t.quantity || 0);
-            });
+      // 3. Fallback to catalog API only (never run unpaginated browser stock_transactions queries)
+      if (loadedModels.length === 0) {
+        try {
+          const catRes = await fetch(`/api/models?active_only=true&for_plant=${encodeURIComponent(plantToLoad)}&view=catalog`);
+          if (catRes.ok) {
+            const catData = await catRes.json();
+            if (catData.success && Array.isArray(catData.models) && catData.models.length > 0) {
+              loadedModels = catData.models;
+              catData.models.forEach((m) => {
+                loadedStocks[m.id] = 0;
+              });
+            }
           }
-        } else if (plantToLoad === 'D4') {
-          // D4 is co-loading hub: models are visible, but stock is strictly D4 warehouse stock (0 if none)
-          const { data: allModels } = await supabase
-            .from('cooler_models')
-            .select('*')
-            .eq('is_active', true)
-            .order('code', { ascending: true });
-
-          if (allModels && allModels.length > 0) {
-            loadedModels = allModels;
-            const { data: txs } = await supabase
-              .from('stock_transactions')
-              .select('model_id, quantity')
-              .eq('plant', 'D4');
-            (txs || []).forEach((t) => {
-              loadedStocks[t.model_id] = (loadedStocks[t.model_id] || 0) + Number(t.quantity || 0);
-            });
-          }
-        } else {
-          // E41 G2 plant
-          const { data: e41Models } = await supabase
-            .from('cooler_models')
-            .select('*')
-            .eq('is_active', true)
-            .order('code', { ascending: true });
-
-          if (e41Models && e41Models.length > 0) {
-            loadedModels = e41Models;
-            const { data: txs } = await supabase
-              .from('stock_transactions')
-              .select('model_id, quantity')
-              .eq('plant', 'E41 G2');
-            (txs || []).forEach((t) => {
-              loadedStocks[t.model_id] = (loadedStocks[t.model_id] || 0) + Number(t.quantity || 0);
-            });
-          }
+        } catch (catErr) {
+          console.warn('Catalog fallback fetch failed:', catErr);
         }
       }
 

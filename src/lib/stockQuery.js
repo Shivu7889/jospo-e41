@@ -1,4 +1,4 @@
-import { normalizePlant } from './plants';
+import { normalizePlant, resolveTransactionPlant } from './plants';
 import { getCached, setCached, isFeatureDisabled, markFeatureDisabled, isMissingSchemaError } from './serverCache';
 
 const PAGE_SIZE = 1000;
@@ -90,11 +90,7 @@ export async function fetchAggregatedStockByPlant(supabase, forceRefresh = false
     if (tx.notes && /\[F37_RM\]/i.test(tx.notes)) return;
     const mid = tx.model_id;
     const qty = Number(tx.quantity) || 0;
-    let p = normalizePlant(tx.plant);
-    if (!tx.plant && tx.notes) {
-      const match = tx.notes.match(/\[Plant:\s*([^\]]+)\]/i);
-      if (match && match[1]) p = normalizePlant(match[1]);
-    }
+    const p = resolveTransactionPlant(tx);
     if (!stockMapByPlant[p]) stockMapByPlant[p] = {};
     stockMapByPlant[p][mid] = (stockMapByPlant[p][mid] || 0) + qty;
     stockMapByPlant.total[mid] = (stockMapByPlant.total[mid] || 0) + qty;

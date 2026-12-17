@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
 import { getCached, setCached, isFeatureDisabled, markFeatureDisabled, isMissingSchemaError } from '@/lib/serverCache';
-import { normalizePlant, isOwnerUser, ALL_PLANTS_ID } from '@/lib/plants';
+import { normalizePlant, isOwnerUser, ALL_PLANTS_ID, resolveTransactionPlant } from '@/lib/plants';
 
 export const dynamic = 'force-dynamic';
 
@@ -138,7 +138,7 @@ export async function GET(request) {
         employees: tx.employees || null,
         transaction_type: tx.transaction_type,
         quantity: tx.quantity,
-        plant: tx.plant || 'E41 G2',
+        plant: resolveTransactionPlant(tx),
         notes: tx.notes,
         employee_name: tx.employees?.name || 'Employee',
         reference_id: tx.reference_id,

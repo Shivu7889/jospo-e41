@@ -47,6 +47,7 @@ export default function BatchQRPrintModal({ model, onClose }) {
   const qtyInputRef = useRef(null);
 
   useEffect(() => {
+    let active = true;
     setBatchToken((prev) => generateBatchToken(prev));
     setStartSeq('1');
     setAutoAdvancedNotice('');
@@ -55,15 +56,39 @@ export default function BatchQRPrintModal({ model, onClose }) {
       try {
         const savedBrand = localStorage.getItem(`${BRAND_CACHE_PREFIX}${model.code}`);
         if (savedBrand && savedBrand.trim()) nextBrand = savedBrand.trim().toUpperCase();
+        const savedSeq = parseInt(localStorage.getItem(`jospo_qr_seq_${model.code}`) || '0', 10);
+        if (savedSeq >= 1) setStartSeq(String(savedSeq));
       } catch (e) {}
     }
     setBrandHeader(nextBrand);
+
+    if (model?.id || model?.code) {
+      const q = model?.id
+        ? `model_id=${encodeURIComponent(model.id)}`
+        : `model_code=${encodeURIComponent(model.code)}`;
+      fetch(`/api/models/qr-sequence?${q}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (!active || !data?.success || !data.next_seq) return;
+          let localSeq = 1;
+          try {
+            if (model?.code) {
+              localSeq = parseInt(localStorage.getItem(`jospo_qr_seq_${model.code}`) || '1', 10) || 1;
+            }
+          } catch {}
+          setStartSeq(String(Math.max(Number(data.next_seq) || 1, localSeq)));
+        })
+        .catch(() => {});
+    }
 
     const timer = setTimeout(() => {
       qtyInputRef.current?.focus();
       qtyInputRef.current?.select();
     }, 60);
-    return () => clearTimeout(timer);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, [model?.id, model?.code, model?.name, model?.qr_data]);
 
   const parsedQty = useMemo(() => {
@@ -301,11 +326,37 @@ export default function BatchQRPrintModal({ model, onClose }) {
       `);
       printWindow.document.close();
 
-      // Automatically switch to a brand-new batch token & reset sequence immediately after printing
+      // Automatically advance sequence across all devices + rotate batch token immediately after printing
       const nextToken = generateBatchToken(batchToken);
+      const localNextSeq = parsedStart + parsedQty;
       setBatchToken(nextToken);
-      setStartSeq('1');
-      setAutoAdvancedNotice(`✓ Printed! Auto-updated to new Batch: ${nextToken}`);
+      setStartSeq(String(localNextSeq));
+      try {
+        if (model?.code) localStorage.setItem(`jospo_qr_seq_${model.code}`, String(localNextSeq));
+      } catch {}
+      setAutoAdvancedNotice(`✓ Printed ${parsedQty} labels (#${parsedStart}–#${localNextSeq - 1})! Next Batch: ${nextToken} starting at #${localNextSeq}`);
+      if (model?.id || model?.code) {
+        fetch('/api/models/qr-sequence', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model_id: model?.id || null,
+            model_code: model?.code || '',
+            start_seq: parsedStart,
+            count: parsedQty,
+          }),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (data?.success && data.next_seq > localNextSeq) {
+              setStartSeq(String(data.next_seq));
+              try {
+                if (model?.code) localStorage.setItem(`jospo_qr_seq_${model.code}`, String(data.next_seq));
+              } catch {}
+            }
+          })
+          .catch(() => {});
+      }
     } catch (err) {
       console.error('Batch print error:', err);
       alert('Failed to prepare TSC print labels.');
@@ -410,7 +461,6 @@ export default function BatchQRPrintModal({ model, onClose }) {
                 onClick={() => {
                   const next = generateBatchToken(batchToken);
                   setBatchToken(next);
-                  setStartSeq('1');
                   setAutoAdvancedNotice('');
                 }}
                 className="text-primary-700 hover:text-primary-900 font-bold underline"

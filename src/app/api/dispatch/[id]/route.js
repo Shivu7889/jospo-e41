@@ -26,6 +26,7 @@ import {
   resolveTransferStatus,
   isRawMaterialModel,
   resolveModelManufacturingPlant,
+  resolveTransactionPlant,
 } from '@/lib/plants';
 import { createAdminSupabase } from '@/lib/supabase-server';
 import { clearStockCache } from '@/app/api/stock/route';
@@ -713,6 +714,51 @@ export async function PUT(request, { params }) {
       }
 
       if (existing.status === 'confirmed') {
+        // Pair any legacy unpaired co-load transfer_in offloads with a matching transfer_out
+        // before replacing customer dispatch deductions so company stock stays exact
+        try {
+          const { data: transferTxs } = await adminDb
+            .from('stock_transactions')
+            .select('model_id, transaction_type, quantity, plant, notes')
+            .eq('reference_id', id)
+            .in('transaction_type', ['transfer_in', 'transfer_out', 'adjustment']);
+
+          const netOffloadByModel = {};
+          for (const tRow of transferTxs || []) {
+            const notesStr = String(tRow.notes || '');
+            const isCredit = tRow.transaction_type === 'transfer_in' || (tRow.transaction_type === 'adjustment' && notesStr.includes('[Transfer-In]'));
+            const isDebit = tRow.transaction_type === 'transfer_out' || (tRow.transaction_type === 'adjustment' && notesStr.includes('[Transfer-Out]'));
+            if (isCredit || isDebit) {
+              netOffloadByModel[tRow.model_id] = (netOffloadByModel[tRow.model_id] || 0) + Number(tRow.quantity || 0);
+            }
+          }
+
+          for (const [mid, unpairedQty] of Object.entries(netOffloadByModel)) {
+            if (unpairedQty > 0) {
+              const outRow = {
+                model_id: mid,
+                transaction_type: 'transfer_out',
+                quantity: -unpairedQty,
+                reference_id: id,
+                employee_id: auth.employee.id,
+                plant: effectiveFromPlant,
+                notes: `[Co-Load Offload Balance] Reconciled origin stock from ${effectiveFromPlant} (Vehicle: ${updateFields.vehicle_number || existing.vehicle_number})`,
+              };
+              const { error: outErr } = await adminDb.from('stock_transactions').insert(outRow);
+              if (outErr) {
+                const { plant, ...restOut } = outRow;
+                await adminDb.from('stock_transactions').insert({
+                  ...restOut,
+                  transaction_type: 'adjustment',
+                  notes: `[Transfer-Out] [Plant: ${plant}] ${restOut.notes}`,
+                });
+              }
+            }
+          }
+        } catch (offloadSyncErr) {
+          console.warn('Legacy offload check note:', offloadSyncErr?.message);
+        }
+
         let { data: prevStockTxs, error: prevTxErr } = await adminDb
           .from('stock_transactions')
           .select('model_id, transaction_type, quantity, reference_id, employee_id, plant, notes')
@@ -852,8 +898,32 @@ export async function DELETE(request, { params }) {
       );
     }
 
-    // If dispatch had stock transactions (confirmed or cancelled), remove them first and abort on failure
+    // Snapshot prior state before deleting so any failure can roll back cleanly
+    const { data: previousItems } = await adminDb
+      .from('dispatch_items')
+      .select('dispatch_id, model_id, quantity, loaded_plant, loaded_by')
+      .eq('dispatch_id', id);
+
+    const { data: previousSerials } = await adminDb
+      .from('dispatch_serials')
+      .select('model_id, model_code, qr_data, raw_qr, serial_number, unique_key, loaded_plant')
+      .eq('dispatch_id', id);
+
+    let prevStockTxs = [];
     if (existing.status !== 'draft') {
+      let { data: snapTxs, error: snapErr } = await adminDb
+        .from('stock_transactions')
+        .select('model_id, transaction_type, quantity, reference_id, employee_id, plant, notes')
+        .eq('reference_id', id);
+      if (snapErr && (snapErr.message?.includes('plant') || snapErr.code === 'PGRST204' || snapErr.code === '42703')) {
+        const fbSnap = await adminDb
+          .from('stock_transactions')
+          .select('model_id, transaction_type, quantity, reference_id, employee_id, notes')
+          .eq('reference_id', id);
+        snapTxs = fbSnap.data;
+      }
+      prevStockTxs = snapTxs || [];
+
       const { error: stockDelErr } = await adminDb
         .from('stock_transactions')
         .delete()
@@ -878,6 +948,9 @@ export async function DELETE(request, { params }) {
       .eq('id', id);
 
     if (deleteError) {
+      if (previousItems?.length) await adminDb.from('dispatch_items').insert(previousItems);
+      if (previousSerials?.length) await syncDispatchSerials(adminDb, id, previousSerials);
+      if (prevStockTxs.length) await adminDb.from('stock_transactions').insert(prevStockTxs);
       return NextResponse.json({ error: deleteError.message }, { status: 400 });
     }
 

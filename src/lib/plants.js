@@ -260,6 +260,7 @@ export function cleanModelDescription(desc) {
   return desc
     .replace(/\[(?:MfgPlant|Plant):\s*[^\]]+\]/gi, '')
     .replace(/\[PadsPerSilli:\s*[^\]]+\]/gi, '')
+    .replace(/\[QR_NEXT_SEQ:\s*\d+\]/gi, '')
     .trim();
 }
 
@@ -282,14 +283,41 @@ export function extractPadsPerSilli(modelOrDesc) {
   return 1;
 }
 
+export function extractQrNextSeq(modelOrDesc) {
+  const desc = typeof modelOrDesc === 'string' ? modelOrDesc : modelOrDesc?.description;
+  if (!desc) return 1;
+  const match = String(desc).match(/\[QR_NEXT_SEQ:\s*(\d+)\]/i);
+  if (match && match[1]) {
+    const n = parseInt(match[1], 10);
+    if (!Number.isNaN(n) && n >= 1) return n;
+  }
+  return 1;
+}
+
+export function resolveTransactionPlant(tx) {
+  if (!tx) return DEFAULT_PLANT_ID;
+  const noteTag = tx.notes?.match(/\[Plant:\s*([^\]]+)\]/i)?.[1];
+  const notePlant = noteTag ? matchExplicitPlant(noteTag) : null;
+  const colPlant = tx.plant ? matchExplicitPlant(tx.plant) : null;
+  // SQL DEFAULT 'E41 G2' kicks in when fallback inserts omit plant; trust explicit [Plant: X] tag in notes first
+  if (notePlant && (!colPlant || colPlant === 'E41 G2')) {
+    return notePlant;
+  }
+  return colPlant || notePlant || DEFAULT_PLANT_ID;
+}
+
 /**
- * Format model description with fallback [MfgPlant: ...] and optional [PadsPerSilli: ...] tags
+ * Format model description with fallback [MfgPlant: ...], optional [PadsPerSilli: ...], preserving [QR_NEXT_SEQ: ...]
  */
 export function formatModelDescription(desc, plant, padsPerSilli = null) {
+  const qrSeqTag = typeof desc === 'string' ? desc.match(/\[QR_NEXT_SEQ:\s*\d+\]/i)?.[0] : null;
   const clean = cleanModelDescription(desc);
   const tags = [`[MfgPlant: ${normalizePlant(plant)}]`];
   if (padsPerSilli !== null && padsPerSilli !== undefined && Number(padsPerSilli) > 0) {
     tags.push(`[PadsPerSilli: ${Number(padsPerSilli)}]`);
+  }
+  if (qrSeqTag) {
+    tags.push(qrSeqTag);
   }
   const tagStr = tags.join(' ');
   return clean ? `${tagStr} ${clean}` : tagStr;

@@ -3,7 +3,7 @@ import { authenticateRequest } from '@/lib/auth';
 import { createAdminSupabase } from '@/lib/supabase-server';
 import { resolveItemLoadedPlant, resolveDispatchType } from '@/lib/dispatch';
 import { releaseDispatchSerials } from '@/lib/dispatch-server';
-import { normalizePlant, resolveDestinationPlant, resolveTransferStatus } from '@/lib/plants';
+import { normalizePlant, resolveDestinationPlant, resolveTransferStatus, resolveTransactionPlant } from '@/lib/plants';
 import { clearStockCache } from '@/app/api/stock/route';
 import { invalidateCache } from '@/lib/serverCache';
 
@@ -106,8 +106,7 @@ export async function POST(request, { params }) {
       reversalRows = dispatchStockRows
         .filter((tx) => Number(tx.quantity) < 0)
         .map((tx) => {
-          const notePlant = tx.notes?.match(/\[Plant:\s*([^\]]+)\]/i)?.[1];
-          const plant = normalizePlant(tx.plant || notePlant || fallbackPlant);
+          const plant = resolveTransactionPlant(tx) || fallbackPlant;
           return {
             model_id: tx.model_id,
             transaction_type: 'dispatch_reversal',
@@ -150,28 +149,41 @@ export async function POST(request, { params }) {
       }
     }
 
-    // Also reverse any co-load offloaded transfer_in credits (or fallback adjustment Transfer-In rows) tied to this dispatch
+    // Also reverse any co-load offloaded transfer_in credits and transfer_out debits tied to this dispatch
     const { data: transferInRows } = await adminDb
       .from('stock_transactions')
       .select('model_id, quantity, plant, transaction_type, notes')
       .eq('reference_id', id)
-      .in('transaction_type', ['transfer_in', 'adjustment']);
+      .in('transaction_type', ['transfer_in', 'transfer_out', 'adjustment']);
 
     if (Array.isArray(transferInRows) && transferInRows.length > 0 && !(isLocalTransfer && transferStatus === 'received')) {
       for (const tRow of transferInRows) {
+        const notesStr = String(tRow.notes || '');
         const isTransferCredit =
           tRow.transaction_type === 'transfer_in' ||
-          (tRow.transaction_type === 'adjustment' && String(tRow.notes || '').includes('[Transfer-In]'));
+          (tRow.transaction_type === 'adjustment' && notesStr.includes('[Transfer-In]'));
+        const isTransferDebit =
+          tRow.transaction_type === 'transfer_out' ||
+          (tRow.transaction_type === 'adjustment' && notesStr.includes('[Transfer-Out]'));
         if (isTransferCredit && Number(tRow.quantity) > 0) {
-          const notePlant = tRow.notes?.match(/\[Plant:\s*([^\]]+)\]/i)?.[1];
           reversalRows.push({
             model_id: tRow.model_id,
             transaction_type: 'dispatch_reversal',
             quantity: -Math.abs(Number(tRow.quantity)),
             reference_id: id,
             employee_id: employee.id,
-            plant: normalizePlant(tRow.plant || notePlant || fallbackPlant),
+            plant: resolveTransactionPlant(tRow) || fallbackPlant,
             notes: `Co-load offloaded stock reversed on cancellation: ${reason}`,
+          });
+        } else if (isTransferDebit && Number(tRow.quantity) < 0) {
+          reversalRows.push({
+            model_id: tRow.model_id,
+            transaction_type: 'dispatch_reversal',
+            quantity: Math.abs(Number(tRow.quantity)),
+            reference_id: id,
+            employee_id: employee.id,
+            plant: resolveTransactionPlant(tRow) || fallbackPlant,
+            notes: `Co-load offload origin debit restored on cancellation: ${reason}`,
           });
         }
       }
