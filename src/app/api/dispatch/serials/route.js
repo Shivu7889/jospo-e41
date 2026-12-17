@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
 import { createAdminSupabase } from '@/lib/supabase-server';
-import { resolveDispatchChallanNumber, resolveDispatchSerialsList, buildUnitUniquenessKeys } from '@/lib/dispatch';
+import { resolveDispatchChallanNumber, resolveDispatchSerialsList, buildUnitUniquenessKeys, isVehicleInward } from '@/lib/dispatch';
 import { sanitizePostgrestSearch } from '@/lib/dispatch-server';
 
 export const dynamic = 'force-dynamic';
@@ -244,6 +244,7 @@ export async function GET(request) {
       .limit(50);
 
     for (const d of remarkDispatches || []) {
+      if (isVehicleInward(d)) continue;
       const list = resolveDispatchSerialsList(d);
       for (const item of list) {
         if (

@@ -3,7 +3,7 @@ import { authenticateRequest } from '@/lib/auth';
 import { getTodayIST } from '@/lib/date';
 import { getCached, setCached, isFeatureDisabled, markFeatureDisabled, isMissingSchemaError } from '@/lib/serverCache';
 import { fetchAllPaginated } from '@/lib/stockQuery';
-import { resolveDispatchType } from '@/lib/dispatch';
+import { resolveDispatchType, isVehicleInward } from '@/lib/dispatch';
 import {
   resolvePlantFromRecord,
   resolveDestinationPlant,
@@ -218,6 +218,7 @@ export async function GET(request) {
       let totalQuantity = 0;
 
       (data || []).forEach((d) => {
+        if (isVehicleInward(d)) return;
         const originPlant = resolvePlantFromRecord(d);
         const destPlant = resolveDestinationPlant(d);
         const targetPlant = plant && plant !== ALL_PLANTS_ID ? normalizePlant(plant) : null;
@@ -384,6 +385,7 @@ export async function GET(request) {
       });
 
       (dispData || []).forEach((d) => {
+        if (isVehicleInward(d)) return;
         const originPlant = resolvePlantFromRecord(d);
         const destPlant = resolveDestinationPlant(d);
         const isLocalTransfer = resolveDispatchType(d) === 'local' || (destPlant && destPlant !== originPlant);

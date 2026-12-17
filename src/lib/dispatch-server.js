@@ -3,6 +3,7 @@ import {
   resolveDispatchSerialsList,
   buildUnitUniquenessKeys,
   formatQrSerialUniqueKey,
+  isVehicleInward,
 } from './dispatch';
 
 /**
@@ -325,6 +326,7 @@ export async function checkCrossTruckSerialConflicts(adminDb, serialEntries = []
 
     for (const d of recentDispatches || []) {
       if (excludeDispatchId && d.id === excludeDispatchId) continue;
+      if (isVehicleInward(d)) continue;
       const existingList = resolveDispatchSerialsList(d);
       for (const ex of existingList) {
         const exKeys = buildUnitUniquenessKeys({

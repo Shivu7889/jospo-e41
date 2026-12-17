@@ -4,7 +4,59 @@
  * and Multi-Plant Co-Loading (Shared Vehicle across E41, D4, C116)
  */
 
-import { normalizePlant, matchExplicitPlant, resolveModelManufacturingPlant, resolveDestinationPlant, ALL_PLANTS_ID } from './plants';
+import { normalizePlant, matchExplicitPlant, resolveModelManufacturingPlant, resolveDestinationPlant, ALL_PLANTS_ID, DEFAULT_PLANT_ID } from './plants';
+
+export function isVehicleInward(dispatch) {
+  if (!dispatch) return false;
+  if (dispatch.remarks && /\[Inward:\s*true\]/i.test(dispatch.remarks)) return true;
+  if (dispatch.is_inward === true) return true;
+  return false;
+}
+
+export function resolveInwardPlant(dispatch) {
+  if (!dispatch) return DEFAULT_PLANT_ID;
+  const tagMatch = dispatch.remarks?.match(/\[InwardPlant:\s*([^\]]+)\]/i);
+  if (tagMatch && tagMatch[1]) {
+    const p = matchExplicitPlant(tagMatch[1]);
+    if (p && p !== ALL_PLANTS_ID) return p;
+  }
+  if (dispatch.destination_plant) {
+    const p = matchExplicitPlant(dispatch.destination_plant);
+    if (p && p !== ALL_PLANTS_ID) return p;
+  }
+  if (dispatch.destination) {
+    const p = matchExplicitPlant(dispatch.destination);
+    if (p && p !== ALL_PLANTS_ID) return p;
+  }
+  if (Array.isArray(dispatch.dispatch_items) && dispatch.dispatch_items[0]?.loaded_plant) {
+    const p = matchExplicitPlant(dispatch.dispatch_items[0].loaded_plant);
+    if (p && p !== ALL_PLANTS_ID) return p;
+  }
+  return DEFAULT_PLANT_ID;
+}
+
+export function resolveInwardSource(dispatch) {
+  const typeMatch = dispatch?.remarks?.match(/\[InwardSourceType:\s*([^\]]+)\]/i);
+  const srcMatch = dispatch?.remarks?.match(/\[InwardSource:\s*([^\]]+)\]/i);
+  const meta = parseDispatchErpMeta(dispatch?.remarks || '');
+  const rawName = (srcMatch?.[1] || meta.inward_source || dispatch?.from_location || '').trim();
+  const explicitPlant = matchExplicitPlant(rawName);
+  const rawType = (typeMatch?.[1] || meta.inward_source_type || (explicitPlant ? 'plant' : 'return')).trim();
+  return {
+    sourceType: rawType,
+    sourceName: rawName || 'External Source',
+    sourcePlant: explicitPlant,
+  };
+}
+
+export function resolveInwardSerialsList(dispatch) {
+  if (!dispatch) return [];
+  const meta = parseDispatchErpMeta(dispatch.remarks || '');
+  if (Array.isArray(meta.inward_serials)) {
+    return meta.inward_serials;
+  }
+  return [];
+}
 
 export function resolveDispatchType(dispatch) {
   const fromPlant = dispatch?.from_location ? normalizePlant(dispatch.from_location) : null;
@@ -173,6 +225,9 @@ export function getDispatchLoadedPlants(dispatch) {
 export function isDispatchRelevantToPlant(dispatch, plant) {
   if (!dispatch || !plant) return false;
   const p = normalizePlant(plant);
+  if (isVehicleInward(dispatch)) {
+    return resolveInwardPlant(dispatch) === p;
+  }
   if (normalizePlant(dispatch.from_location) === p) return true;
   if (resolveNextLoadingPlant(dispatch) === p) return true;
   if (resolveSecondPlant(dispatch) === p) return true;
@@ -186,11 +241,12 @@ export function isDispatchRelevantToPlant(dispatch, plant) {
 
 /**
  * Checks whether this dispatch is an outward dispatch for a given plant.
- * Strictly excludes inward entries (where this plant is the receiving destination)
+ * Strictly excludes vehicle inward receipts & inward entries (where this plant is receiving destination)
  * and ensures only dispatches originating from the same plant are shown.
  */
 export function isOutwardDispatchForPlant(dispatch, plant) {
   if (!dispatch || !plant) return false;
+  if (isVehicleInward(dispatch)) return false;
   if (plant === ALL_PLANTS_ID) return true;
   const p = normalizePlant(plant);
   const origin = normalizePlant(dispatch.from_location);
@@ -276,6 +332,10 @@ export function cleanDispatchRemarks(remarks) {
     .replace(/\[SecondPlant:\s*[^\]]+\]/gi, '')
     .replace(/\[ThirdPlant:\s*[^\]]+\]/gi, '')
     .replace(/\[Loaded_[^:]+:\s*[^\]]+\]/gi, '')
+    .replace(/\[Inward:\s*true\]/gi, '')
+    .replace(/\[InwardPlant:\s*[^\]]+\]/gi, '')
+    .replace(/\[InwardSourceType:\s*[^\]]+\]/gi, '')
+    .replace(/\[InwardSource:\s*[^\]]+\]/gi, '')
     .replace(/\[ERP_META:[^\]]+\]/gi, '')
     .replace(/^\s+/gm, '')
     .replace(/\n{3,}/g, '\n\n')
@@ -311,8 +371,15 @@ export function formatDispatchErpMeta(meta = {}) {
     'party_phone',
     'party_city',
     'party_address',
+    'inward_source_type',
+    'inward_source',
+    'inward_serials',
   ];
   for (const k of keys) {
+    if (k === 'inward_serials') {
+      if (Array.isArray(meta[k]) && meta[k].length > 0) clean[k] = meta[k];
+      continue;
+    }
     if (meta[k] !== undefined && meta[k] !== null && String(meta[k]).trim() !== '') {
       clean[k] = String(meta[k]).trim();
     }

@@ -79,8 +79,8 @@ export async function POST(request, { params }) {
 
     if (!isInboundEnabledForPlant(resolvedDestPlant)) {
       return NextResponse.json(
-        { error: `Inbound transfer receiving is currently disabled for ${resolvedDestPlant} plant.` },
-        { status: 400 }
+        { error: 'Inter-plant handshake acceptance has been replaced. Please record incoming trucks directly using Vehicle Inward (Scan QR or Manual Entry).' },
+        { status: 410 }
       );
     }
 

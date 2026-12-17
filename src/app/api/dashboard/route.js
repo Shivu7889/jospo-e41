@@ -3,6 +3,7 @@ import { authenticateRequest } from '@/lib/auth';
 import { getTodayIST } from '@/lib/date';
 import { getCached, setCached, isFeatureDisabled, markFeatureDisabled, isMissingSchemaError } from '@/lib/serverCache';
 import { fetchAggregatedStockByPlant } from '@/lib/stockQuery';
+import { isVehicleInward } from '@/lib/dispatch';
 import {
   normalizePlant,
   isOwnerUser,
@@ -86,6 +87,7 @@ export async function GET(request) {
         destination,
         dispatch_date,
         status,
+        remarks,
         created_at,
         dispatch_items (
           quantity,
@@ -101,6 +103,7 @@ export async function GET(request) {
         transfer_status,
         dispatch_date,
         status,
+        remarks,
         created_at,
         dispatch_items (
           quantity,
@@ -109,7 +112,7 @@ export async function GET(request) {
       `
       )
       .order('created_at', { ascending: false })
-      .limit(5);
+      .limit(15);
     if (targetPlant !== ALL_PLANTS_ID) {
       recentQuery = recentQuery.eq('from_location', targetPlant);
     } else {
@@ -168,6 +171,7 @@ export async function GET(request) {
           destination,
           dispatch_date,
           status,
+          remarks,
           created_at,
           dispatch_items (
             quantity,
@@ -175,7 +179,7 @@ export async function GET(request) {
           )
         `)
         .order('created_at', { ascending: false })
-        .limit(5);
+        .limit(15);
       if (targetPlant !== ALL_PLANTS_ID) {
         fbRecent = fbRecent.eq('from_location', targetPlant);
       } else {
@@ -273,9 +277,10 @@ export async function GET(request) {
       }
     });
 
-    // 3. Calculate Today's Dispatch (attributed by each item's loaded_plant when co-loaded)
+    // 3. Calculate Today's Dispatch (attributed by each item's loaded_plant when co-loaded, excluding inward receipts)
     let totalDispatchToday = 0;
     (dispTodayRows || []).forEach((d) => {
+      if (isVehicleInward(d)) return;
       let originP = normalizePlant(d.from_location);
       if (!d.from_location && d.remarks) {
         const match = d.remarks.match(/\[Plant:\s*([^\]]+)\]/i);
@@ -289,11 +294,14 @@ export async function GET(request) {
       });
     });
 
-    // 4. Format Recent Dispatches
-    const recentDispatches = (recentData || []).map((d) => ({
-      ...d,
-      total_quantity: (d.dispatch_items || []).reduce((sum, item) => sum + (item.quantity || 0), 0),
-    }));
+    // 4. Format Recent Dispatches (excluding Vehicle Inward entries)
+    const recentDispatches = (recentData || [])
+      .filter((d) => !isVehicleInward(d))
+      .slice(0, 5)
+      .map((d) => ({
+        ...d,
+        total_quantity: (d.dispatch_items || []).reduce((sum, item) => sum + (item.quantity || 0), 0),
+      }));
 
     const payload = {
       success: true,

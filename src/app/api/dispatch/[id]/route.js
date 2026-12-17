@@ -12,6 +12,7 @@ import {
   resolveSecondPlant,
   resolveItemLoadedPlant,
   isDispatchRelevantToPlant,
+  isVehicleInward,
 } from '@/lib/dispatch';
 import {
   resolveOrUpsertParty,
@@ -227,6 +228,13 @@ export async function PUT(request, { params }) {
       return NextResponse.json(
         { error: 'You do not have permission to modify dispatches.' },
         { status: 403 }
+      );
+    }
+
+    if (isVehicleInward(existing)) {
+      return NextResponse.json(
+        { error: 'Vehicle Inward entries must be modified via /api/dispatch/inward.' },
+        { status: 400 }
       );
     }
 
@@ -808,6 +816,13 @@ export async function DELETE(request, { params }) {
 
     if (checkError || !existing) {
       return NextResponse.json({ error: 'Dispatch record not found' }, { status: 404 });
+    }
+
+    if (isVehicleInward(existing)) {
+      return NextResponse.json(
+        { error: 'Vehicle Inward entries must be deleted via /api/dispatch/inward.' },
+        { status: 400 }
+      );
     }
 
     const isAdmin = isOwnerUser(auth.employee) || auth.employee.role === 'admin';

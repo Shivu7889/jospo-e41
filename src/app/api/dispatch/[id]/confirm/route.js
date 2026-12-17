@@ -67,10 +67,7 @@ export async function POST(request, { params }) {
 
     // 2. Atomically claim draft -> confirmed BEFORE inserting stock transactions (prevents double deduction race)
     const nowIso = new Date().toISOString();
-    const transferStatus =
-      dispatch.destination_plant || dispatch.dispatch_type === 'local'
-        ? 'in_transit'
-        : dispatch.transfer_status || 'completed';
+    const transferStatus = dispatch.transfer_status || 'completed';
 
     const existingChallan = dispatch.challan_number || parseDispatchErpMeta(dispatch.remarks).challan_number || '';
     const challanNumber = existingChallan || (await generateNextChallanNumber(adminDb));

@@ -3,6 +3,7 @@ import { authenticateRequest } from '@/lib/auth';
 import { getTodayIST } from '@/lib/date';
 import { getCached, setCached, invalidateCache, isFeatureDisabled, markFeatureDisabled, isMissingSchemaError } from '@/lib/serverCache';
 import { fetchAggregatedStockByPlant } from '@/lib/stockQuery';
+import { isVehicleInward } from '@/lib/dispatch';
 import {
   normalizePlant,
   isOwnerUser,
@@ -181,6 +182,7 @@ export async function GET(request) {
 
     let todayDispatch = 0;
     (todayDispatchData || []).forEach((d) => {
+      if (isVehicleInward(d)) return;
       let originP = normalizePlant(d.from_location);
       if (!d.from_location && d.remarks) {
         const match = d.remarks.match(/\[Plant:\s*([^\]]+)\]/i);

@@ -16,13 +16,12 @@ import {
   ALL_PLANTS_ID,
   DEFAULT_PLANT_ID,
   normalizePlant,
-  isInboundEnabledForPlant,
   getPlantMeta,
 } from '@/lib/plants';
 
 export default function DashboardPage() {
   const { employee, user } = useAuth();
-  const { activePlant, isOwner, userPlant, inboundTransfersCount } = usePlant();
+  const { activePlant, isOwner, userPlant } = usePlant();
 
   // SSR-safe default state, hydrated immediately on client mount from sessionStorage
   const [stats, setStats] = useState({
@@ -324,32 +323,6 @@ export default function DashboardPage() {
             </button>
           </div>
         </div>
-
-        {/* Inbound Inter-Plant Transfers Alert Banner */}
-        {inboundTransfersCount > 0 && isInboundEnabledForPlant(activePlant) && (
-          <div className="bg-gradient-to-r from-amber-50 to-orange-50 border-2 border-amber-300 text-amber-950 p-4 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm animate-pulse">
-            <div className="flex items-center space-x-3">
-              <span className="text-3xl">🚚</span>
-              <div>
-                <p className="font-extrabold text-sm sm:text-base text-amber-900 flex items-center gap-2">
-                  <span>Inbound Stock Alert:</span>
-                  <span className="px-2 py-0.5 rounded-full bg-amber-200 text-amber-900 text-xs">
-                    {inboundTransfersCount} Transfer{inboundTransfersCount > 1 ? 's' : ''} Pending Receipt
-                  </span>
-                </p>
-                <p className="text-xs text-amber-700 mt-0.5">
-                  Shipments have been dispatched to your plant and are awaiting physical verification & stock acceptance.
-                </p>
-              </div>
-            </div>
-            <Link
-              href="/dispatch?tab=inbound"
-              className="btn-primary bg-amber-600 hover:bg-amber-700 border-amber-700 text-white text-xs sm:text-sm font-bold shadow whitespace-nowrap self-start sm:self-center"
-            >
-              📥 Verify & Accept Stock →
-            </Link>
-          </div>
-        )}
 
         {/* Negative Stock / Advance Dispatch Pending Reconciliation Banner */}
         {negativeStockModels.length > 0 && (

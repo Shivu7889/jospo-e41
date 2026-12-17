@@ -32,6 +32,9 @@ import {
   resolveDispatchChallanNumber,
   resolveDispatchLogistics,
   resolveDispatchSerialsList,
+  resolveInwardPlant,
+  resolveInwardSource,
+  resolveInwardSerialsList,
 } from '@/lib/dispatch';
 import { usePlant } from '@/contexts/PlantContext';
 import {
@@ -40,8 +43,6 @@ import {
   normalizePlant,
   getOtherPlants,
   resolveDestinationPlant,
-  resolveTransferStatus,
-  isInboundEnabledForPlant,
   getPlantMeta,
 } from '@/lib/plants';
 
@@ -50,7 +51,7 @@ export default function DispatchListPage() {
   const { employee } = useAuth();
   const { showToast } = useToast();
   const supabase = getSupabase();
-  const { activePlant, isOwner, inboundTransfersCount, refreshInboundTransfersCount } = usePlant();
+  const { activePlant, isOwner } = usePlant();
 
   // SSR-safe default state, hydrated post-mount from sessionStorage
   const [dispatches, setDispatches] = useState([]);
@@ -87,27 +88,35 @@ export default function DispatchListPage() {
     } catch (e) {}
   }, []);
 
-  // Tabs: 'outward' (dispatches from this plant) vs 'inbound' (incoming inter-plant shipments)
+  // Tabs: 'outward' (dispatches from this plant) vs 'inward' (Vehicle Inward / Gadi Aayi)
   const [activeTab, setActiveTab] = useState('outward');
+  const isInwardSupported = normalizePlant(activePlant) !== 'F37';
 
-  // Automatically switch back to 'outward' if inbound is disabled
+  // Automatically switch back to 'outward' if current view is F37
   useEffect(() => {
-    if (!isInboundEnabledForPlant(activePlant) && activeTab === 'inbound') {
+    if (!isInwardSupported && activeTab === 'inward') {
       setActiveTab('outward');
     }
-  }, [activePlant, activeTab]);
+  }, [isInwardSupported, activeTab]);
 
-  // Support ?tab=inbound URL parameter if activePlant is inbound-enabled
+  // Support ?tab=inward URL parameter (and legacy ?tab=inbound redirect cleanly)
   useEffect(() => {
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && isInwardSupported) {
       const params = new URLSearchParams(window.location.search);
-      if (params.get('tab') === 'inbound') {
-        if (isInboundEnabledForPlant(activePlant)) {
-          setActiveTab('inbound');
-        }
+      const tabParam = params.get('tab');
+      if (tabParam === 'inward' || tabParam === 'inbound') {
+        setActiveTab('inward');
       }
     }
-  }, [activePlant]);
+  }, [isInwardSupported]);
+
+  // Vehicle Inward state
+  const [inwardReceipts, setInwardReceipts] = useState([]);
+  const [loadingInward, setLoadingInward] = useState(false);
+  const [expandedInwardRows, setExpandedInwardRows] = useState(() => new Set());
+  const [deleteInwardModal, setDeleteInwardModal] = useState(null);
+  const [deletingInward, setDeletingInward] = useState(false);
+  const [viewInwardModal, setViewInwardModal] = useState(null);
 
   // Filters
   const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'draft' | 'confirmed' | 'cancelled'
@@ -134,11 +143,6 @@ export default function DispatchListPage() {
 
   // View Details Modal state
   const [viewDetailsModal, setViewDetailsModal] = useState(null);
-
-  // Inbound Transfer Acceptance Modal state
-  const [acceptTransferModal, setAcceptTransferModal] = useState(null);
-  const [acceptNotes, setAcceptNotes] = useState('');
-  const [acceptingTransfer, setAcceptingTransfer] = useState(false);
 
   // Delivery Challan & Gate Pass Modal state
   const [challanModalDispatch, setChallanModalDispatch] = useState(null);
@@ -423,53 +427,115 @@ export default function DispatchListPage() {
     });
   }, [dispatches, activePlant]);
 
-  // Inbound transfers list (confirmed local transfers received or in-transit to this plant)
-  const filteredInboundTransfers = useMemo(() => {
-    // Only show inbound transfers if inbound is enabled
-    if (!isInboundEnabledForPlant(activePlant)) {
-      return [];
+  const fetchInwardReceipts = useCallback(async (isRefresh = false) => {
+    if (normalizePlant(activePlant) === 'F37') {
+      setInwardReceipts([]);
+      return;
     }
+    try {
+      setLoadingInward(true);
+      const plantQ = activePlant === ALL_PLANTS_ID ? 'ALL' : encodeURIComponent(activePlant);
+      const res = await fetch(`/api/dispatch/inward?plant=${plantQ}${isRefresh ? '&refresh=true' : ''}`);
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Failed to load Vehicle Inward history');
+      setInwardReceipts(json.data || []);
+    } catch (err) {
+      console.error('Error fetching inward receipts:', err);
+      showToast(err.message || 'Failed to load Vehicle Inward entries', 'error');
+    } finally {
+      setLoadingInward(false);
+    }
+  }, [activePlant, showToast]);
 
-    return dispatches.filter((d) => {
-      const destPlant = resolveDestinationPlant(d);
-      const originPlant = normalizePlant(d.from_location);
-      // Constraint: Inter-plant transfers cannot originate and terminate at the same plant
-      if (!destPlant || destPlant === originPlant) return false;
-      const isLocal = resolveDispatchType(d) === 'local' || Boolean(destPlant);
-      if (!isLocal || d.status !== 'confirmed') return false;
+  useEffect(() => {
+    if (isInwardSupported) {
+      fetchInwardReceipts();
+    }
+  }, [isInwardSupported, fetchInwardReceipts]);
 
-      // Only show transfers where destination plant is inbound-enabled
-      if (!isInboundEnabledForPlant(destPlant)) return false;
-
-      if (activePlant !== ALL_PLANTS_ID) {
-        if (destPlant !== activePlant) return false;
-      }
-
-      if (dateFrom && d.dispatch_date < dateFrom) return false;
-      if (dateTo && d.dispatch_date > dateTo) return false;
-
+  const filteredInwardReceipts = useMemo(() => {
+    if (!isInwardSupported) return [];
+    return (inwardReceipts || []).filter((r) => {
+      const recvPlant = r.receiving_plant || resolveInwardPlant(r);
+      if (activePlant !== ALL_PLANTS_ID && recvPlant !== activePlant) return false;
+      if (dateFrom && r.dispatch_date < dateFrom) return false;
+      if (dateTo && r.dispatch_date > dateTo) return false;
       if (searchTerm.trim()) {
-        const query = searchTerm.toLowerCase();
-        const matchVehicle = d.vehicle_number?.toLowerCase().includes(query);
-        const matchFrom = d.from_location?.toLowerCase().includes(query);
-        const matchDest = d.destination?.toLowerCase().includes(query);
-        const matchModel = d.dispatch_items?.some(
-          (di) =>
-            di.cooler_models?.code?.toLowerCase().includes(query) ||
-            di.cooler_models?.name?.toLowerCase().includes(query)
+        const q = searchTerm.toLowerCase();
+        const src = resolveInwardSource(r);
+        const matchV = r.vehicle_number?.toLowerCase().includes(q);
+        const matchSrc = src.sourceName?.toLowerCase().includes(q);
+        const matchNotes = (r.clean_notes || '').toLowerCase().includes(q);
+        const matchModel = (r.dispatch_items || []).some(
+          (it) => it.cooler_models?.code?.toLowerCase().includes(q) || it.cooler_models?.name?.toLowerCase().includes(q)
         );
-        return matchVehicle || matchFrom || matchDest || matchModel;
+        const matchSerial = (r.inward_serials || []).some((s) => s.serial_number?.toLowerCase().includes(q));
+        return matchV || matchSrc || matchNotes || matchModel || matchSerial;
       }
       return true;
     });
-  }, [dispatches, activePlant, dateFrom, dateTo, searchTerm]);
+  }, [inwardReceipts, isInwardSupported, activePlant, dateFrom, dateTo, searchTerm]);
 
-  // Pending inbound transfers arriving at this plant (in-transit, awaiting acceptance)
-  const pendingInboundTransfers = useMemo(() => {
-    return filteredInboundTransfers.filter(
-      (d) => !d.received_at && resolveTransferStatus(d) === 'in_transit'
-    );
-  }, [filteredInboundTransfers]);
+  const toggleInwardRowExpansion = (id) => {
+    setExpandedInwardRows((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleDeleteInward = async () => {
+    if (!deleteInwardModal) return;
+    try {
+      setDeletingInward(true);
+      const res = await fetch(`/api/dispatch/inward/${encodeURIComponent(deleteInwardModal.id)}`, {
+        method: 'DELETE',
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Failed to delete Vehicle Inward entry');
+      }
+      showToast(json.message || 'Vehicle Inward deleted & stock reversed', 'success');
+      setDeleteInwardModal(null);
+      clearDispatchClientCaches();
+      await fetchInwardReceipts(true);
+    } catch (err) {
+      console.error('Delete inward error:', err);
+      showToast(err.message || 'Error deleting inward entry', 'error');
+    } finally {
+      setDeletingInward(false);
+    }
+  };
+
+  const handleExportInwardExcel = async () => {
+    if (!filteredInwardReceipts.length) {
+      showToast('No Vehicle Inward records to export matching current filters.', 'warning');
+      return;
+    }
+    const rows = filteredInwardReceipts.map((r, idx) => {
+      const src = resolveInwardSource(r);
+      const itemsSummary = (r.dispatch_items || [])
+        .map((it) => `${it.cooler_models?.code || 'Cooler'}: ${it.quantity} pcs`)
+        .join(', ');
+      return {
+        'S.No': idx + 1,
+        'Inward Date': r.dispatch_date || '',
+        'Vehicle Number': r.vehicle_number || '',
+        'Receiving Plant': r.receiving_plant || resolveInwardPlant(r),
+        'Came From (Source)': src.sourceName || '',
+        'Source Type': src.sourceType === 'plant' ? 'Other Plant' : src.sourceType === 'party_return' ? 'Party Return' : 'Vendor / Other',
+        'Total Qty (+pcs)': calculateTotalQty(r.dispatch_items),
+        'Models Breakdown': itemsSummary,
+        'Scanned Serials': (r.inward_serials || []).map((s) => `#${s.serial_number}`).join(', '),
+        'Entered By': r.employees?.name || 'Staff',
+        'Remarks': r.clean_notes || '',
+      };
+    });
+    const dateStr = getTodayIST();
+    await exportToExcel(rows, `Jospo_Vehicle_Inward_${dateStr}`, 'Vehicle_Inward');
+    showToast(`Exported ${rows.length} Vehicle Inward records to Excel`, 'success');
+  };
 
   // Aggregate stats (scoped to activePlant)
   const stats = useMemo(() => {
@@ -497,34 +563,6 @@ export default function DispatchListPage() {
 
     return { total, drafts, confirmedToday, totalUnitsDispatched };
   }, [dispatches, activePlant, isOutwardOrCoLoadedForPlant]);
-
-  // Handle Accept Inbound Transfer (adds stock to receiving plant)
-  const handleAcceptTransfer = async () => {
-    if (!acceptTransferModal) return;
-    try {
-      setAcceptingTransfer(true);
-      const res = await fetch(`/api/dispatch/${acceptTransferModal.id}/accept-transfer`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ notes: acceptNotes.trim() }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to accept transfer');
-      }
-
-      showToast(data.message || 'Transfer accepted and stock added successfully!', 'success');
-      setAcceptTransferModal(null);
-      setAcceptNotes('');
-      clearDispatchClientCaches();
-      await Promise.all([fetchDispatches(true), refreshInboundTransfersCount()]);
-    } catch (err) {
-      console.error('Error accepting transfer:', err);
-      showToast(err.message || 'Error accepting transfer', 'error');
-    } finally {
-      setAcceptingTransfer(false);
-    }
-  };
 
   // Handle Confirm Dispatch (supports negative stock / advance dispatch)
   const handleConfirmDispatch = async () => {
@@ -1029,9 +1067,9 @@ export default function DispatchListPage() {
             </div>
             <p className="mt-1 text-sm text-gray-600">
               {activePlant === ALL_PLANTS_ID
-                ? 'Overview of outward shipments and inter-plant transfers across all facilities.'
-                : isInboundEnabledForPlant(activePlant)
-                  ? `Outward shipments and inbound stock transfers for ${activePlant} facility.`
+                ? 'Overview of outward dispatches and vehicle inward entries across all facilities.'
+                : isInwardSupported
+                  ? `Outward dispatches and incoming vehicle inward entries for ${activePlant} facility.`
                   : `Outward shipments for ${activePlant} facility.`}
             </p>
           </div>
@@ -1054,11 +1092,11 @@ export default function DispatchListPage() {
               type="button"
               onClick={() => {
                 fetchDispatches(true);
-                refreshInboundTransfersCount();
+                if (isInwardSupported) fetchInwardReceipts(true);
               }}
-              disabled={refreshing || loading}
+              disabled={refreshing || loading || loadingInward}
               className="btn-secondary text-sm inline-flex items-center space-x-1.5"
-              title="Refresh dispatches and transfers"
+              title="Refresh dispatches and vehicle inward records"
             >
               <svg
                 className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`}
@@ -1075,6 +1113,15 @@ export default function DispatchListPage() {
               </svg>
               <span className="hidden sm:inline">Refresh</span>
             </button>
+            {isInwardSupported && (
+              <Link
+                href="/dispatch/inward"
+                className="btn-secondary text-sm inline-flex items-center space-x-1.5 border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 font-bold shadow-xs"
+              >
+                <span>📥</span>
+                <span>+ Vehicle Inward (Gadi Aayi)</span>
+              </Link>
+            )}
             <Link
               href="/dispatch/new"
               className="btn-primary text-sm inline-flex items-center space-x-2 shadow-sm"
@@ -1199,97 +1246,12 @@ export default function DispatchListPage() {
           </div>
         )}
 
-        {/* Incoming Inbound Stock Transfers Alert Banner */}
-        {pendingInboundTransfers.length > 0 && (
-          <div className="bg-gradient-to-r from-emerald-500/10 via-teal-50 to-emerald-500/10 border-2 border-emerald-400 rounded-2xl p-4 sm:p-5 shadow-sm">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-3">
-              <div className="flex items-center space-x-2.5">
-                <span className="text-2xl">📥</span>
-                <div>
-                  <h3 className="text-base font-extrabold text-emerald-950 flex items-center space-x-2">
-                    <span>Incoming Stock Transfers Arriving at {activePlant !== ALL_PLANTS_ID ? activePlant : 'Plants'}</span>
-                    <span className="px-2 py-0.5 rounded-full text-xs font-black bg-emerald-600 text-white shadow-xs animate-pulse">
-                      {pendingInboundTransfers.length} {pendingInboundTransfers.length === 1 ? 'Shipment' : 'Shipments'} Pending
-                    </span>
-                  </h3>
-                  <p className="text-xs text-emerald-800">
-                    Inter-plant transfers in-transit. Inspect physical coolers and click &quot;Verify &amp; Accept Stock&quot; to credit coolers to inventory.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-              {pendingInboundTransfers.map((t) => {
-                const origin = normalizePlant(t.from_location);
-                const dest = resolveDestinationPlant(t) || activePlant;
-                const totalQty = calculateTotalQty(t.dispatch_items);
-
-                return (
-                  <div
-                    key={t.id}
-                    className="bg-white/95 backdrop-blur-xs border border-emerald-200 rounded-xl p-3.5 shadow-xs flex flex-col justify-between"
-                  >
-                    <div>
-                      <div className="flex items-center justify-between mb-2">
-                        <span className="font-mono font-black text-sm bg-gray-100 px-2 py-0.5 rounded text-gray-900 border border-gray-200">
-                          {t.vehicle_number}
-                        </span>
-                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 animate-pulse">
-                          🚚 In Transit
-                        </span>
-                      </div>
-                      <div className="text-xs space-y-1 text-gray-600 mb-3">
-                        <div className="flex items-center justify-between">
-                          <span className="text-gray-500">Route:</span>
-                          <span className="font-semibold text-gray-800">
-                            🏭 {origin} &rarr; 🏭 {dest}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between">
-                          <span className="text-gray-500">Dispatch Date:</span>
-                          <span className="font-medium text-gray-700">{t.dispatch_date}</span>
-                        </div>
-                        <div className="flex items-center justify-between">
-                          <span className="text-gray-500">Transfer Qty:</span>
-                          <span className="font-extrabold text-emerald-700">{totalQty} coolers</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="pt-2 border-t border-emerald-100 flex items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setViewDetailsModal(t)}
-                        className="text-xs text-gray-600 hover:text-gray-900 underline font-medium"
-                      >
-                        View Items
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAcceptTransferModal(t);
-                          setAcceptNotes('');
-                        }}
-                        className="px-3 py-1.5 text-xs font-bold text-white bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 rounded-lg shadow-sm transition-all inline-flex items-center space-x-1"
-                      >
-                        <span>📥</span>
-                        <span>Verify &amp; Accept Stock</span>
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* Main Tabs: Outward Dispatches vs Inbound Inter-Plant Transfers */}
-        <div className="flex border-b border-gray-200 gap-3">
+        {/* Main Tabs: Outward Dispatches vs Vehicle Inward (Gadi Aayi) */}
+        <div className="flex border-b border-gray-200 gap-3 overflow-x-auto">
           <button
             type="button"
             onClick={() => setActiveTab('outward')}
-            className={`pb-3 px-3 text-sm font-bold border-b-2 flex items-center space-x-2 transition-all ${
+            className={`pb-3 px-3 text-sm font-bold border-b-2 flex items-center space-x-2 whitespace-nowrap transition-all ${
               activeTab === 'outward'
                 ? 'border-primary-600 text-primary-700 font-extrabold'
                 : 'border-transparent text-gray-500 hover:text-gray-700'
@@ -1299,27 +1261,21 @@ export default function DispatchListPage() {
             <span>Outward Dispatches ({filteredDispatches.length})</span>
           </button>
 
-          {isInboundEnabledForPlant(activePlant) && (
+          {isInwardSupported && (
             <button
               type="button"
-              onClick={() => setActiveTab('inbound')}
-              className={`pb-3 px-3 text-sm font-bold border-b-2 flex items-center space-x-2 transition-all relative ${
-                activeTab === 'inbound'
-                  ? 'border-primary-600 text-primary-700 font-extrabold'
+              onClick={() => setActiveTab('inward')}
+              className={`pb-3 px-3 text-sm font-bold border-b-2 flex items-center space-x-2 whitespace-nowrap transition-all ${
+                activeTab === 'inward'
+                  ? 'border-emerald-600 text-emerald-700 font-extrabold'
                   : 'border-transparent text-gray-500 hover:text-gray-700'
               }`}
             >
               <span className="text-base">📥</span>
-              <span>Inbound Plant Transfers</span>
-              {inboundTransfersCount > 0 ? (
-                <span className="px-2 py-0.5 rounded-full text-xs font-black bg-rose-500 text-white shadow-sm animate-pulse">
-                  {inboundTransfersCount} Pending
-                </span>
-              ) : (
-                <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-gray-100 text-gray-600">
-                  {filteredInboundTransfers.length}
-                </span>
-              )}
+              <span>Vehicle Inward (Gadi Aayi)</span>
+              <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
+                {filteredInwardReceipts.length}
+              </span>
             </button>
           )}
         </div>
@@ -1633,31 +1589,6 @@ export default function DispatchListPage() {
                                   )
                                 ))}
 
-                              {/* Inbound Transfer Action: Only for true local transfers when inbound is enabled */}
-                              {dispatch.status === 'confirmed' &&
-                                resolveDispatchType(dispatch) === 'local' &&
-                                resolveDestinationPlant(dispatch) &&
-                                isInboundEnabledForPlant(resolveDestinationPlant(dispatch)) &&
-                                (activePlant === ALL_PLANTS_ID || resolveDestinationPlant(dispatch) === activePlant) && (
-                                  resolveTransferStatus(dispatch) === 'in_transit' ? (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setAcceptTransferModal(dispatch);
-                                        setAcceptNotes('');
-                                      }}
-                                      className="px-2.5 py-1 text-xs font-bold text-white bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 rounded-md shadow-xs transition-all inline-flex items-center space-x-1"
-                                      title={`Verify and accept stock into ${resolveDestinationPlant(dispatch)} inventory`}
-                                    >
-                                      <span>📥 Accept Stock</span>
-                                    </button>
-                                  ) : (
-                                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                                      ✓ Received
-                                    </span>
-                                  )
-                                )}
-
                               {/* Details button always available */}
                               <button
                                 type="button"
@@ -1872,171 +1803,347 @@ export default function DispatchListPage() {
       </>
     )}
 
-    {/* INBOUND PLANT TRANSFERS TAB */}
-    {activeTab === 'inbound' && (
-      <div className="card space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-gray-100">
-          <div>
-            <h2 className="text-base font-bold text-gray-900 flex items-center space-x-2">
-              <span>📥 Incoming Stock Transfers from Other Plants</span>
-              {activePlant !== ALL_PLANTS_ID && (
-                <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-primary-50 text-primary-700">
-                  Destination: {activePlant}
-                </span>
-              )}
-            </h2>
-            <p className="text-xs text-gray-500 mt-0.5">
-              When other plants dispatch material to this plant, inspect the physical shipment and click &quot;Verify &amp; Accept Stock&quot; to credit it to local inventory.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => fetchDispatches(true)}
-            disabled={refreshing}
-            className="btn-secondary text-xs py-1.5 px-3 self-start sm:self-auto inline-flex items-center space-x-1"
-          >
-            <span>🔄</span>
-            <span>{refreshing ? 'Refreshing...' : 'Refresh Inbound'}</span>
-          </button>
-        </div>
-
-        {/* Inbound List */}
-        {filteredInboundTransfers.length === 0 ? (
-          <div className="text-center py-12 px-4">
-            <div className="w-16 h-16 mx-auto mb-3 rounded-full bg-gray-100 flex items-center justify-center text-2xl text-gray-400">
-              📥
+    {/* VEHICLE INWARD (GADI AAYI) TAB */}
+    {activeTab === 'inward' && (
+      <div className="space-y-4">
+        <div className="card space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-gray-100">
+            <div>
+              <h2 className="text-base font-bold text-gray-900 flex items-center space-x-2">
+                <span>📥 Vehicle Inward History (Gadi Aayi — Manual / Scan)</span>
+                {activePlant !== ALL_PLANTS_ID && (
+                  <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    Plant: {activePlant}
+                  </span>
+                )}
+              </h2>
+              <p className="text-xs text-gray-500 mt-0.5">
+                Jo gadiyan plant par aayi hain unka record aur +stock history yahan dikhega. Edit ya Delete karne par warehouse stock automatically update hoga.
+              </p>
             </div>
-            <h3 className="text-sm font-bold text-gray-900">No Inbound Transfers</h3>
-            <p className="text-xs text-gray-500 mt-1 max-w-sm mx-auto">
-              {activePlant === ALL_PLANTS_ID
-                ? 'No inter-plant transfers found in the system.'
-                : `No pending or received inter-plant transfers dispatched to ${activePlant}.`}
-            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleExportInwardExcel}
+                disabled={filteredInwardReceipts.length === 0}
+                className="btn-secondary text-xs py-1.5 px-3"
+              >
+                📊 Excel Export
+              </button>
+              <button
+                type="button"
+                onClick={() => fetchInwardReceipts(true)}
+                disabled={loadingInward}
+                className="btn-secondary text-xs py-1.5 px-3"
+              >
+                {loadingInward ? 'Refreshing...' : '🔄 Refresh'}
+              </button>
+              <Link
+                href="/dispatch/inward"
+                className="btn-success text-xs py-2 px-3.5 font-bold shadow-xs"
+              >
+                📥 + Add Gadi (Scan / Manual)
+              </Link>
+            </div>
           </div>
-        ) : (
-          <div className="overflow-x-auto -mx-4 sm:mx-0">
-            <table className="min-w-full divide-y divide-gray-200">
-              <thead className="bg-gray-50">
-                <tr>
-                  <th className="px-3.5 py-3 text-left text-xs font-bold text-gray-500 uppercase tracking-wider">
-                    Transfer / Date
-                  </th>
-                  <th className="px-3.5 py-3 text-left text-xs font-bold text-gray-500 uppercase tracking-wider">
-                    Origin &rarr; Destination
-                  </th>
-                  <th className="px-3.5 py-3 text-left text-xs font-bold text-gray-500 uppercase tracking-wider">
-                    Vehicle
-                  </th>
-                  <th className="px-3.5 py-3 text-left text-xs font-bold text-gray-500 uppercase tracking-wider">
-                    Material Summary
-                  </th>
-                  <th className="px-3.5 py-3 text-left text-xs font-bold text-gray-500 uppercase tracking-wider">
-                    Transfer Status
-                  </th>
-                  <th className="px-3.5 py-3 text-right text-xs font-bold text-gray-500 uppercase tracking-wider">
-                    Actions
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="bg-white divide-y divide-gray-100">
-                {filteredInboundTransfers.map((dispatch) => {
-                  const origin = normalizePlant(dispatch.from_location);
-                  const dest = resolveDestinationPlant(dispatch);
-                  const tStatus = resolveTransferStatus(dispatch);
-                  const totalQty = calculateTotalQty(dispatch.dispatch_items);
-                  const isAccepted = Boolean(dispatch.received_at || tStatus === 'received');
-                  const isPending = !isAccepted && dispatch.status === 'confirmed';
 
-                  return (
-                    <tr key={dispatch.id} className="hover:bg-gray-50/80 transition-colors">
-                      <td className="px-3.5 py-3 whitespace-nowrap">
-                        <div className="font-mono text-xs font-bold text-gray-900">
-                          {dispatch.dispatch_date || 'N/A'}
-                        </div>
-                        <div className="text-[10px] text-gray-400">
-                          Created by {dispatch.employees?.name || 'Staff'}
-                        </div>
-                      </td>
-                      <td className="px-3.5 py-3 whitespace-nowrap">
-                        <div className="flex items-center space-x-1.5 text-xs font-bold">
-                          <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">
-                            🏭 {origin}
-                          </span>
-                          <span className="text-gray-400">&rarr;</span>
-                          <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-800 border border-indigo-200">
-                            🏭 {dest}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="px-3.5 py-3 whitespace-nowrap font-mono text-xs font-bold text-gray-800">
-                        {dispatch.vehicle_number}
-                      </td>
-                      <td className="px-3.5 py-3 text-xs">
-                        <div className="font-bold text-gray-900">{totalQty} coolers</div>
-                        <div className="text-[11px] text-gray-500 truncate max-w-xs">
-                          {(dispatch.dispatch_items || [])
-                            .map((i) => `${i.cooler_models?.code || 'Cooler'}: ${i.quantity}`)
-                            .join(', ')}
-                        </div>
-                      </td>
-                      <td className="px-3.5 py-3 whitespace-nowrap">
-                        {isPending ? (
-                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-amber-100 text-amber-800 border border-amber-200 animate-pulse">
-                            🚚 In Transit (Pending Acceptance)
-                          </span>
-                        ) : isAccepted ? (
-                          <div className="space-y-0.5">
-                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                              ✓ Stock Accepted &amp; Added
+          {/* Filter Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+            <input
+              type="text"
+              placeholder="🔍 Vehicle no, source, model, serial..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="input-field text-xs sm:col-span-2"
+            />
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              className="input-field text-xs"
+              title="From date"
+            />
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              className="input-field text-xs"
+              title="To date"
+            />
+          </div>
+
+          {loadingInward && filteredInwardReceipts.length === 0 ? (
+            <div className="py-10 text-center">
+              <LoadingSpinner message="Loading Vehicle Inward records..." size="md" />
+            </div>
+          ) : filteredInwardReceipts.length === 0 ? (
+            <div className="text-center py-12 px-4 border-2 border-dashed border-gray-200 rounded-xl bg-gray-50">
+              <div className="w-14 h-14 mx-auto mb-3 rounded-full bg-emerald-100 flex items-center justify-center text-2xl text-emerald-700">
+                📥
+              </div>
+              <h3 className="text-sm font-bold text-gray-900">Abhi koi Vehicle Inward record nahi hai</h3>
+              <p className="text-xs text-gray-500 mt-1 max-w-md mx-auto">
+                Jab kisi plant par koi gadi aaye, upar &quot;+ Add Gadi (Scan / Manual)&quot; button dabakar QR scan ya manual models se stock add karein.
+              </p>
+              <Link
+                href="/dispatch/inward"
+                className="btn-success text-xs py-2 px-4 mt-4 inline-flex items-center space-x-1.5 font-bold"
+              >
+                <span>📥 + Record First Vehicle Inward</span>
+              </Link>
+            </div>
+          ) : (
+            <div className="overflow-x-auto -mx-4 sm:mx-0">
+              <table className="min-w-full divide-y divide-gray-200 text-xs">
+                <thead className="bg-gray-50">
+                  <tr>
+                    <th className="w-8 px-3 py-3"></th>
+                    <th className="px-3.5 py-3 text-left font-bold text-gray-500 uppercase">Date</th>
+                    <th className="px-3.5 py-3 text-left font-bold text-gray-500 uppercase">Vehicle No</th>
+                    <th className="px-3.5 py-3 text-left font-bold text-gray-500 uppercase">From ➔ Receiving Plant</th>
+                    <th className="px-3.5 py-3 text-center font-bold text-gray-500 uppercase">Qty Added</th>
+                    <th className="px-3.5 py-3 text-right font-bold text-gray-500 uppercase">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="bg-white divide-y divide-gray-100">
+                  {filteredInwardReceipts.map((entry) => {
+                    const isExpanded = expandedInwardRows.has(entry.id);
+                    const src = resolveInwardSource(entry);
+                    const recvPlant = entry.receiving_plant || resolveInwardPlant(entry);
+                    const totalQty = calculateTotalQty(entry.dispatch_items);
+                    const serials = entry.inward_serials || resolveInwardSerialsList(entry);
+                    return (
+                      <React.Fragment key={entry.id}>
+                        <tr
+                          onClick={() => toggleInwardRowExpansion(entry.id)}
+                          className="hover:bg-emerald-50/30 cursor-pointer transition-colors"
+                        >
+                          <td className="px-3 py-3 text-center text-gray-400">
+                            <span className={`inline-block transition-transform ${isExpanded ? 'rotate-90 text-emerald-700 font-bold' : ''}`}>
+                              ▶
                             </span>
-                            {dispatch.received_at && (
-                              <div className="text-[10px] text-gray-400">
-                                {new Date(dispatch.received_at).toLocaleDateString()}
+                          </td>
+                          <td className="px-3.5 py-3 whitespace-nowrap">
+                            <div className="font-bold text-gray-900">{entry.dispatch_date}</div>
+                            <div className="text-[10px] text-gray-500">by {entry.employees?.name || 'Staff'}</div>
+                          </td>
+                          <td className="px-3.5 py-3 whitespace-nowrap font-mono font-bold text-gray-900">
+                            <span className="bg-gray-100 px-2 py-0.5 rounded border border-gray-200">
+                              {entry.vehicle_number}
+                            </span>
+                          </td>
+                          <td className="px-3.5 py-3">
+                            <div className="flex flex-wrap items-center gap-1.5 font-bold">
+                              <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[11px]">
+                                {src.sourceType === 'plant' ? `🏭 ${src.sourceName}` : src.sourceType === 'party_return' ? `🔄 ${src.sourceName}` : `🚛 ${src.sourceName}`}
+                              </span>
+                              <span className="text-emerald-600">➔</span>
+                              <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-200 text-[11px]">
+                                📥 {recvPlant}
+                              </span>
+                            </div>
+                            {entry.clean_notes && (
+                              <div className="text-[11px] text-gray-500 truncate max-w-xs mt-1">
+                                Note: {entry.clean_notes}
                               </div>
                             )}
-                          </div>
-                        ) : (
-                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-gray-100 text-gray-700 border border-gray-200">
-                            {dispatch.status || 'Draft'}
-                          </span>
+                          </td>
+                          <td className="px-3.5 py-3 text-center whitespace-nowrap">
+                            <span className="px-2.5 py-1 rounded-full font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                              +{totalQty} pcs
+                            </span>
+                            <div className="text-[10px] text-gray-500 mt-0.5">
+                              {(entry.dispatch_items || []).length} model{(entry.dispatch_items || []).length !== 1 ? 's' : ''}
+                            </div>
+                          </td>
+                          <td className="px-3.5 py-3 whitespace-nowrap text-right space-x-1.5" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              onClick={() => setViewInwardModal(entry)}
+                              className="px-2 py-1 text-xs font-semibold text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-md"
+                            >
+                              Details
+                            </button>
+                            <Link
+                              href={`/dispatch/inward?id=${entry.id}`}
+                              className="px-2 py-1 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-md inline-flex items-center"
+                            >
+                              ✏️ Edit
+                            </Link>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteInwardModal(entry)}
+                              className="px-2 py-1 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-md"
+                              title="Delete Vehicle Inward & reverse added stock"
+                            >
+                              🗑️
+                            </button>
+                          </td>
+                        </tr>
+                        {isExpanded && (
+                          <tr className="bg-emerald-50/20">
+                            <td colSpan={6} className="px-6 py-3">
+                              <div className="bg-white border border-emerald-200 rounded-xl p-3 space-y-2">
+                                <div className="text-[11px] font-bold uppercase text-emerald-900">
+                                  Models Received in {entry.vehicle_number} (+{totalQty} pcs to {recvPlant})
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                  {(entry.dispatch_items || []).map((item, idx) => (
+                                    <div key={item.id || idx} className="flex items-center justify-between p-2 rounded-lg bg-gray-50 border border-gray-200">
+                                      <div>
+                                        <span className="font-mono font-bold text-indigo-700 mr-1.5">{item.cooler_models?.code}</span>
+                                        <span className="text-gray-800 font-medium">{item.cooler_models?.name}</span>
+                                      </div>
+                                      <span className="font-extrabold text-emerald-700">+{item.quantity} pcs</span>
+                                    </div>
+                                  ))}
+                                </div>
+                                {serials.length > 0 && (
+                                  <div className="pt-1 border-t border-gray-100">
+                                    <span className="text-[10px] font-bold text-gray-600 uppercase">Scanned Serials ({serials.length}): </span>
+                                    <span className="font-mono text-[10px] text-indigo-700">
+                                      {serials.map((s) => `${s.model_code ? `${s.model_code} ` : ''}#${s.serial_number}`).join(', ')}
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
                         )}
-                      </td>
-                      <td className="px-3.5 py-3 whitespace-nowrap text-right text-xs font-medium space-x-2">
-                        <button
-                          type="button"
-                          onClick={() => setChallanModalDispatch(dispatch)}
-                          className="px-2.5 py-1 text-xs font-semibold text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg transition-colors"
-                        >
-                          🖨️ Challan
-                        </button>
-                        {isPending ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setAcceptTransferModal(dispatch);
-                              setAcceptNotes('');
-                            }}
-                            className="px-3 py-1 text-xs font-bold text-white bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 rounded-lg shadow-sm transition-all"
-                          >
-                            📥 Verify &amp; Accept Stock
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setViewDetailsModal(dispatch)}
-                            className="px-2.5 py-1 text-xs font-semibold text-primary-700 bg-primary-50 hover:bg-primary-100 rounded-lg transition-colors"
-                          >
-                            View Details
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
+                      </React.Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+    )}
+
+    {/* Modal: Vehicle Inward Details */}
+    {viewInwardModal && (
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-fadeIn">
+        <div className="card max-w-lg w-full p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+          <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+            <div>
+              <h3 className="text-lg font-bold text-gray-900">📥 Vehicle Inward Details</h3>
+              <p className="text-xs text-gray-500">
+                {viewInwardModal.vehicle_number} · {viewInwardModal.dispatch_date}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setViewInwardModal(null)}
+              className="text-gray-400 hover:text-gray-600 font-bold p-1"
+            >
+              ✕
+            </button>
+          </div>
+          <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3 text-xs space-y-1.5">
+            <div className="flex justify-between">
+              <span className="text-gray-600">Source:</span>
+              <span className="font-bold text-gray-900">{resolveInwardSource(viewInwardModal).sourceName}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-gray-600">Added To Plant:</span>
+              <span className="font-extrabold text-emerald-800">🏭 {viewInwardModal.receiving_plant || resolveInwardPlant(viewInwardModal)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-gray-600">Entered By:</span>
+              <span className="font-semibold text-gray-900">{viewInwardModal.employees?.name || 'Staff'}</span>
+            </div>
+            {viewInwardModal.clean_notes && (
+              <div className="pt-1 border-t border-emerald-200/70">
+                <span className="text-gray-600">Remarks: </span>
+                <span className="font-medium text-gray-900">{viewInwardModal.clean_notes}</span>
+              </div>
+            )}
+          </div>
+          <div className="border border-gray-200 rounded-xl overflow-hidden text-xs">
+            <table className="min-w-full divide-y divide-gray-200">
+              <thead className="bg-gray-50 font-bold text-gray-600">
+                <tr>
+                  <th className="px-3 py-2 text-left">Model</th>
+                  <th className="px-3 py-2 text-right">Added Qty</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100 bg-white">
+                {(viewInwardModal.dispatch_items || []).map((it, i) => (
+                  <tr key={it.id || i}>
+                    <td className="px-3 py-2">
+                      <span className="font-mono font-bold text-indigo-700 mr-1.5">{it.cooler_models?.code}</span>
+                      <span className="text-gray-800">{it.cooler_models?.name}</span>
+                    </td>
+                    <td className="px-3 py-2 text-right font-extrabold text-emerald-700">+{it.quantity} pcs</td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
-        )}
+          {(viewInwardModal.inward_serials || []).length > 0 && (
+            <div className="p-3 bg-indigo-50/60 border border-indigo-200 rounded-xl text-xs">
+              <div className="font-bold text-indigo-900 mb-1">
+                📦 Scanned Box Serials ({viewInwardModal.inward_serials.length})
+              </div>
+              <div className="font-mono text-[11px] text-indigo-800 flex flex-wrap gap-1.5">
+                {viewInwardModal.inward_serials.map((s, idx) => (
+                  <span key={`${s.serial_number}-${idx}`} className="bg-white px-2 py-0.5 rounded border border-indigo-200">
+                    {s.model_code ? `${s.model_code} ` : ''}#{s.serial_number}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-2">
+            <Link href={`/dispatch/inward?id=${viewInwardModal.id}`} className="btn-primary text-xs py-2 px-4">
+              ✏️ Edit Entry
+            </Link>
+            <button type="button" onClick={() => setViewInwardModal(null)} className="btn-secondary text-xs py-2 px-4">
+              Close
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
+
+    {/* Modal: Delete Vehicle Inward Confirmation */}
+    {deleteInwardModal && (
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-fadeIn">
+        <div className="card max-w-md w-full p-6 shadow-2xl space-y-4">
+          <div className="flex items-center space-x-3">
+            <div className="w-10 h-10 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center text-xl">
+              🗑️
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-gray-900">Delete Vehicle Inward?</h3>
+              <p className="text-xs text-gray-500">Added stock will be reversed from warehouse inventory</p>
+            </div>
+          </div>
+          <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs space-y-1">
+            <div><strong>Vehicle:</strong> {deleteInwardModal.vehicle_number}</div>
+            <div><strong>Receiving Plant:</strong> {deleteInwardModal.receiving_plant || resolveInwardPlant(deleteInwardModal)}</div>
+            <div><strong>Stock Reversal:</strong> -{calculateTotalQty(deleteInwardModal.dispatch_items)} coolers</div>
+          </div>
+          <div className="flex justify-end space-x-2">
+            <button
+              type="button"
+              onClick={() => setDeleteInwardModal(null)}
+              disabled={deletingInward}
+              className="btn-secondary text-xs py-2 px-4"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleDeleteInward}
+              disabled={deletingInward}
+              className="btn-primary bg-rose-600 hover:bg-rose-700 text-xs py-2 px-4 font-bold"
+            >
+              {deletingInward ? 'Deleting...' : 'Delete & Reverse Stock'}
+            </button>
+          </div>
+        </div>
       </div>
     )}
 
@@ -3113,141 +3220,12 @@ export default function DispatchListPage() {
                     🗑️ Delete Dispatch
                   </button>
                 )}
-                {/* Accept Inbound button in Details Modal */}
-                {viewDetailsModal.status === 'confirmed' &&
-                  resolveDispatchType(viewDetailsModal) === 'local' &&
-                  resolveDestinationPlant(viewDetailsModal) &&
-                  isInboundEnabledForPlant(resolveDestinationPlant(viewDetailsModal)) &&
-                  (activePlant === ALL_PLANTS_ID || resolveDestinationPlant(viewDetailsModal) === activePlant) &&
-                  resolveTransferStatus(viewDetailsModal) === 'in_transit' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const d = viewDetailsModal;
-                        setViewDetailsModal(null);
-                        setAcceptTransferModal(d);
-                        setAcceptNotes('');
-                      }}
-                      className="px-3.5 py-2 text-xs font-bold text-white bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 rounded-lg shadow-sm inline-flex items-center space-x-1.5"
-                    >
-                      <span>📥</span>
-                      <span>Verify &amp; Accept Stock</span>
-                    </button>
-                  )}
                 <button
                   type="button"
                   onClick={() => setViewDetailsModal(null)}
                   className="btn-secondary text-xs py-2 px-3"
                 >
                   Close
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Modal: Verify & Accept Inbound Stock Transfer */}
-        {acceptTransferModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-fadeIn">
-            <div className="card max-w-lg w-full p-6 shadow-2xl animate-scaleUp">
-              <div className="flex items-center space-x-3 mb-4">
-                <div className="w-10 h-10 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center text-xl">
-                  📥
-                </div>
-                <div>
-                  <h3 className="text-lg font-bold text-gray-900">Verify &amp; Accept Stock Transfer</h3>
-                  <p className="text-xs text-gray-500">Atomic Stock Addition to Local Inventory</p>
-                </div>
-              </div>
-
-              <div className="bg-emerald-50/50 rounded-xl p-3.5 mb-4 border border-emerald-200 text-xs space-y-2">
-                <div className="flex justify-between">
-                  <span className="text-gray-500">Origin Plant:</span>
-                  <span className="font-bold text-gray-900">🏭 {normalizePlant(acceptTransferModal.from_location)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-gray-500">Destination Plant (Receiving):</span>
-                  <span className="font-bold text-emerald-800">🏭 {resolveDestinationPlant(acceptTransferModal)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-gray-500">Vehicle Number:</span>
-                  <span className="font-mono font-bold text-gray-900">{acceptTransferModal.vehicle_number}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-gray-500">Dispatch Date:</span>
-                  <span className="font-semibold text-gray-900">{acceptTransferModal.dispatch_date}</span>
-                </div>
-                <div className="flex justify-between pt-1 border-t border-emerald-200/60">
-                  <span className="text-gray-600 font-bold">Total Coolers to Add:</span>
-                  <span className="font-extrabold text-emerald-700 text-sm">
-                    +{calculateTotalQty(acceptTransferModal.dispatch_items)} pcs
-                  </span>
-                </div>
-              </div>
-
-              {/* Items Breakdown */}
-              <div className="mb-4 max-h-48 overflow-y-auto rounded-lg border border-gray-200 text-xs">
-                <table className="min-w-full divide-y divide-gray-200">
-                  <thead className="bg-gray-50 font-bold text-gray-500">
-                    <tr>
-                      <th className="px-3 py-1.5 text-left">Model</th>
-                      <th className="px-3 py-1.5 text-left">Code</th>
-                      <th className="px-3 py-1.5 text-right">Quantity</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100 bg-white">
-                    {acceptTransferModal.dispatch_items?.map((item, idx) => (
-                      <tr key={item.id || idx}>
-                        <td className="px-3 py-1.5 font-bold text-gray-800">{item.cooler_models?.name}</td>
-                        <td className="px-3 py-1.5 font-mono text-gray-500">{item.cooler_models?.code}</td>
-                        <td className="px-3 py-1.5 text-right font-extrabold text-emerald-700">+{item.quantity} pcs</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* Inspection notes */}
-              <div className="mb-4">
-                <label className="block text-xs font-bold text-gray-700 mb-1">
-                  Inspection Notes (Optional)
-                </label>
-                <input
-                  type="text"
-                  value={acceptNotes}
-                  onChange={(e) => setAcceptNotes(e.target.value)}
-                  placeholder="e.g., Physical count verified, all items received in good condition"
-                  className="input text-xs w-full"
-                />
-              </div>
-
-              <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-800 mb-5 leading-relaxed">
-                ℹ️ Clicking <strong>&quot;Verify &amp; Add Stock&quot;</strong> will mark this transfer as received and immediately credit the cooler quantities to <strong>{resolveDestinationPlant(acceptTransferModal)}</strong> inventory.
-              </div>
-
-              <div className="flex justify-end space-x-3">
-                <button
-                  type="button"
-                  onClick={() => setAcceptTransferModal(null)}
-                  disabled={acceptingTransfer}
-                  className="btn-secondary text-xs py-2 px-4"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleAcceptTransfer}
-                  disabled={acceptingTransfer}
-                  className="btn-primary text-xs py-2 px-4 bg-emerald-600 hover:bg-emerald-700 focus:ring-emerald-500 inline-flex items-center space-x-1.5"
-                >
-                  {acceptingTransfer ? (
-                    <>
-                      <LoadingSpinner size="sm" />
-                      <span>Crediting Stock...</span>
-                    </>
-                  ) : (
-                    <span>✓ Verify &amp; Add Stock</span>
-                  )}
                 </button>
               </div>
             </div>

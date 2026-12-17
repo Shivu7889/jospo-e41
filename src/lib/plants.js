@@ -57,10 +57,10 @@ export const ALL_PLANTS_ID = 'ALL';
 export const DEFAULT_PLANT_ID = 'E41 G2';
 
 /**
- * Manufacturing plants where Inbound Stock Transfer receipt & tracking is active.
- * Enabled across the 3 main cooler facilities (F37 remains independent).
+ * Old Accept/Pending inbound transfer handshake has been replaced by independent
+ * Vehicle Inward receiving (/dispatch/inward -> Scan QR or Manual Entry).
  */
-export const INBOUND_ENABLED_PLANTS = ['E41 G2', 'D4', 'C116'];
+export const INBOUND_ENABLED_PLANTS = [];
 
 export function isInboundEnabledForPlant(plantId) {
   if (INBOUND_ENABLED_PLANTS.length === 0) return false;

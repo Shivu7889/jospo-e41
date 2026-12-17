@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
 import { createAdminSupabase } from '@/lib/supabase-server';
 import { getCached, setCached, invalidateCache } from '@/lib/serverCache';
+import { isVehicleInward } from '@/lib/dispatch';
 
 export const dynamic = 'force-dynamic';
 const PARTIES_CACHE_TTL = 30 * 1000;
@@ -53,7 +54,7 @@ export async function GET(request) {
     // Merge recent party destinations as quick suggestions (helpful before parties table is populated)
     const { data: recentDispatches } = await adminDb
       .from('dispatches')
-      .select('destination, dispatch_type')
+      .select('destination, dispatch_type, remarks')
       .neq('status', 'cancelled')
       .order('created_at', { ascending: false })
       .limit(200);
@@ -61,6 +62,7 @@ export async function GET(request) {
     const seenNorm = new Set(parties.map((p) => normalizePartyName(p.name)));
     const suggestions = [];
     (recentDispatches || []).forEach((d) => {
+      if (isVehicleInward(d)) return;
       if (d.dispatch_type === 'local') return;
       const dest = (d.destination || '').trim();
       if (!dest) return;

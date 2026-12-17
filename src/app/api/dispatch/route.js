@@ -6,6 +6,7 @@ import {
   formatDispatchErpMeta,
   cleanDispatchRemarks,
   isDispatchRelevantToPlant,
+  isVehicleInward,
 } from '@/lib/dispatch';
 import {
   generateNextChallanNumber,
@@ -169,11 +170,11 @@ export async function GET(request) {
       return NextResponse.json({ error: error.message }, { status: 400 });
     }
 
-    const rawList = data || [];
+    const rawList = (data || []).filter((d) => !isVehicleInward(d));
     const list = isPlantScoped
       ? rawList.filter((d) => isDispatchRelevantToPlant(d, empPlant))
       : rawList;
-    const payload = { data: list, hasMore: rawList.length === limitParam };
+    const payload = { data: list, hasMore: (data || []).length === limitParam };
     setCached(cacheKey, payload, DISPATCH_CACHE_TTL);
 
     return NextResponse.json(payload, { status: 200 });
@@ -361,7 +362,7 @@ export async function POST(request) {
     ]);
 
     // 3. Insert dispatch record with dispatch_type, destination_plant, co-loading, logistics & sanitized remarks
-    const initialTransferStatus = normalizedType === 'local' ? 'in_transit' : 'completed';
+    const initialTransferStatus = 'completed';
     const sanitizedUserRemarks = cleanDispatchRemarks(remarks);
     let compiledRemarks = formatDispatchRemarks(sanitizedUserRemarks, normalizedType, {
       isCoLoading: isCoLoad,

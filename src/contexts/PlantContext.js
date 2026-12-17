@@ -71,93 +71,10 @@ export function PlantProvider({ children }) {
     [isOwner]
   );
 
-  // Fetch pending inbound transfers count for activePlant
-  const fetchInboundTransfersCount = useCallback(async (forceRefresh = false) => {
-    if (!employee) return;
-    // Skip query completely if inbound tracking is disabled for this plant (or all plants)
-    if (!isInboundEnabledForPlant(activePlant)) {
-      setInboundTransfersCount(0);
-      return;
-    }
-
-    // 15s client-side TTL cache avoids re-querying Supabase on every route navigation
-    if (!forceRefresh && typeof window !== 'undefined') {
-      try {
-        const raw = sessionStorage.getItem('jospo_inbound_count');
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (parsed && parsed.plant === activePlant && parsed.expiresAt > Date.now()) {
-            setInboundTransfersCount(parsed.count || 0);
-            return;
-          }
-        }
-      } catch (e) {}
-    }
-
-    try {
-      setLoadingTransfers(true);
-      // Only fetch local transfers in_transit ordered newest first instead of scanning arbitrary rows
-      let q = supabase
-        .from('dispatches')
-        .select('id, destination, destination_plant, transfer_status, status, remarks, from_location, received_at, dispatch_type')
-        .eq('status', 'confirmed')
-        .eq('dispatch_type', 'local')
-        .eq('transfer_status', 'in_transit')
-        .is('received_at', null)
-        .order('created_at', { ascending: false })
-        .limit(100);
-      if (activePlant !== ALL_PLANTS_ID) {
-        q = q.eq('destination_plant', activePlant);
-      }
-      let { data, error } = await q;
-
-      if (error && (error.message?.includes('dispatch_type') || error.message?.includes('transfer_status') || error.message?.includes('received_at') || error.message?.includes('destination_plant'))) {
-        const retry = await supabase
-          .from('dispatches')
-          .select('id, destination, transfer_status, status, remarks, from_location')
-          .eq('status', 'confirmed')
-          .ilike('remarks', '%[DestPlant:%')
-          .order('created_at', { ascending: false })
-          .limit(100);
-        data = retry.data;
-        error = retry.error;
-      }
-
-      if (error) throw error;
-
-      let count = 0;
-      (data || []).forEach((d) => {
-        const destPlant = resolveDestinationPlant(d);
-        const originPlant = normalizePlant(d.from_location);
-        const status = resolveTransferStatus(d);
-        // Constraint: Valid inter-plant transfer must not originate and terminate at the same plant
-        if (destPlant && destPlant !== originPlant && status === 'in_transit') {
-          // Skip if destination plant does not have inbound transfers enabled yet (e.g. D4, C116)
-          if (!isInboundEnabledForPlant(destPlant)) return;
-
-          if (activePlant === ALL_PLANTS_ID) {
-            count += 1;
-          } else if (destPlant === activePlant) {
-            count += 1;
-          }
-        }
-      });
-
-      setInboundTransfersCount(count);
-      if (typeof window !== 'undefined') {
-        try {
-          sessionStorage.setItem(
-            'jospo_inbound_count',
-            JSON.stringify({ count, plant: activePlant, expiresAt: Date.now() + 15000 })
-          );
-        } catch (e) {}
-      }
-    } catch (err) {
-      console.error('Error fetching inbound transfers count:', err);
-    } finally {
-      setLoadingTransfers(false);
-    }
-  }, [employee, activePlant, supabase]);
+  // Old pending Accept/Send transfer alerts are removed (replaced by manual/scan Vehicle Inward)
+  const fetchInboundTransfersCount = useCallback(async () => {
+    setInboundTransfersCount(0);
+  }, []);
 
   useEffect(() => {
     fetchInboundTransfersCount();

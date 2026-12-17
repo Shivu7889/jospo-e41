@@ -743,6 +743,12 @@ export default function StockPage() {
                 ↩ Reversal
               </span>
             );
+          case 'transfer_in':
+            return (
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-teal-100 text-teal-800">
+                📥 Vehicle Inward
+              </span>
+            );
           case 'adjustment':
             return (
               <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">
