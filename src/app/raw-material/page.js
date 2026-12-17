@@ -146,6 +146,10 @@ export default function RawMaterialPage() {
     setNewPlant(writableDefaultPlant);
     setEntryMode(isF37 ? 'use_stock' : 'add_stock');
     setSourcePlant(writableDefaultPlant === 'F37' ? 'E41 G2' : 'F37');
+    if (isF37) {
+      setActiveTab((prev) => (prev === 'bom' ? 'stock' : prev));
+      setLogFilter((prev) => (prev === 'bom' ? 'all' : prev));
+    }
   }, [writableDefaultPlant, isF37]);
 
   // Clean up object URLs on unmount/change
@@ -232,6 +236,10 @@ export default function RawMaterialPage() {
   }, [resolvedPlant, showToast]);
 
   const fetchBomData = useCallback(async () => {
+    if (isF37) {
+      setBomModels([]);
+      return;
+    }
     setLoadingBom(true);
     try {
       const res = await fetch(`/api/bom?plant=${encodeURIComponent(resolvedPlant || ALL_PLANTS_ID)}`);
@@ -245,17 +253,17 @@ export default function RawMaterialPage() {
     } finally {
       setLoadingBom(false);
     }
-  }, [resolvedPlant, showToast]);
+  }, [resolvedPlant, isF37, showToast]);
 
   useEffect(() => {
     fetchRawMaterials(false);
   }, [fetchRawMaterials]);
 
   useEffect(() => {
-    if (activeTab === 'bom') {
+    if (!isF37 && activeTab === 'bom') {
       fetchBomData();
     }
-  }, [activeTab, fetchBomData]);
+  }, [activeTab, isF37, fetchBomData]);
 
   // Materials matching the selected entryPlant (for Owner when in Consolidated view)
   const formSelectableMaterials = useMemo(() => {
@@ -688,7 +696,7 @@ export default function RawMaterialPage() {
             </div>
             <p className="mt-1 text-sm text-gray-500">
               {isF37
-                ? 'Track rolls, glue, resin, upload inward vendor bills with photos, and configure silli BOMs.'
+                ? 'Track rolls, glue, resin & tanks, upload inward vendor bills with photos, and record material usage.'
                 : 'Add incoming plant material with bill images, track component stock, and set Model BOMs for automatic production deduction.'}
             </p>
           </div>
@@ -738,7 +746,7 @@ export default function RawMaterialPage() {
             value={summary.today_used}
             icon="📉"
             color="yellow"
-            subtitle="Manual issue + BOM auto-deduct"
+            subtitle={isF37 ? 'Quantity consumed today' : 'Manual issue + BOM auto-deduct'}
           />
           <StatsCard
             title="Low / Shortage Alerts"
@@ -778,17 +786,19 @@ export default function RawMaterialPage() {
               </span>
             )}
           </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('bom')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-              activeTab === 'bom'
-                ? 'bg-amber-600 text-white shadow-sm'
-                : 'bg-white text-gray-700 border border-gray-200 hover:bg-gray-50'
-            }`}
-          >
-            🧩 Model BOM Setup (Auto-Backflush)
-          </button>
+          {!isF37 && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('bom')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+                activeTab === 'bom'
+                  ? 'bg-amber-600 text-white shadow-sm'
+                  : 'bg-white text-gray-700 border border-gray-200 hover:bg-gray-50'
+              }`}
+            >
+              🧩 Model BOM Setup (Auto-Backflush)
+            </button>
+          )}
         </div>
 
         {/* TAB 1: STOCK & INWARD BILL / USAGE FORM */}
@@ -1334,14 +1344,16 @@ export default function RawMaterialPage() {
                   <div>
                     <h2 className="text-base font-bold text-gray-900">Recent Material Movements</h2>
                     <p className="text-xs text-gray-500">
-                      Inward bills (with image), manual usage, and automatic production BOM deductions
+                      {isF37
+                        ? 'Inward vendor bills (with photo) and manual raw material usage'
+                        : 'Inward bills (with image), manual usage, and automatic production BOM deductions'}
                     </p>
                   </div>
                   <div className="flex items-center gap-1 bg-gray-100 p-1 rounded-lg text-[11px] font-bold">
                     {[
                       { id: 'all', label: 'All' },
                       { id: 'in', label: '📥 In' },
-                      { id: 'bom', label: '🧩 BOM' },
+                      ...(!isF37 ? [{ id: 'bom', label: '🧩 BOM' }] : []),
                       { id: 'used', label: '📉 Used' },
                     ].map((f) => (
                       <button
@@ -1581,8 +1593,8 @@ export default function RawMaterialPage() {
           </div>
         )}
 
-        {/* TAB 3: MODEL BOM SETUP */}
-        {activeTab === 'bom' && (
+        {/* TAB 3: MODEL BOM SETUP (Cooler Plants only — Hidden for F37) */}
+        {!isF37 && activeTab === 'bom' && (
           <div className="card border border-gray-200 shadow-sm space-y-4">
             <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 border-b border-gray-100 pb-3">
               <div>

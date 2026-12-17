@@ -113,7 +113,7 @@ export async function GET(request) {
         qr_data: normalizeBrandQrData(m),
         manufacturing_plant: resolvedPlant,
         pads_per_silli: extractPadsPerSilli(m),
-        bom_items: extractModelBom(m),
+        bom_items: resolvedPlant === 'F37' ? [] : extractModelBom(m),
         current_stock: stockMap[m.id] ?? 0,
       };
     });
@@ -208,7 +208,7 @@ export async function POST(request) {
         : null;
 
     // Auto-inherit BOM from a matching base physical model (different brand, same model spec & plant) if not explicitly supplied
-    let effectiveBomItems = Array.isArray(body.bom_items) ? body.bom_items : undefined;
+    let effectiveBomItems = assignedPlant === 'F37' ? [] : (Array.isArray(body.bom_items) ? body.bom_items : undefined);
     let inheritedBomFrom = null;
     if (effectiveBomItems === undefined && body.auto_inherit_bom !== false && assignedPlant !== 'F37') {
       try {
@@ -476,7 +476,7 @@ export async function PATCH(request) {
       const baseDesc = typeof description !== 'undefined' ? (description || '') : (existingModel.description || '');
       const plantForTag = assignedPlant || currentPlant;
       const padsForTag = parsedPadsPerSilli !== null ? parsedPadsPerSilli : extractPadsPerSilli(existingModel);
-      const nextBom = Array.isArray(body.bom_items) ? body.bom_items : undefined;
+      const nextBom = plantForTag === 'F37' ? [] : (Array.isArray(body.bom_items) ? body.bom_items : undefined);
       updatePayload.description = formatModelDescription(
         baseDesc,
         plantForTag,

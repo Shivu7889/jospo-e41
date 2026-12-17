@@ -6,6 +6,7 @@ import {
   getRawMaterialStoragePlant,
   isRawMaterialModel,
   normalizePlant,
+  resolveModelManufacturingPlant,
   resolveRawMaterialPlant,
 } from '@/lib/plants';
 
@@ -42,10 +43,12 @@ export async function syncProductionBomBackflush(
   for (const entry of entries) {
     if (!entry?.id || !entry?.model_id || !(Number(entry.quantity) > 0)) continue;
     const model = modelsMap[entry.model_id];
+    const entryPlant = normalizePlant(entry.plant || targetPlant || 'E41 G2');
+    const modelPlant = model ? resolveModelManufacturingPlant(model, entryPlant) : entryPlant;
+    if (entryPlant === 'F37' || modelPlant === 'F37') continue;
+
     const bomItems = extractModelBom(model);
     if (bomItems.length === 0) continue;
-
-    const entryPlant = normalizePlant(entry.plant || targetPlant || 'E41 G2');
     for (const bomItem of bomItems) {
       const consumedQty = Math.round(Number(entry.quantity) * Number(bomItem.qty_per_unit));
       if (consumedQty <= 0) continue;

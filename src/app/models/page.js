@@ -542,12 +542,16 @@ export default function ModelsPage() {
             </span>
           );
         },
-      },
-      {
+      }
+    );
+
+    if (!isF37) {
+      cols.push({
         key: 'bom_items',
         label: 'BOM Recipe',
         align: 'center',
         render: (_, row) => {
+          if (resolveModelManufacturingPlant(row) === 'F37') return null;
           const bomList = extractModelBom(row);
           return (
             <button
@@ -565,7 +569,10 @@ export default function ModelsPage() {
             </button>
           );
         },
-      },
+      });
+    }
+
+    cols.push(
       {
         key: 'is_active',
         label: 'Status',
@@ -627,15 +634,17 @@ export default function ModelsPage() {
               </>
             )}
 
-            {/* Edit BOM Button */}
-            <button
-              type="button"
-              onClick={() => setBomModalModel(row)}
-              className="btn-secondary text-xs py-1.5 px-2.5 inline-flex items-center space-x-1 shadow-none text-amber-800 hover:text-amber-950 hover:bg-amber-50 border-amber-200"
-              title="Configure Bill of Materials"
-            >
-              <span>🧩 BOM</span>
-            </button>
+            {/* Edit BOM Button (Cooler models only — hidden for F37) */}
+            {!isF37 && resolveModelManufacturingPlant(row) !== 'F37' && (
+              <button
+                type="button"
+                onClick={() => setBomModalModel(row)}
+                className="btn-secondary text-xs py-1.5 px-2.5 inline-flex items-center space-x-1 shadow-none text-amber-800 hover:text-amber-950 hover:bg-amber-50 border-amber-200"
+                title="Configure Bill of Materials"
+              >
+                <span>🧩 BOM</span>
+              </button>
+            )}
 
             {/* Edit Model Button */}
             <button

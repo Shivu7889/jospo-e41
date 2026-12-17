@@ -290,8 +290,12 @@ export default function ProductionPage() {
     }
   }, [productionDate, activePlant, showToast, logEntries.length]);
 
-  // Fetch plant raw materials map only when any manufacturable model has a configured BOM
+  // Fetch plant raw materials map only when any manufacturable cooler model (non-F37) has a configured BOM
   const fetchPlantMaterialsForBom = useCallback(async (forceRefresh = false) => {
+    if (isF37) {
+      setPlantMaterialMap({});
+      return;
+    }
     const hasAnyBom = manufacturableModels.some(
       (m) => (Array.isArray(m.bom_items) ? m.bom_items : extractModelBom(m)).length > 0
     );
@@ -315,7 +319,7 @@ export default function ProductionPage() {
     } catch {
       // Non-blocking BOM preview helper
     }
-  }, [manufacturableModels, targetPlantForModels]);
+  }, [manufacturableModels, targetPlantForModels, isF37]);
 
   // Fetch models and contractors ONLY when plant changes (never on date change!)
   useEffect(() => {
@@ -797,8 +801,9 @@ export default function ProductionPage() {
     }, 0);
   }, [rows, isF37, models]);
 
-  // Calculate BOM auto-consumption preview for selected models & quantities
+  // Calculate BOM auto-consumption preview for selected models & quantities (disabled for F37)
   const bomPreview = useMemo(() => {
+    if (isF37) return [];
     const byMat = new Map();
     for (const r of rows) {
       const q = parseFloat(r.quantity);

@@ -50,6 +50,14 @@ export async function GET(request) {
     if (!isOwner && empPlant) {
       targetPlant = empPlant;
     }
+    if (targetPlant === 'F37') {
+      return NextResponse.json({
+        success: true,
+        plant: 'F37',
+        models: [],
+        materials: [],
+      });
+    }
 
     let { data: allModels, error: modelErr } = await adminDb
       .from('cooler_models')
@@ -204,7 +212,8 @@ export async function PUT(request) {
       const groups = new Map();
       for (const m of finished) {
         const mPlant = resolveModelManufacturingPlant(m, DEFAULT_PLANT_ID);
-        if (scopePlant === ALL_PLANTS_ID ? mPlant === 'F37' : mPlant !== scopePlant) continue;
+        if (mPlant === 'F37') continue;
+        if (scopePlant !== ALL_PLANTS_ID && mPlant !== scopePlant) continue;
         const { baseKey } = resolveBaseModelFamily(m);
         const gKey = `${baseKey}::${mPlant}`;
         if (!groups.has(gKey)) groups.set(gKey, { mPlant, models: [] });
@@ -295,6 +304,12 @@ export async function PUT(request) {
     }
 
     const modelPlant = resolveModelManufacturingPlant(primaryModel, DEFAULT_PLANT_ID);
+    if (modelPlant === 'F37') {
+      return NextResponse.json(
+        { success: false, error: 'BOM setup is disabled for F37 Honeycomb Plant.' },
+        { status: 400 }
+      );
+    }
     if (!isOwner && empPlant && empPlant !== modelPlant) {
       return NextResponse.json(
         { success: false, error: `Unauthorized: You can only edit BOMs for ${empPlant} plant models.` },
