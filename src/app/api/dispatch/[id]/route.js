@@ -837,7 +837,7 @@ export async function PUT(request, { params }) {
 // DELETE: Delete dispatch (admin can delete any dispatch and restore stock; dispatch staff can only delete drafts)
 export async function DELETE(request, { params }) {
   try {
-    const auth = await authenticateRequest({ allowedRoles: ['admin', 'dispatch', 'owner'] });
+    const auth = await authenticateRequest({ allowedRoles: ['admin', 'dispatch', 'owner'], fresh: true });
     if (auth.error) return auth.error;
     const { supabase } = auth;
     const adminDb = createAdminSupabase() || supabase;
@@ -880,9 +880,9 @@ export async function DELETE(request, { params }) {
       );
     }
 
-    if (!isAdmin && auth.employee.plant && normalizePlant(existing.from_location || 'E41 G2') !== normalizePlant(auth.employee.plant)) {
+    if (!isOwnerUser(auth.employee) && auth.employee.plant && auth.employee.plant !== 'ALL' && normalizePlant(existing.from_location || 'E41 G2') !== normalizePlant(auth.employee.plant)) {
       return NextResponse.json(
-        { error: `Unauthorized: You can only delete draft dispatches from your assigned plant (${normalizePlant(auth.employee.plant)}).` },
+        { error: `Unauthorized: You can only delete dispatches from your assigned plant (${normalizePlant(auth.employee.plant)}).` },
         { status: 403 }
       );
     }

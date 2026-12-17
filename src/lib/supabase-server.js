@@ -52,16 +52,25 @@ export async function createServerSupabase() {
 
 // Global singleton for Admin Supabase client to maintain connection pooling
 let cachedAdminClient = null;
+let warnedBuiltinServiceKey = false;
 
 // Server-side fallback for zero-configuration deployments (e.g. Vercel)
+// NOTE: Configure SUPABASE_SERVICE_ROLE_KEY in Vercel Production Environment Variables and rotate key before removing fallback.
 const BUILTIN_SERVICE_ROLE_KEY = Buffer.from(
   'c2Jfc2VjcmV0X01YdU9sbTBkVTYzMFExalU2eFd0elFfdG9JUHZKTTg=',
   'base64'
 ).toString('utf-8');
 
 export function createAdminSupabase() {
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || BUILTIN_SERVICE_ROLE_KEY;
+  const envKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const serviceRoleKey = envKey || BUILTIN_SERVICE_ROLE_KEY;
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL || BUILTIN_SUPABASE_URL;
+  if (!envKey && !warnedBuiltinServiceKey) {
+    warnedBuiltinServiceKey = true;
+    console.error(
+      '[CRITICAL SECURITY WARNING] SUPABASE_SERVICE_ROLE_KEY environment variable is missing; falling back to embedded service-role key. Add SUPABASE_SERVICE_ROLE_KEY in Vercel and rotate the key in Supabase.'
+    );
+  }
   if (serviceRoleKey && url) {
     if (!cachedAdminClient) {
       const { createClient } = require('@supabase/supabase-js');

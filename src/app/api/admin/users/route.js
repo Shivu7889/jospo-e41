@@ -2,23 +2,30 @@ import { NextResponse } from 'next/server';
 import { authenticateRequest, clearAuthCache } from '@/lib/auth';
 import { createAdminSupabase } from '@/lib/supabase-server';
 import { getCached, setCached, invalidateCache } from '@/lib/serverCache';
+import { isOwnerUser, normalizePlant, ALL_PLANTS_ID } from '@/lib/plants';
 
 export const dynamic = 'force-dynamic';
 
 const USERS_CACHE_KEY = 'admin_users_list';
-const USERS_CACHE_TTL = 60 * 1000;
+const USERS_CACHE_TTL = 15 * 1000;
 
-// GET: List all employees
+// GET: List employees (Owner gets all plants; plant-bound Admin gets only their plant)
 export async function GET(request) {
   try {
     const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin'] });
     if (auth.error) return auth.error;
-    const { supabase } = auth;
+    const { supabase, employee } = auth;
+
+    const isOwner = isOwnerUser(employee);
+    const empPlant =
+      employee?.plant && employee.plant !== ALL_PLANTS_ID ? normalizePlant(employee.plant) : null;
+    const scopePlant = !isOwner && empPlant ? empPlant : ALL_PLANTS_ID;
+    const cacheKey = `${USERS_CACHE_KEY}_${scopePlant}`;
 
     const { searchParams } = new URL(request.url);
     const forceRefresh = searchParams.get('refresh') === 'true';
     if (!forceRefresh) {
-      const cached = getCached(USERS_CACHE_KEY);
+      const cached = getCached(cacheKey);
       if (cached) {
         return NextResponse.json(cached, { status: 200, headers: { 'X-Cache': 'HIT' } });
       }
@@ -33,8 +40,15 @@ export async function GET(request) {
       return NextResponse.json({ error: error.message }, { status: 400 });
     }
 
-    const payload = { data: data || [] };
-    setCached(USERS_CACHE_KEY, payload, USERS_CACHE_TTL);
+    const filteredData =
+      scopePlant === ALL_PLANTS_ID
+        ? data || []
+        : (data || []).filter(
+            (row) => !isOwnerUser(row) && row?.plant && normalizePlant(row.plant) === scopePlant
+          );
+
+    const payload = { data: filteredData };
+    setCached(cacheKey, payload, USERS_CACHE_TTL);
 
     return NextResponse.json(payload, { status: 200 });
   } catch (err) {
@@ -46,7 +60,7 @@ export async function GET(request) {
 // POST: Add or link employee profile (strictly restricted to Enterprise Owner)
 export async function POST(request) {
   try {
-    const auth = await authenticateRequest({ allowedRoles: ['owner'] });
+    const auth = await authenticateRequest({ allowedRoles: ['owner'], fresh: true });
     if (auth.error) return auth.error;
     const { supabase, employee } = auth;
 
@@ -301,7 +315,7 @@ export async function POST(request) {
 // PATCH: Toggle active status or update role/name/plant (strictly restricted to Enterprise Owner)
 export async function PATCH(request) {
   try {
-    const auth = await authenticateRequest({ allowedRoles: ['owner'] });
+    const auth = await authenticateRequest({ allowedRoles: ['owner'], fresh: true });
     if (auth.error) return auth.error;
     const { supabase, employee } = auth;
 
@@ -423,7 +437,7 @@ export async function PATCH(request) {
 // DELETE: Delete a single employee profile or purge all non-owner employees (Owner only)
 export async function DELETE(request) {
   try {
-    const auth = await authenticateRequest({ allowedRoles: ['owner'] });
+    const auth = await authenticateRequest({ allowedRoles: ['owner'], fresh: true });
     if (auth.error) return auth.error;
     const { supabase, employee } = auth;
 

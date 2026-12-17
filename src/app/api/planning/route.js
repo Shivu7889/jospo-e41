@@ -572,7 +572,7 @@ export async function PATCH(request) {
  */
 export async function DELETE(request) {
   try {
-    const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'dispatch'] });
+    const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'dispatch'], fresh: true });
     if (auth.error) return auth.error;
     const { supabase, employee } = auth;
     const adminDb = createAdminSupabase() || supabase;

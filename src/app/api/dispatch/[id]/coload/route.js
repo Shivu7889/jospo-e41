@@ -21,7 +21,7 @@ export const dynamic = 'force-dynamic';
  */
 export async function POST(request, { params }) {
   try {
-    const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'dispatch'] });
+    const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'dispatch'], fresh: true });
     if (auth.error) return auth.error;
     const { supabase, employee } = auth;
     const adminDb = createAdminSupabase() || supabase;
@@ -114,10 +114,17 @@ export async function POST(request, { params }) {
     const scheduledNextPlant = resolveNextLoadingPlant(dispatch);
     const userPlant = employee.plant && employee.plant !== 'ALL' ? matchExplicitPlant(employee.plant) : null;
     const isOwner = isOwnerUser(employee);
-    const isOwnerOrAdmin = isOwner || employee.role === 'admin';
+    const canOverridePlant = isOwner || (employee.role === 'admin' && !userPlant);
 
-    // Determine the loading plant (non-admin/non-owner dispatch staff are bound to their assigned plant)
-    const rawLoadingCandidate = isOwnerOrAdmin && body.loading_plant
+    if (!canOverridePlant && body.loading_plant && userPlant && matchExplicitPlant(body.loading_plant) !== userPlant) {
+      return NextResponse.json(
+        { error: `Unauthorized: You are bound to ${userPlant} Plant and cannot co-load stock from ${matchExplicitPlant(body.loading_plant)}.` },
+        { status: 403 }
+      );
+    }
+
+    // Determine the loading plant (plant-bound users including plant admins stay bound to their assigned plant)
+    const rawLoadingCandidate = canOverridePlant && body.loading_plant
       ? matchExplicitPlant(body.loading_plant)
       : (userPlant || scheduledNextPlant);
     const loadingPlant = rawLoadingCandidate && rawLoadingCandidate !== 'ALL' ? rawLoadingCandidate : null;
@@ -138,14 +145,14 @@ export async function POST(request, { params }) {
       (thirdPlantNorm && loadingPlant === thirdPlantNorm) ||
       (dispatch.dispatch_items || []).some((it) => (it.loaded_plant ? normalizePlant(it.loaded_plant) : originPlant) === loadingPlant);
 
-    if (currentStatus === 'fully_loaded' && !hasVisitedPlant && !isOwnerOrAdmin) {
+    if (currentStatus === 'fully_loaded' && !hasVisitedPlant && !canOverridePlant) {
       return NextResponse.json(
         { error: 'This vehicle has already completed all loading stops and is fully dispatched.' },
         { status: 400 }
       );
     }
 
-    if (!isOwnerOrAdmin && !hasVisitedPlant && scheduledNextPlant && loadingPlant !== scheduledNextPlant) {
+    if (!canOverridePlant && !hasVisitedPlant && scheduledNextPlant && loadingPlant !== scheduledNextPlant) {
       return NextResponse.json(
         {
           error: `Unauthorized: This vehicle is scheduled for loading at ${scheduledNextPlant} Plant. Your active plant is ${loadingPlant} Plant.`,
@@ -154,7 +161,7 @@ export async function POST(request, { params }) {
       );
     }
 
-    if (loadingPlant === originPlant && !isOwnerOrAdmin) {
+    if (loadingPlant === originPlant && !canOverridePlant) {
       return NextResponse.json(
         { error: `Secondary loading must occur at a different plant than origin plant (${originPlant}).` },
         { status: 400 }

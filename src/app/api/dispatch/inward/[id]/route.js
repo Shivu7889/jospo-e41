@@ -92,7 +92,7 @@ export async function GET(request, { params }) {
 
 export async function PUT(request, { params }) {
   try {
-    const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'dispatch'] });
+    const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'dispatch'], fresh: true });
     if (auth.error) return auth.error;
     const { supabase, employee } = auth;
     const adminDb = createAdminSupabase() || supabase;
@@ -244,7 +244,7 @@ export async function PUT(request, { params }) {
 
 export async function DELETE(request, { params }) {
   try {
-    const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'dispatch'] });
+    const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'dispatch'], fresh: true });
     if (auth.error) return auth.error;
     const { supabase, employee } = auth;
     const adminDb = createAdminSupabase() || supabase;
@@ -261,8 +261,9 @@ export async function DELETE(request, { params }) {
     }
 
     const receivingPlant = resolveInwardPlant(existing);
-    const isOwnerOrAdmin = isOwnerUser(employee) || employee.role === 'admin';
-    if (!isOwnerOrAdmin && employee.plant && normalizePlant(employee.plant) !== receivingPlant) {
+    const canManageAllPlants =
+      isOwnerUser(employee) || (employee.role === 'admin' && (!employee.plant || employee.plant === 'ALL'));
+    if (!canManageAllPlants && employee.plant && normalizePlant(employee.plant) !== receivingPlant) {
       return NextResponse.json(
         { error: `Unauthorized: You can only delete inward entries for ${normalizePlant(employee.plant)} plant.` },
         { status: 403 }

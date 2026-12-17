@@ -8,7 +8,7 @@ export const dynamic = 'force-dynamic';
 
 export async function POST(request) {
   try {
-    const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin'] });
+    const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin'], fresh: true });
     if (auth.error) return auth.error;
     const { supabase, employee } = auth;
 

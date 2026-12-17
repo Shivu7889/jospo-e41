@@ -50,17 +50,38 @@ export function AuthProvider({ children }) {
     try {
       let empData = null;
       let empError = null;
+      let authRevoked = false;
 
       try {
         const res = await fetch('/api/auth/me');
-        if (res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          authRevoked = true;
+        } else if (res.ok) {
           const json = await res.json();
           if (json?.success && json.employee) {
             empData = json.employee;
+            if (empData.is_active === false) {
+              authRevoked = true;
+              empData = null;
+            }
           }
         }
       } catch (apiErr) {
-        // Fallback to direct Supabase query below
+        // Fallback to direct Supabase query below only for transient network errors
+      }
+
+      if (authRevoked) {
+        updateCachedUser(null);
+        updateCachedEmployee(null);
+        if (typeof window !== 'undefined') {
+          try {
+            localStorage.removeItem('jospo_auth_last_sync');
+            localStorage.removeItem('jospo_active_plant');
+            sessionStorage.clear();
+          } catch (e) {}
+        }
+        await supabase?.auth?.signOut().catch(() => {});
+        return;
       }
 
       if (!empData && supabase) {
@@ -69,6 +90,12 @@ export function AuthProvider({ children }) {
           .select('*')
           .eq('id', userId)
           .single();
+        if (data && data.is_active === false) {
+          updateCachedUser(null);
+          updateCachedEmployee(null);
+          await supabase?.auth?.signOut().catch(() => {});
+          return;
+        }
         empData = data;
         empError = error;
       }

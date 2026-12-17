@@ -3,9 +3,9 @@ import { createServerSupabase, createAdminSupabase } from './supabase-server';
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 
-// Server-side in-memory auth cache (short 30s TTL; invalidated on admin user mutations)
+// Server-side in-memory auth cache (short 15s TTL; invalidated on admin user mutations)
 const authCache = new Map();
-const AUTH_CACHE_TTL = 30 * 1000;
+const AUTH_CACHE_TTL = 15 * 1000;
 const MAX_AUTH_CACHE_SIZE = 300;
 const failedKidsCache = new Map();
 const FAILED_KID_TTL = 60 * 1000;
@@ -192,9 +192,10 @@ function authorizeEmployee(employee, { allowedRoles, requireActive }) {
  * @param {Object} options
  * @param {string[]} [options.allowedRoles] - If provided, restricts to these roles
  * @param {boolean} [options.requireActive] - If true (default), requires is_active = true
+ * @param {boolean} [options.fresh] - If true, bypasses authCache and re-fetches employee row from DB
  * @returns {{ employee, supabase, userSupabase, error }}
  */
-export async function authenticateRequest({ allowedRoles = null, requireActive = true } = {}) {
+export async function authenticateRequest({ allowedRoles = null, requireActive = true, fresh = false } = {}) {
   let cacheKey = null;
   let authCookies = [];
 
@@ -218,7 +219,7 @@ export async function authenticateRequest({ allowedRoles = null, requireActive =
   const adminSupabase = createAdminSupabase();
 
   // Fast-path 1: Server in-memory auth cache hit (0ms) — re-verify JWT exp!
-  if (cacheKey && authCache.has(cacheKey)) {
+  if (!fresh && cacheKey && authCache.has(cacheKey)) {
     const cached = authCache.get(cacheKey);
     const nowSec = Math.floor(Date.now() / 1000);
     const tokenStillValid = !cached?.exp || cached.exp > nowSec + 5;
@@ -226,7 +227,7 @@ export async function authenticateRequest({ allowedRoles = null, requireActive =
       const { employee } = cached;
       const roleError = authorizeEmployee(employee, { allowedRoles, requireActive });
       if (roleError) {
-        return { error: roleError, employee: null, supabase: adminSupabase, userSupabase: null };
+        return { error: roleError, employee: null, supabase: null, userSupabase: null };
       }
       const db = adminSupabase || (await createServerSupabase());
       return { employee, supabase: db, userSupabase: null, error: null };
@@ -268,7 +269,7 @@ export async function authenticateRequest({ allowedRoles = null, requireActive =
       }
       const roleError = authorizeEmployee(employee, { allowedRoles, requireActive });
       if (roleError) {
-        return { error: roleError, employee: null, supabase: adminSupabase, userSupabase: null };
+        return { error: roleError, employee: null, supabase: null, userSupabase: null };
       }
       return { employee, supabase: adminSupabase, userSupabase: null, error: null };
     }
@@ -298,8 +299,8 @@ export async function authenticateRequest({ allowedRoles = null, requireActive =
         { status: 401 }
       ),
       employee: null,
-      supabase,
-      userSupabase: supabase,
+      supabase: null,
+      userSupabase: null,
     };
   }
 
@@ -335,8 +336,8 @@ export async function authenticateRequest({ allowedRoles = null, requireActive =
         { status: 403 }
       ),
       employee: null,
-      supabase,
-      userSupabase: supabase,
+      supabase: null,
+      userSupabase: null,
     };
   }
 
@@ -355,8 +356,8 @@ export async function authenticateRequest({ allowedRoles = null, requireActive =
     return {
       error: roleError,
       employee: null,
-      supabase,
-      userSupabase: supabase,
+      supabase: null,
+      userSupabase: null,
     };
   }
 

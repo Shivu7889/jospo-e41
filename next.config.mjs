@@ -48,6 +48,19 @@ const nextConfig = {
       ],
     },
     {
+      source: '/api/(.*)',
+      headers: [
+        {
+          key: 'Cache-Control',
+          value: 'no-store, private, max-age=0',
+        },
+        {
+          key: 'Pragma',
+          value: 'no-cache',
+        },
+      ],
+    },
+    {
       source: '/(.*)',
       headers: [
         {
@@ -61,6 +74,14 @@ const nextConfig = {
         {
           key: 'Strict-Transport-Security',
           value: 'max-age=31536000; includeSubDomains',
+        },
+        {
+          key: 'Referrer-Policy',
+          value: 'strict-origin-when-cross-origin',
+        },
+        {
+          key: 'Permissions-Policy',
+          value: 'camera=(self), microphone=(), geolocation=()',
         },
       ],
     },
