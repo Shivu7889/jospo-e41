@@ -413,6 +413,9 @@ function NewDispatchContent() {
   const barcodeInputRef = useRef(null);
   const barcodeBufferRef = useRef('');
   const lastKeyTimeRef = useRef(0);
+  const globalAutoFlushRef = useRef(null);
+  const inputAutoSubmitRef = useRef(null);
+  const lastInputChangeRef = useRef({ time: 0, len: 0, rapidCount: 0 });
   const tabIdRef = useRef(`tab-${Math.random().toString(36).slice(2, 9)}`);
   const broadcastChannelRef = useRef(null);
 
@@ -968,7 +971,7 @@ function NewDispatchContent() {
         return;
       }
 
-      if (currentStep === 2 && entryMode === 'scan' && !showCameraScanner) {
+      if (currentStep === 2 && entryMode !== 'manual' && normalizePlant(fromLocation) !== 'F37' && !showCameraScanner) {
         setTimeout(() => {
           const activeTag = document.activeElement?.tagName?.toLowerCase();
           if (activeTag !== 'input' && activeTag !== 'textarea' && activeTag !== 'select') {
@@ -987,22 +990,24 @@ function NewDispatchContent() {
       window.removeEventListener('blur', handleVisibilityOrFocus);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
-  }, [currentStep, entryMode, showCameraScanner]);
+  }, [currentStep, entryMode, fromLocation, showCameraScanner]);
 
   // Auto-focus barcode input whenever entering Step 2 Scan mode
   useEffect(() => {
-    if (currentStep === 2 && entryMode === 'scan' && !showCameraScanner) {
+    if (currentStep === 2 && entryMode !== 'manual' && normalizePlant(fromLocation) !== 'F37' && !showCameraScanner) {
       const timer = setTimeout(() => {
         barcodeInputRef.current?.focus({ preventScroll: true });
       }, 60);
       return () => clearTimeout(timer);
     }
-  }, [currentStep, entryMode, showCameraScanner]);
+  }, [currentStep, entryMode, fromLocation, showCameraScanner]);
 
-  // Clean up feedback timer on unmount
+  // Clean up feedback & scanner timers on unmount
   useEffect(() => {
     return () => {
       if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+      if (globalAutoFlushRef.current) clearTimeout(globalAutoFlushRef.current);
+      if (inputAutoSubmitRef.current) clearTimeout(inputAutoSubmitRef.current);
     };
   }, []);
 
@@ -1954,10 +1959,17 @@ function NewDispatchContent() {
     setLastScannedModel(null);
   };
 
-          // Barcode gun / manual input submit
-  const handleBarcodeSubmit = (e) => {
-    if (e) e.preventDefault();
-    const val = barcodeInput.trim();
+  // Barcode gun / manual input submit
+  const submitScannedText = (rawText) => {
+    if (inputAutoSubmitRef.current) {
+      clearTimeout(inputAutoSubmitRef.current);
+      inputAutoSubmitRef.current = null;
+    }
+    if (globalAutoFlushRef.current) {
+      clearTimeout(globalAutoFlushRef.current);
+      globalAutoFlushRef.current = null;
+    }
+    const val = String(rawText || '').replace(/[\r\n\t]+/g, '').trim();
     if (!val) return;
     setEntryMode('scan');
     if (handleScanRef.current) {
@@ -1966,12 +1978,63 @@ function NewDispatchContent() {
       handleScan(val, { source: 'gun' });
     }
     setBarcodeInput('');
+    lastInputChangeRef.current = { time: 0, len: 0, rapidCount: 0 };
     setTimeout(() => barcodeInputRef.current?.focus({ preventScroll: true }), 10);
   };
 
-  // Global keydown listener for hardware USB/Bluetooth barcode scanner guns (HID Enter or Tab)
+  const handleBarcodeSubmit = (e) => {
+    if (e) e.preventDefault();
+    submitScannedText(barcodeInput);
+  };
+
+  const handleBarcodeInputChange = (e) => {
+    const nextVal = e.target.value;
+    if (/[\r\n]/.test(nextVal)) {
+      submitScannedText(nextVal);
+      return;
+    }
+    setBarcodeInput(nextVal);
+
+    if (inputAutoSubmitRef.current) {
+      clearTimeout(inputAutoSubmitRef.current);
+      inputAutoSubmitRef.current = null;
+    }
+
+    const now = Date.now();
+    const prev = lastInputChangeRef.current;
+    const deltaMs = now - prev.time;
+    const charDelta = nextVal.length - prev.len;
+    const isRapid = (prev.time > 0 && deltaMs <= 120 && charDelta >= 1) || charDelta >= 4;
+    const rapidCount = isRapid ? prev.rapidCount + charDelta : 0;
+    lastInputChangeRef.current = { time: now, len: nextVal.length, rapidCount };
+
+    // Bluetooth HID / Android scanners sometimes omit the trailing Enter key;
+    // if text arrived in a rapid scanner burst (>= 5 chars), auto-submit cleanly after 320ms idle.
+    if (nextVal.trim().length >= 5 && rapidCount >= 4) {
+      inputAutoSubmitRef.current = setTimeout(() => {
+        submitScannedText(nextVal);
+      }, 320);
+    }
+  };
+
+  // Global keydown listener for hardware USB/Bluetooth barcode scanner guns (Enter, Tab, Ctrl+J/M, or no-suffix burst)
   useEffect(() => {
-    if (currentStep !== 2 || entryMode !== 'scan' || normalizePlant(fromLocation) === 'F37') return;
+    if (currentStep !== 2 || entryMode === 'manual' || normalizePlant(fromLocation) === 'F37') return;
+
+    const flushGlobalBuffer = () => {
+      if (globalAutoFlushRef.current) {
+        clearTimeout(globalAutoFlushRef.current);
+        globalAutoFlushRef.current = null;
+      }
+      const scannedCode = barcodeBufferRef.current.trim();
+      barcodeBufferRef.current = '';
+      if (scannedCode.length >= 3) {
+        if (handleScanRef.current) {
+          handleScanRef.current(scannedCode, { source: 'gun' });
+        }
+        barcodeInputRef.current?.focus({ preventScroll: true });
+      }
+    };
 
     const handleKeyDown = (e) => {
       // Don't intercept if user is typing into an active input, textarea, or select
@@ -1981,32 +2044,41 @@ function NewDispatchContent() {
       }
 
       const now = Date.now();
-      if (e.key === 'Enter' || e.key === 'Tab') {
-        const scannedCode = barcodeBufferRef.current.trim();
-        barcodeBufferRef.current = '';
-        if (scannedCode.length >= 3) {
+      const isCtrlLineBreak = e.ctrlKey && (e.key === 'j' || e.key === 'J' || e.key === 'm' || e.key === 'M');
+      if (e.key === 'Enter' || e.code === 'NumpadEnter' || e.key === 'Tab' || isCtrlLineBreak) {
+        if (barcodeBufferRef.current.trim().length >= 3) {
           e.preventDefault();
-          if (handleScanRef.current) {
-            handleScanRef.current(scannedCode, { source: 'gun' });
-          }
-          barcodeInputRef.current?.focus({ preventScroll: true });
+          flushGlobalBuffer();
+        } else {
+          barcodeBufferRef.current = '';
         }
       } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (e.key === ' ') {
           // Prevent Space key inside barcode data from clicking a focused button
           e.preventDefault();
         }
-        if (now - lastKeyTimeRef.current > 300) {
+        if (now - lastKeyTimeRef.current > 1000) {
           barcodeBufferRef.current = e.key;
         } else {
           barcodeBufferRef.current += e.key;
         }
         lastKeyTimeRef.current = now;
+
+        if (globalAutoFlushRef.current) clearTimeout(globalAutoFlushRef.current);
+        if (barcodeBufferRef.current.trim().length >= 6) {
+          globalAutoFlushRef.current = setTimeout(flushGlobalBuffer, 350);
+        }
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      if (globalAutoFlushRef.current) {
+        clearTimeout(globalAutoFlushRef.current);
+        globalAutoFlushRef.current = null;
+      }
+    };
   }, [currentStep, entryMode, fromLocation]);
 
   // Manual Add Item
@@ -3812,11 +3884,12 @@ function NewDispatchContent() {
                       type="text"
                       autoFocus
                       value={barcodeInput}
-                      onChange={(e) => setBarcodeInput(e.target.value)}
+                      onChange={handleBarcodeInputChange}
                       onKeyDown={(e) => {
-                        if (e.key === 'Tab' && barcodeInput.trim()) {
+                        const isCtrlBreak = e.ctrlKey && (e.key === 'j' || e.key === 'J' || e.key === 'm' || e.key === 'M');
+                        if ((e.key === 'Tab' || e.key === 'Enter' || e.code === 'NumpadEnter' || isCtrlBreak) && barcodeInput.trim()) {
                           e.preventDefault();
-                          handleBarcodeSubmit(e);
+                          submitScannedText(barcodeInput);
                         }
                       }}
                       placeholder={
@@ -3843,6 +3916,10 @@ function NewDispatchContent() {
                     {scanOperationMode === 'subtract' ? '− Remove' : '+ Add Box'}
                   </button>
                 </form>
+
+                <p className="text-[11px] text-gray-500 leading-snug">
+                  💡 <strong>Bluetooth Gun Tip:</strong> Box par click karke QR scan karein. Agar scan par yahan kuch type hi na ho, to machine par manual se <strong>Bluetooth HID (Keyboard Mode)</strong> barcode scan karein (agar machine SPP/COM mode me hogi to keyboard input nahi aayega).
+                </p>
 
                 {showCameraScanner && (
                   <QRScanner
