@@ -211,8 +211,6 @@ export async function PUT(request, { params }) {
       receivingPlant: prep.receivingPlant,
       vehicleNumber: prep.vehicleNumber,
       sourceLabel: prep.sourceLabel,
-      sourceType: prep.sourceType,
-      returnCondition: prep.returnCondition,
       items: lineItems,
       employeeId: employee.id,
     });
@@ -227,9 +225,7 @@ export async function PUT(request, { params }) {
       );
     }
 
-    if (prep.returnCondition === 'resellable' || prep.sourceType !== 'party_return') {
-      await releaseIncomingDispatchSerials(adminDb, prep.inwardSerials);
-    }
+    await releaseIncomingDispatchSerials(adminDb, prep.inwardSerials);
 
     const totalQty = lineItems.reduce((sum, it) => sum + it.quantity, 0);
     clearStockCache();

@@ -13,7 +13,6 @@ import { clearStockCache } from '@/app/api/stock/route';
 import { getCached, setCached, invalidateCache } from '@/lib/serverCache';
 import { fetchAggregatedStockByPlant } from '@/lib/stockQuery';
 import { deleteProductionBomBackflush, syncProductionBomBackflush } from '@/lib/bom-server';
-import { tagProductionSerials } from '@/lib/serial-lifecycle';
 
 export const dynamic = 'force-dynamic';
 
@@ -320,10 +319,6 @@ export async function POST(request) {
           ? parseInt(item.manpower, 10)
           : defaultManpower,
         plant: item.plant || body.plant,
-        serial_batch_token: item.serial_batch_token || body.serial_batch_token || '',
-        serial_start: item.serial_start ?? body.serial_start ?? null,
-        serial_end: item.serial_end ?? body.serial_end ?? null,
-        serial_numbers: Array.isArray(item.serial_numbers) ? item.serial_numbers : [],
       }));
     } else if (body.model_id) {
       rawItems = [
@@ -335,10 +330,6 @@ export async function POST(request) {
           contractor_name: defaultContractor,
           manpower: defaultManpower,
           plant: body.plant,
-          serial_batch_token: body.serial_batch_token || '',
-          serial_start: body.serial_start ?? null,
-          serial_end: body.serial_end ?? null,
-          serial_numbers: Array.isArray(body.serial_numbers) ? body.serial_numbers : [],
         },
       ];
     } else {
@@ -564,33 +555,6 @@ export async function POST(request) {
       employeeId: employee.id,
       targetPlant,
     });
-
-    // 6c. Tag serial numbers / printed QR batch onto production entries (if provided)
-    for (let idx = 0; idx < insertedEntries.length; idx += 1) {
-      const entry = insertedEntries[idx];
-      const rawReq = rawItems[idx];
-      if (!rawReq) continue;
-      if (
-        (rawReq.serial_batch_token && rawReq.serial_start && rawReq.serial_end) ||
-        (Array.isArray(rawReq.serial_numbers) && rawReq.serial_numbers.length > 0)
-      ) {
-        try {
-          await tagProductionSerials(supabase, {
-            entryId: entry.id,
-            model: modelsMap[entry.model_id],
-            plant: entry.plant || targetPlant,
-            contractorName: entry.contractor_name || defaultContractor || 'General Assembly',
-            producedDate: entry.production_date,
-            batchToken: rawReq.serial_batch_token,
-            startSeq: rawReq.serial_start,
-            endSeq: rawReq.serial_end,
-            serialNumbers: rawReq.serial_numbers,
-          });
-        } catch (serErr) {
-          console.warn('Non-fatal production serial tag note:', serErr?.message);
-        }
-      }
-    }
 
     // 7. Format clean response
     const createdEntries = insertedEntries.map((entry) => {

@@ -3461,16 +3461,6 @@ export default function DispatchListPage() {
                               {r.qr_data}
                             </span>
                           )}
-                          {r.warranty?.status === 'in_warranty' && (
-                            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
-                              🛡️ Warranty ({r.warranty.days_remaining}d left)
-                            </span>
-                          )}
-                          {r.warranty?.status === 'out_of_warranty' && (
-                            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800">
-                              ⏳ Warranty Expired
-                            </span>
-                          )}
                         </div>
                         {renderStatusBadge(r.status)}
                       </div>
@@ -3494,27 +3484,8 @@ export default function DispatchListPage() {
                         </div>
                         <div>
                           <span className="text-gray-500">Date &amp; Plant: </span>
-                          <strong>{r.dispatch_date || r.produced_date || '—'} · {r.loaded_plant || r.manufactured_plant}</strong>
+                          <strong>{r.dispatch_date} · {r.loaded_plant}</strong>
                         </div>
-                        <div>
-                          <span className="text-gray-500">Mfg Plant: </span>
-                          <strong>{r.manufactured_plant || r.loaded_plant || '—'}</strong>
-                        </div>
-                        <div>
-                          <span className="text-gray-500">Thekedar: </span>
-                          <strong>
-                            {r.contractor_name || '—'}
-                            {r.contractor_attribution_type === 'recent_model_production' ? ' (Recent sheet)' : ''}
-                          </strong>
-                        </div>
-                      </div>
-                      <div className="pt-1 flex justify-end">
-                        <Link
-                          href={`/warranty?q=${encodeURIComponent(r.serial_number)}`}
-                          className="text-[11px] font-bold text-primary-700 hover:underline"
-                        >
-                          🛡️ Open Full Lifecycle &amp; Log Return →
-                        </Link>
                       </div>
                     </div>
                   ))}

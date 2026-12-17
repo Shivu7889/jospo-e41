@@ -45,12 +45,6 @@ const NAV_ITEMS = [
     roles: ['owner', 'admin', 'production', 'dispatch'],
   },
   {
-    label: 'Warranty',
-    href: '/warranty',
-    icon: '🛡️',
-    roles: ['owner', 'admin', 'production', 'dispatch'],
-  },
-  {
     label: 'Models',
     href: '/models',
     icon: '⚙️',
@@ -82,10 +76,8 @@ export default function Navbar() {
   const userRole = employee?.role || 'production';
   const isF37 = normalizePlant(activePlant) === 'F37';
 
-  // For F37 Honeycomb Plant, hide Planning and QR-based Warranty, and show Raw Material cleanly
-  const visibleNavItems = NAV_ITEMS.filter(
-    (item) => !(isF37 && (item.href === '/planning' || item.href === '/warranty'))
-  )
+  // For F37 Honeycomb Plant, hide Planning and show Raw Material once cleanly; filter by user role
+  const visibleNavItems = NAV_ITEMS.filter((item) => !(isF37 && item.href === '/planning'))
     .map((item) => {
       if (isF37 && item.href === '/raw-material') {
         return {

@@ -74,37 +74,24 @@ export function isRawMaterialStoragePlant(plantStr) {
   return /_RM$/i.test(String(plantStr || '').trim());
 }
 
-export function isAuxiliaryStockPlant(plantStr) {
-  return /_(?:RM|REPAIR|DAMAGED)$/i.test(String(plantStr || '').trim());
-}
-
 export function getRawMaterialStoragePlant(plantStr) {
-  const cleaned = String(plantStr || '').replace(/_(?:RM|REPAIR|DAMAGED)$/i, '').trim();
+  const cleaned = String(plantStr || '').replace(/_RM$/i, '').trim();
   const base = normalizePlant(cleaned || DEFAULT_PLANT_ID);
   return base === ALL_PLANTS_ID ? `${DEFAULT_PLANT_ID}_RM` : `${base}_RM`;
 }
 
-export function getRmaBucketStoragePlant(plantStr, bucket = 'repair') {
-  const cleaned = String(plantStr || '').replace(/_(?:RM|REPAIR|DAMAGED)$/i, '').trim();
-  const base = normalizePlant(cleaned || DEFAULT_PLANT_ID);
-  const resolvedBase = base === ALL_PLANTS_ID ? DEFAULT_PLANT_ID : base;
-  const suffix = String(bucket || '').toLowerCase() === 'damaged' ? 'DAMAGED' : 'REPAIR';
-  return `${resolvedBase}_${suffix}`;
-}
-
 /**
- * Matches an explicit plant string into 'E41 G2' | 'D4' | 'C116' | 'F37' | '<PLANT>_(RM|REPAIR|DAMAGED)' | 'ALL', or returns null if unrecognized.
+ * Matches an explicit plant string into 'E41 G2' | 'D4' | 'C116' | 'F37' | '<PLANT>_RM' | 'ALL', or returns null if unrecognized.
  */
 export function matchExplicitPlant(plantStr) {
   if (!plantStr) return null;
   const str = String(plantStr).trim().toUpperCase();
   if (!str) return null;
   if (str === 'ALL') return ALL_PLANTS_ID;
-  const auxMatch = str.match(/^(.*)_(RM|REPAIR|DAMAGED)$/);
-  if (auxMatch) {
-    const basePart = auxMatch[1].trim();
+  if (str.endsWith('_RM')) {
+    const basePart = str.slice(0, -3).trim();
     const baseMatched = matchExplicitPlant(basePart);
-    return `${baseMatched && baseMatched !== ALL_PLANTS_ID ? baseMatched : DEFAULT_PLANT_ID}_${auxMatch[2]}`;
+    return `${baseMatched && baseMatched !== ALL_PLANTS_ID ? baseMatched : DEFAULT_PLANT_ID}_RM`;
   }
   if (str.includes('F37') || str.includes('F-37') || str.includes('HONEYCOMB')) return 'F37';
   if (str.includes('D4')) return 'D4';
@@ -359,12 +346,12 @@ export function extractQrNextSeq(modelOrDesc) {
 
 export function resolveTransactionPlant(tx) {
   if (!tx) return DEFAULT_PLANT_ID;
-  const auxBracket = tx.notes?.match(/\[((?:E41(?:\s+G2)?|D4|C116|F37)_(?:RM|REPAIR|DAMAGED))\]/i)?.[1];
-  if (tx.plant && isAuxiliaryStockPlant(tx.plant)) {
+  const rmBracket = tx.notes?.match(/\[((?:E41(?:\s+G2)?|D4|C116|F37)_RM)\]/i)?.[1];
+  if (tx.plant && isRawMaterialStoragePlant(tx.plant)) {
     return matchExplicitPlant(tx.plant) || DEFAULT_PLANT_ID;
   }
-  if (auxBracket) {
-    return matchExplicitPlant(auxBracket) || 'F37_RM';
+  if (rmBracket) {
+    return matchExplicitPlant(rmBracket) || 'F37_RM';
   }
   const noteTag = tx.notes?.match(/\[Plant:\s*([^\]]+)\]/i)?.[1];
   const notePlant = noteTag ? matchExplicitPlant(noteTag) : null;

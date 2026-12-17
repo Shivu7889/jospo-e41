@@ -1,9 +1,8 @@
 import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
 import { createAdminSupabase } from '@/lib/supabase-server';
-import { resolveDispatchChallanNumber, resolveDispatchSerialsList, buildUnitUniquenessKeys } from '@/lib/dispatch';
-import { ALL_PLANTS_ID, isOwnerUser, normalizePlant } from '@/lib/plants';
-import { lookupSerialFullLifecycle } from '@/lib/serial-lifecycle';
+import { resolveDispatchChallanNumber, resolveDispatchSerialsList, buildUnitUniquenessKeys, isVehicleInward } from '@/lib/dispatch';
+import { sanitizePostgrestSearch } from '@/lib/dispatch-server';
 
 export const dynamic = 'force-dynamic';
 
@@ -17,9 +16,9 @@ export const dynamic = 'force-dynamic';
  */
 export async function GET(request) {
   try {
-    const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'dispatch', 'production'] });
+    const auth = await authenticateRequest({ allowedRoles: ['owner', 'admin', 'dispatch'] });
     if (auth.error) return auth.error;
-    const { supabase, employee } = auth;
+    const { supabase } = auth;
     const adminDb = createAdminSupabase() || supabase;
 
     const { searchParams } = new URL(request.url);
@@ -138,20 +137,149 @@ export async function GET(request) {
       return NextResponse.json({ success: true, keys: activeKeys }, { status: 200 });
     }
 
-    // Serial Lookup / Warranty Lifecycle Search
+    // Serial Lookup / Warranty Search
     if (!qRaw) {
       return NextResponse.json({ success: true, results: [] }, { status: 200 });
     }
 
-    const isOwner = isOwnerUser(employee);
-    const empPlant =
-      employee?.plant && employee.plant !== ALL_PLANTS_ID ? normalizePlant(employee.plant) : null;
+    // Support pasting full QR like "JSP|ICECOOL-55-CG-WG|000042" or "-JSP|...|000042" or "#000042"
+    let cleanQ = qRaw.replace(/^[-+]/, '').trim();
+    if (cleanQ.includes('|')) {
+      const parts = cleanQ.split('|').map((s) => s.trim()).filter(Boolean);
+      cleanQ = parts[parts.length - 1] || cleanQ;
+    } else if (cleanQ.includes('#')) {
+      const parts = cleanQ.split('#');
+      cleanQ = (parts[parts.length - 1] || cleanQ).trim();
+    }
+    cleanQ = cleanQ.replace(/^[#\-_\s]+/, '').toUpperCase();
 
-    const results = await lookupSerialFullLifecycle(adminDb, qRaw, {
-      plantScope: !isOwner && empPlant ? empPlant : ALL_PLANTS_ID,
-    });
+    const safeQuery = sanitizePostgrestSearch(cleanQ);
+    const results = [];
+    const seenResultKeys = new Set();
 
-    return NextResponse.json({ success: true, query: qRaw, results }, { status: 200 });
+    // 1. Search dispatch_serials table
+    let { data: dbSerials, error: serialErr } = safeQuery
+      ? await adminDb
+          .from('dispatch_serials')
+          .select(`
+            id,
+            dispatch_id,
+            model_id,
+            model_code,
+            qr_data,
+            raw_qr,
+            serial_number,
+            unique_key,
+            loaded_plant,
+            is_active,
+            created_at,
+            cooler_models(id, name, code, qr_data),
+            dispatches(id, vehicle_number, destination, from_location, dispatch_date, status, challan_number, driver_name, lr_number, remarks)
+          `)
+          .or(`serial_number.ilike.%${safeQuery}%,unique_key.ilike.%${safeQuery}%,model_code.ilike.%${safeQuery}%,qr_data.ilike.%${safeQuery}%,raw_qr.ilike.%${safeQuery}%`)
+          .order('created_at', { ascending: false })
+          .limit(50)
+      : { data: [], error: null };
+
+    if (
+      serialErr &&
+      safeQuery &&
+      (serialErr.code === 'PGRST204' || serialErr.code === '42703' || serialErr.message?.includes('qr_data') || serialErr.message?.includes('raw_qr'))
+    ) {
+      const fbSerials = await adminDb
+        .from('dispatch_serials')
+        .select(`
+          id,
+          dispatch_id,
+          model_id,
+          model_code,
+          serial_number,
+          unique_key,
+          loaded_plant,
+          is_active,
+          created_at,
+          cooler_models(id, name, code, qr_data),
+          dispatches(id, vehicle_number, destination, from_location, dispatch_date, status, challan_number, driver_name, lr_number, remarks)
+        `)
+        .or(`serial_number.ilike.%${safeQuery}%,unique_key.ilike.%${safeQuery}%,model_code.ilike.%${safeQuery}%`)
+        .order('created_at', { ascending: false })
+        .limit(50);
+      dbSerials = fbSerials.data;
+      serialErr = fbSerials.error;
+    }
+
+    if (!serialErr && Array.isArray(dbSerials)) {
+      for (const row of dbSerials) {
+        const d = row.dispatches || {};
+        const key = `${row.dispatch_id}::${row.unique_key}`;
+        if (seenResultKeys.has(key)) continue;
+        seenResultKeys.add(key);
+        results.push({
+          id: row.id,
+          dispatch_id: row.dispatch_id,
+          serial_number: row.serial_number,
+          model_code: row.model_code || row.cooler_models?.code || '',
+          qr_data: row.qr_data || row.cooler_models?.qr_data || '',
+          raw_qr: row.raw_qr || '',
+          model_name: row.cooler_models?.name || row.model_code || 'Cooler',
+          loaded_plant: row.loaded_plant || d.from_location || '',
+          is_active: row.is_active !== false && d.status !== 'cancelled',
+          vehicle_number: d.vehicle_number || '',
+          destination: d.destination || '',
+          dispatch_date: d.dispatch_date || '',
+          status: d.status || '',
+          challan_number: resolveDispatchChallanNumber(d),
+          driver_name: d.driver_name || '',
+          lr_number: d.lr_number || '',
+        });
+      }
+    }
+
+    // 2. Fallback / Historical lookup in dispatches.remarks ("Verified Box Serials")
+    const { data: remarkDispatches } = await adminDb
+      .from('dispatches')
+      .select('id, vehicle_number, destination, from_location, dispatch_date, status, remarks')
+      .ilike('remarks', `%${cleanQ}%`)
+      .order('created_at', { ascending: false })
+      .limit(50);
+
+    for (const d of remarkDispatches || []) {
+      if (isVehicleInward(d)) continue;
+      const list = resolveDispatchSerialsList(d);
+      for (const item of list) {
+        if (
+          item.serial_number?.toUpperCase().includes(cleanQ) ||
+          item.unique_key?.toUpperCase().includes(cleanQ) ||
+          item.model_code?.toUpperCase().includes(cleanQ) ||
+          item.qr_data?.toUpperCase().includes(cleanQ) ||
+          item.raw_qr?.toUpperCase().includes(cleanQ)
+        ) {
+          const key = `${d.id}::${item.unique_key}`;
+          if (seenResultKeys.has(key)) continue;
+          seenResultKeys.add(key);
+          results.push({
+            id: key,
+            dispatch_id: d.id,
+            serial_number: item.serial_number,
+            model_code: item.model_code,
+            qr_data: item.qr_data || '',
+            raw_qr: item.raw_qr || '',
+            model_name: item.model_code,
+            loaded_plant: item.loaded_plant || d.from_location || '',
+            is_active: d.status !== 'cancelled',
+            vehicle_number: d.vehicle_number || '',
+            destination: d.destination || '',
+            dispatch_date: d.dispatch_date || '',
+            status: d.status || '',
+            challan_number: resolveDispatchChallanNumber(d),
+            driver_name: '',
+            lr_number: '',
+          });
+        }
+      }
+    }
+
+    return NextResponse.json({ success: true, query: cleanQ, results }, { status: 200 });
   } catch (err) {
     console.error('API /dispatch/serials GET error:', err);
     return NextResponse.json({ error: err.message || 'Internal Server Error' }, { status: 500 });

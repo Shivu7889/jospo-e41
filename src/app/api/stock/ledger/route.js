@@ -59,7 +59,7 @@ export async function GET(request) {
       } else {
         query = query.neq('plant', 'F37');
       }
-      query = query.not('plant', 'ilike', '%_RM').not('plant', 'ilike', '%_REPAIR').not('plant', 'ilike', '%_DAMAGED');
+      query = query.not('plant', 'ilike', '%_RM');
       if (modelCode) query = query.eq('model_code', modelCode);
       if (txType) query = query.eq('transaction_type', txType);
       if (startDate) query = query.gte('created_at', `${startDate}T00:00:00+05:30`);
@@ -113,7 +113,7 @@ export async function GET(request) {
       } else {
         fbQuery = fbQuery.or('plant.is.null,plant.neq.F37');
       }
-      fbQuery = fbQuery.not('plant', 'ilike', '%_RM').not('plant', 'ilike', '%_REPAIR').not('plant', 'ilike', '%_DAMAGED');
+      fbQuery = fbQuery.not('plant', 'ilike', '%_RM');
       if (modelCode) {
         fbQuery = fbQuery.eq('cooler_models.code', modelCode);
       }
@@ -131,7 +131,7 @@ export async function GET(request) {
       if (fbErr) throw fbErr;
 
       entries = (rawTx || [])
-        .filter((tx) => !/\[(?:F37|E41 G2|D4|C116)_(?:RM|REPAIR|DAMAGED)\]|\[RM_(?:IN|USE|BOM)\]|\[RMA_(?:REPAIR|DAMAGED)\]/i.test(tx.notes || ''))
+        .filter((tx) => !/\[(?:F37|E41 G2|D4|C116)_RM\]|\[RM_(?:IN|USE|BOM)\]/i.test(tx.notes || ''))
         .map((tx) => ({
         id: tx.id,
         created_at: tx.created_at,

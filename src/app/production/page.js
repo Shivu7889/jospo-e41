@@ -863,13 +863,6 @@ export default function ProductionPage() {
       validEntries.push({
         model_id: row.model_id,
         quantity: finalQty,
-        ...(row.serial_batch_token && row.serial_start && row.serial_end
-          ? {
-              serial_batch_token: String(row.serial_batch_token).trim().toUpperCase(),
-              serial_start: parseInt(row.serial_start, 10),
-              serial_end: parseInt(row.serial_end, 10),
-            }
-          : {}),
       });
     }
 
@@ -1326,64 +1319,6 @@ export default function ProductionPage() {
                         </svg>
                       </button>
                     </div>
-                    {!isF37 && row.model_id && (
-                      <div className="pt-1">
-                        {!row.showSerialTag ? (
-                          <button
-                            type="button"
-                            onClick={() => handleRowChange(row.id, 'showSerialTag', true)}
-                            className="text-[11px] font-semibold text-indigo-700 hover:underline"
-                          >
-                            🏷️ Tag Printed QR Batch / Serial Range (Optional)
-                          </button>
-                        ) : (
-                          <div className="p-2 rounded-lg bg-indigo-50/70 border border-indigo-200 space-y-1.5">
-                            <div className="flex items-center justify-between text-[10px] font-bold text-indigo-900">
-                              <span>🏷️ Link Printed QR Serials to This Thekedar</span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  handleRowChange(row.id, 'showSerialTag', false);
-                                  handleRowChange(row.id, 'serial_batch_token', '');
-                                  handleRowChange(row.id, 'serial_start', '');
-                                  handleRowChange(row.id, 'serial_end', '');
-                                }}
-                                className="text-gray-500 hover:text-red-600"
-                              >
-                                ✕ Clear
-                              </button>
-                            </div>
-                            <div className="grid grid-cols-3 gap-1.5">
-                              <input
-                                type="text"
-                                placeholder="Batch (261217-ABCD)"
-                                value={row.serial_batch_token || ''}
-                                onChange={(e) =>
-                                  handleRowChange(row.id, 'serial_batch_token', e.target.value.toUpperCase())
-                                }
-                                className="input-field text-[11px] py-1 font-mono bg-white"
-                              />
-                              <input
-                                type="number"
-                                min="1"
-                                placeholder="Start # (1)"
-                                value={row.serial_start || ''}
-                                onChange={(e) => handleRowChange(row.id, 'serial_start', e.target.value)}
-                                className="input-field text-[11px] py-1 font-mono bg-white"
-                              />
-                              <input
-                                type="number"
-                                min="1"
-                                placeholder="End # (50)"
-                                value={row.serial_end || ''}
-                                onChange={(e) => handleRowChange(row.id, 'serial_end', e.target.value)}
-                                className="input-field text-[11px] py-1 font-mono bg-white"
-                              />
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
                     {isF37 && selectedRowModel && (
                       <div className="flex items-center justify-between text-[11px] px-1">
                         <span className="text-gray-500">
