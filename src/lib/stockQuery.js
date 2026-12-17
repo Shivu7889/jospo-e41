@@ -1,4 +1,4 @@
-import { normalizePlant, resolveTransactionPlant, isRawMaterialStoragePlant } from './plants';
+import { normalizePlant, resolveTransactionPlant, isAuxiliaryStockPlant } from './plants';
 import { getCached, setCached, isFeatureDisabled, markFeatureDisabled, isMissingSchemaError } from './serverCache';
 
 const PAGE_SIZE = 1000;
@@ -45,7 +45,7 @@ export async function fetchAggregatedStockByPlant(supabase, forceRefresh = false
       const { data: rpcRows, error: rpcErr } = await supabase.rpc('get_plant_stock_summary');
       if (!rpcErr && Array.isArray(rpcRows)) {
         rpcRows.forEach((row) => {
-          if (isRawMaterialStoragePlant(row.plant)) return;
+          if (isAuxiliaryStockPlant(row.plant)) return;
           const mid = row.model_id;
           const p = normalizePlant(row.plant);
           const qty = Number(row.net_quantity ?? row.current_stock ?? 0);
@@ -87,8 +87,8 @@ export async function fetchAggregatedStockByPlant(supabase, forceRefresh = false
 
   (res.data || []).forEach((tx) => {
     const resolvedPlant = resolveTransactionPlant(tx);
-    if (isRawMaterialStoragePlant(tx.plant) || isRawMaterialStoragePlant(resolvedPlant)) return;
-    if (tx.notes && /\[(?:F37|E41 G2|D4|C116)_RM\]|\[RM_(?:IN|USE|BOM)\]/i.test(tx.notes)) return;
+    if (isAuxiliaryStockPlant(tx.plant) || isAuxiliaryStockPlant(resolvedPlant)) return;
+    if (tx.notes && /\[(?:F37|E41 G2|D4|C116)_(?:RM|REPAIR|DAMAGED)\]|\[RM_(?:IN|USE|BOM)\]|\[RMA_(?:REPAIR|DAMAGED)\]/i.test(tx.notes)) return;
     const mid = tx.model_id;
     const qty = Number(tx.quantity) || 0;
     const p = resolvedPlant;

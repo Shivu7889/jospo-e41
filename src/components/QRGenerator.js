@@ -116,24 +116,59 @@ export default function QRGenerator({
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
 
-  const handlePrint = () => {
+  const handlePrint = async () => {
+    if (printing) return;
     setPrinting(true);
+    const printWindow = window.open('', '_blank', 'width=480,height=600');
+    if (!printWindow) {
+      alert('Please allow popups to print the QR label.');
+      setPrinting(false);
+      return;
+    }
+    printWindow.document.write(
+      '<html><body style="font-family:sans-serif;padding:24px;text-align:center;"><p>Allocating unique serial number...</p></body></html>'
+    );
+
     try {
-      const printWindow = window.open('', '_blank', 'width=480,height=600');
-      if (!printWindow) {
-        alert('Please allow popups to print the QR label.');
-        setPrinting(false);
-        return;
+      let printedSerialNum = parseInt(effectiveSerial, 10) || 1;
+      let nextSeqAfterPrint = printedSerialNum + 1;
+
+      if (modelId || modelCode) {
+        const res = await fetch('/api/models/qr-sequence', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model_id: modelId,
+            model_code: modelCode,
+            start_seq: printedSerialNum,
+            count: 1,
+            brand_header: effectiveBrandHeader,
+            mode: 'single',
+            plant: manufacturingPlant,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.success) {
+          throw new Error(data?.error || 'Could not allocate unique serial on server.');
+        }
+        printedSerialNum = Number(data.start_seq) || printedSerialNum;
+        nextSeqAfterPrint = Number(data.next_seq) || (printedSerialNum + 1);
       }
+
+      const allocSerialStr = String(printedSerialNum).padStart(6, '0');
+      const allocPayload = normalizedValue
+        ? (normalizedValue.includes(allocSerialStr) ? normalizedValue : `${normalizedValue}-${allocSerialStr}`)
+        : `${payloadPipeTag}|${nameToDisplay}|${allocSerialStr}`;
 
       const svgElement = labelRef.current?.querySelector('svg');
       const svgHtml = svgElement ? svgElement.outerHTML : '';
       const safeBrand = escapeHtml(effectiveBrandHeader);
       const safeUnit = escapeHtml(unitLabel);
       const safeName = escapeHtml(nameToDisplay);
-      const safeSerial = escapeHtml(effectiveSerial);
-      const safePayload = escapeHtml(uniquePayload);
+      const safeSerial = escapeHtml(allocSerialStr);
+      const safePayload = escapeHtml(allocPayload);
 
+      printWindow.document.open();
       printWindow.document.write(`
         <!DOCTYPE html>
         <html>
@@ -263,11 +298,17 @@ export default function QRGenerator({
       `);
       printWindow.document.close();
 
-      // Auto-advance serial so next print doesn't repeat the same code
-      const nextSerial = advanceSerial();
-      setAutoAdvancedNotice(`✓ Printed SN ${effectiveSerial} • Auto-updated to SN ${nextSerial}`);
+      // Sync local state to server-allocated next sequence
+      const nextSerial = String(nextSeqAfterPrint).padStart(6, '0');
+      setSerial(nextSerial);
+      try {
+        if (modelCode) localStorage.setItem(`jospo_qr_seq_${modelCode}`, String(nextSeqAfterPrint));
+      } catch {}
+      setAutoAdvancedNotice(`✓ Registered & Printed SN ${safeSerial} • Auto-updated to SN ${nextSerial}`);
     } catch (err) {
       console.error('Print error:', err);
+      printWindow.close();
+      alert(err?.message || 'Failed to allocate serial for QR printing.');
     } finally {
       setPrinting(false);
     }

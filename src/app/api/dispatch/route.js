@@ -27,6 +27,7 @@ import {
 import { createAdminSupabase } from '@/lib/supabase-server';
 import { clearStockCache } from '@/app/api/stock/route';
 import { getCached, setCached, invalidateCache, isFeatureDisabled, markFeatureDisabled, isMissingSchemaError } from '@/lib/serverCache';
+import { syncDispatchSerialLifecycle } from '@/lib/serial-lifecycle';
 
 export const dynamic = 'force-dynamic';
 const DISPATCH_CACHE_TTL = 10 * 1000;
@@ -626,6 +627,18 @@ export async function POST(request) {
     }
 
     invalidateCache('dispatch_', 'planning_', 'parties_');
+
+    if (serialEntries.length > 0) {
+      try {
+        await syncDispatchSerialLifecycle(adminDb, {
+          dispatch: dispatchRecord,
+          serialEntries,
+          action: 'dispatch',
+        });
+      } catch (e) {
+        console.warn('Serial lifecycle dispatch sync note:', e?.message);
+      }
+    }
 
     // 6. Return response
     return NextResponse.json(

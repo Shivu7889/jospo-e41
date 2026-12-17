@@ -6,6 +6,7 @@ import { releaseDispatchSerials } from '@/lib/dispatch-server';
 import { normalizePlant, resolveDestinationPlant, resolveTransferStatus, resolveTransactionPlant } from '@/lib/plants';
 import { clearStockCache } from '@/app/api/stock/route';
 import { invalidateCache } from '@/lib/serverCache';
+import { syncDispatchSerialLifecycle } from '@/lib/serial-lifecycle';
 
 export const dynamic = 'force-dynamic';
 
@@ -220,6 +221,24 @@ export async function POST(request, { params }) {
         );
       }
     }
+
+    try {
+      const { data: cancelSerialRows } = await adminDb
+        .from('dispatch_serials')
+        .select('model_id, model_code, qr_data, raw_qr, serial_number, unique_key, loaded_plant')
+        .eq('dispatch_id', id);
+      const listToRevert =
+        Array.isArray(cancelSerialRows) && cancelSerialRows.length > 0
+          ? cancelSerialRows
+          : [];
+      if (listToRevert.length > 0) {
+        await syncDispatchSerialLifecycle(adminDb, {
+          dispatch,
+          serialEntries: listToRevert,
+          action: 'revert',
+        });
+      }
+    } catch {}
 
     await releaseDispatchSerials(adminDb, id);
     clearStockCache();

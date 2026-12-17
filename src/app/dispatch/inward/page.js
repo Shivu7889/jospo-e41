@@ -69,6 +69,7 @@ function VehicleInwardContent() {
   const [vehicleNumber, setVehicleNumber] = useState('');
   const [inwardDate, setInwardDate] = useState(todayStr);
   const [sourceType, setSourceType] = useState('plant'); // 'plant' | 'party_return' | 'vendor'
+  const [returnCondition, setReturnCondition] = useState('resellable'); // 'resellable' | 'repair' | 'damaged'
   const [sourcePlant, setSourcePlant] = useState(() => (defaultPlant === 'E41 G2' ? 'D4' : 'E41 G2'));
   const [sourceName, setSourceName] = useState('');
   const [remarks, setRemarks] = useState('');
@@ -747,6 +748,7 @@ function VehicleInwardContent() {
           vehicle_number: cleanVehicle,
           dispatch_date: inwardDate,
           source_type: sourceType,
+          return_condition: sourceType === 'party_return' ? returnCondition : undefined,
           source_plant: sourceType === 'plant' ? sourcePlant : undefined,
           source_name: sourceType !== 'plant' ? sourceName.trim() : sourcePlant,
           remarks: remarks.trim(),
@@ -932,18 +934,34 @@ function VehicleInwardContent() {
                 </select>
               </div>
             ) : (
-              <div>
-                <label className="label text-xs">
-                  {sourceType === 'party_return' ? 'Party / Dealer Name *' : 'Supplier / Source Name *'}
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={sourceName}
-                  onChange={(e) => setSourceName(e.target.value)}
-                  placeholder={sourceType === 'party_return' ? 'e.g. Sharma Electronics Jaipur' : 'e.g. Vendor / Outside Godown'}
-                  className="input-field text-sm"
-                />
+              <div className="space-y-3">
+                <div>
+                  <label className="label text-xs">
+                    {sourceType === 'party_return' ? 'Party / Dealer Name *' : 'Supplier / Source Name *'}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={sourceName}
+                    onChange={(e) => setSourceName(e.target.value)}
+                    placeholder={sourceType === 'party_return' ? 'e.g. Sharma Electronics Jaipur' : 'e.g. Vendor / Outside Godown'}
+                    className="input-field text-sm"
+                  />
+                </div>
+                {sourceType === 'party_return' && (
+                  <div>
+                    <label className="label text-xs">Return Inspection Bucket</label>
+                    <select
+                      value={returnCondition}
+                      onChange={(e) => setReturnCondition(e.target.value)}
+                      className="input-field text-xs font-bold"
+                    >
+                      <option value="resellable">🟢 Resellable (Add to Sellable Stock)</option>
+                      <option value="repair">🟡 Needs Repair (Isolate in Repair Bucket)</option>
+                      <option value="damaged">🔴 Damaged / Scrap (Isolate in Damaged Bucket)</option>
+                    </select>
+                  </div>
+                )}
               </div>
             )}
 

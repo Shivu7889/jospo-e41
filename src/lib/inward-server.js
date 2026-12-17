@@ -13,6 +13,7 @@ import {
   isOwnerUser,
   isRawMaterialModel,
   resolveModelManufacturingPlant,
+  getRmaBucketStoragePlant,
 } from '@/lib/plants';
 
 export const INWARD_ALLOWED_PLANTS = ['E41 G2', 'D4', 'C116'];
@@ -171,6 +172,14 @@ export async function validateAndPrepareInwardPayload(adminDb, employee, body, e
 
   const cleanNotes = cleanDispatchRemarks(body.remarks || '').trim();
   const prevMeta = body._existingRemarks ? parseDispatchErpMeta(body._existingRemarks) : {};
+  const rawBucket = String(body.return_condition || prevMeta.return_condition || 'resellable')
+    .trim()
+    .toLowerCase();
+  const returnCondition =
+    sourceType === 'party_return' && ['resellable', 'repair', 'damaged'].includes(rawBucket)
+      ? rawBucket
+      : 'resellable';
+
   const erpMetaTag = formatDispatchErpMeta({
     ...prevMeta,
     driver_name: body.driver_name !== undefined ? body.driver_name : prevMeta.driver_name,
@@ -182,6 +191,7 @@ export async function validateAndPrepareInwardPayload(adminDb, employee, body, e
     inward_source_type: sourceType,
     inward_source: sourceLabel,
     inward_serials: inwardSerials,
+    return_condition: sourceType === 'party_return' ? returnCondition : undefined,
   });
 
   const tags = [
@@ -189,6 +199,7 @@ export async function validateAndPrepareInwardPayload(adminDb, employee, body, e
     `[InwardPlant: ${receivingPlant}]`,
     `[InwardSourceType: ${sourceType}]`,
     `[InwardSource: ${sourceLabel}]`,
+    ...(sourceType === 'party_return' ? [`[ReturnBucket: ${returnCondition}]`] : []),
     `[Plant: ${receivingPlant}]`,
     sourceType === 'plant' ? '[Type: Local]' : '[Type: Party]',
     '[TransferStatus: received]',
@@ -201,6 +212,7 @@ export async function validateAndPrepareInwardPayload(adminDb, employee, body, e
     dispatchDate,
     sourceType,
     sourceLabel,
+    returnCondition,
     normalizedItems,
     inwardSerials,
     compiledRemarks,
@@ -250,16 +262,25 @@ export async function releaseIncomingDispatchSerials(adminDb, inwardSerials = []
  */
 export async function insertInwardStockTransactions(
   adminDb,
-  { inwardId, receivingPlant, vehicleNumber, sourceLabel, items, employeeId }
+  { inwardId, receivingPlant, vehicleNumber, sourceLabel, sourceType = 'plant', returnCondition = 'resellable', items, employeeId }
 ) {
+  const isHoldBucket =
+    sourceType === 'party_return' && (returnCondition === 'repair' || returnCondition === 'damaged');
+  const targetBucketPlant = isHoldBucket
+    ? getRmaBucketStoragePlant(receivingPlant, returnCondition)
+    : receivingPlant;
+  const bucketPrefix = isHoldBucket
+    ? `[${targetBucketPlant}] [RMA_${returnCondition.toUpperCase()}] `
+    : '';
+
   const entries = items.map((it) => ({
     model_id: it.model_id,
     quantity: Math.abs(Number(it.quantity) || 0),
     reference_id: inwardId,
     employee_id: employeeId,
-    plant: receivingPlant,
-    transaction_type: 'transfer_in',
-    notes: `[Vehicle Inward] Received at ${receivingPlant} from ${sourceLabel} (Vehicle: ${vehicleNumber})`,
+    plant: targetBucketPlant,
+    transaction_type: isHoldBucket ? 'adjustment' : 'transfer_in',
+    notes: `${bucketPrefix}[Vehicle Inward] Received at ${targetBucketPlant} from ${sourceLabel} (Vehicle: ${vehicleNumber})`,
   }));
 
   let { error: stockErr } = await adminDb.from('stock_transactions').insert(entries);
@@ -267,7 +288,7 @@ export async function insertInwardStockTransactions(
     const fallbackEntries = entries.map(({ plant, ...rest }) => ({
       ...rest,
       transaction_type: 'adjustment',
-      notes: `[Transfer-In] [Vehicle Inward] [Plant: ${plant}] Received from ${sourceLabel} (Vehicle: ${vehicleNumber})`,
+      notes: `${bucketPrefix}[Transfer-In] [Vehicle Inward] [Plant: ${plant}] Received from ${sourceLabel} (Vehicle: ${vehicleNumber})`,
     }));
     const fbRes = await adminDb.from('stock_transactions').insert(fallbackEntries);
     stockErr = fbRes.error;

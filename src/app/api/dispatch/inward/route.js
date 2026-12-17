@@ -246,6 +246,8 @@ export async function POST(request) {
       receivingPlant: prep.receivingPlant,
       vehicleNumber: prep.vehicleNumber,
       sourceLabel: prep.sourceLabel,
+      sourceType: prep.sourceType,
+      returnCondition: prep.returnCondition,
       items: lineItems,
       employeeId: employee.id,
     });
@@ -257,6 +259,11 @@ export async function POST(request) {
         { error: `Failed to add inward stock to ${prep.receivingPlant}: ${stockErr.message}` },
         { status: 500 }
       );
+    }
+
+    // Release active dispatch_serials lock ONLY when returned coolers are resellable or internal transfers
+    if (prep.returnCondition === 'resellable' || prep.sourceType !== 'party_return') {
+      await releaseIncomingDispatchSerials(adminDb, prep.inwardSerials);
     }
 
     await releaseIncomingDispatchSerials(adminDb, prep.inwardSerials);

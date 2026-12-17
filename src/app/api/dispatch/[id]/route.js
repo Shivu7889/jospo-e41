@@ -31,6 +31,7 @@ import {
 import { createAdminSupabase } from '@/lib/supabase-server';
 import { clearStockCache } from '@/app/api/stock/route';
 import { invalidateCache } from '@/lib/serverCache';
+import { syncDispatchSerialLifecycle } from '@/lib/serial-lifecycle';
 
 export const dynamic = 'force-dynamic';
 
@@ -701,6 +702,17 @@ export async function PUT(request, { params }) {
         }
       }
 
+      let prevPutSerials = [];
+      if (hasSerialPayload) {
+        try {
+          const { data: prevDs } = await adminDb
+            .from('dispatch_serials')
+            .select('model_id, model_code, qr_data, raw_qr, serial_number, unique_key, loaded_plant')
+            .eq('dispatch_id', id);
+          prevPutSerials = prevDs || [];
+        } catch {}
+      }
+
       const serialSync = await syncDispatchSerials(adminDb, id, hasSerialPayload ? serialEntries : []);
       if (serialSync?.error) {
         await adminDb.from('dispatch_items').delete().eq('dispatch_id', id);
@@ -711,6 +723,17 @@ export async function PUT(request, { params }) {
           { error: `Failed to sync scanned serial numbers: ${serialSync.error}` },
           { status: 409 }
         );
+      }
+
+      if (hasSerialPayload) {
+        try {
+          if (prevPutSerials.length > 0) {
+            await syncDispatchSerialLifecycle(adminDb, { dispatch: existing, serialEntries: prevPutSerials, action: 'revert' });
+          }
+          if (serialEntries.length > 0) {
+            await syncDispatchSerialLifecycle(adminDb, { dispatch: updatedDispatch || existing, serialEntries, action: 'dispatch' });
+          }
+        } catch {}
       }
 
       if (existing.status === 'confirmed') {
@@ -938,6 +961,15 @@ export async function DELETE(request, { params }) {
     }
 
     // Release any tracked box serials & delete line items first
+    if (previousSerials?.length) {
+      try {
+        await syncDispatchSerialLifecycle(adminDb, {
+          dispatch: { id, ...existing },
+          serialEntries: previousSerials,
+          action: 'revert',
+        });
+      } catch {}
+    }
     await syncDispatchSerials(adminDb, id, []);
     await adminDb.from('dispatch_items').delete().eq('dispatch_id', id);
 

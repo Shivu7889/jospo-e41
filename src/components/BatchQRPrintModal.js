@@ -113,9 +113,9 @@ export default function BatchQRPrintModal({ model, onClose }) {
     .replace(/\|/g, '-');
   const plantLabel = model?.manufacturing_plant || 'E41 G2';
 
-  const buildSerial = (indexOffset) => {
-    const num = String(parsedStart + indexOffset).padStart(3, '0');
-    const cleanPrefix = batchToken.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+  const buildSerial = (indexOffset, baseStart = parsedStart, tokenOverride = batchToken) => {
+    const num = String(baseStart + indexOffset).padStart(3, '0');
+    const cleanPrefix = String(tokenOverride || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
     return cleanPrefix ? `${cleanPrefix}-${num}` : num;
   };
 
@@ -126,17 +126,56 @@ export default function BatchQRPrintModal({ model, onClose }) {
   const lastSerial = buildSerial(Math.max(0, parsedQty - 1));
   const previewPayload = buildPayload(firstSerial);
 
-  const handlePrintBatch = (e) => {
+  const handlePrintBatch = async (e) => {
     if (e) e.preventDefault();
-    if (!model || parsedQty < 1) return;
+    if (!model || parsedQty < 1 || printing) return;
 
     setPrinting(true);
+    // Open popup synchronously on click to preserve browser user-gesture whitelist
+    const printWindow = window.open('', '_blank', 'width=520,height=680');
+    if (!printWindow) {
+      alert('Please allow popups in your browser to print TSC stickers.');
+      setPrinting(false);
+      return;
+    }
+
+    printWindow.document.write(
+      '<html><body style="font-family:sans-serif;padding:24px;text-align:center;"><h3>Allocating &amp; registering unique serial range...</h3></body></html>'
+    );
+
     try {
-      const printWindow = window.open('', '_blank', 'width=520,height=680');
-      if (!printWindow) {
-        alert('Please allow popups in your browser to print TSC stickers.');
-        setPrinting(false);
-        return;
+      let allocStart = parsedStart;
+      let allocEnd = parsedStart + parsedQty - 1;
+      let allocNext = parsedStart + parsedQty;
+      let allocToken = batchToken;
+      let allocatedSerials = null;
+
+      if (model?.id || model?.code) {
+        const res = await fetch('/api/models/qr-sequence', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model_id: model?.id || null,
+            model_code: model?.code || '',
+            start_seq: parsedStart,
+            count: parsedQty,
+            batch_token: batchToken,
+            brand_header: effectiveBrandHeader,
+            mode: 'batch',
+            plant: plantLabel,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.success) {
+          throw new Error(data?.error || 'Could not reserve unique serial numbers on server.');
+        }
+        allocStart = Number(data.start_seq) || allocStart;
+        allocEnd = Number(data.end_seq) || allocEnd;
+        allocNext = Number(data.next_seq) || (allocEnd + 1);
+        allocToken = data.batch_token || allocToken;
+        if (Array.isArray(data.serials) && data.serials.length === parsedQty) {
+          allocatedSerials = data.serials;
+        }
       }
 
       const safeBrand = escapeHtml(effectiveBrandHeader);
@@ -146,8 +185,9 @@ export default function BatchQRPrintModal({ model, onClose }) {
 
       const stickerHtmlBlocks = [];
       for (let i = 0; i < parsedQty; i++) {
-        const sn = buildSerial(i);
-        const payload = buildPayload(sn);
+        const allocItem = allocatedSerials?.[i];
+        const sn = allocItem?.serial_number || buildSerial(i, allocStart, allocToken);
+        const payload = allocItem?.raw_qr || buildPayload(sn);
         const qrSvg = renderToStaticMarkup(
           <QRCodeSVG
             value={payload}
@@ -178,6 +218,7 @@ export default function BatchQRPrintModal({ model, onClose }) {
         `);
       }
 
+      printWindow.document.open();
       printWindow.document.write(`
         <!DOCTYPE html>
         <html>
@@ -326,40 +367,20 @@ export default function BatchQRPrintModal({ model, onClose }) {
       `);
       printWindow.document.close();
 
-      // Automatically advance sequence across all devices + rotate batch token immediately after printing
-      const nextToken = generateBatchToken(batchToken);
-      const localNextSeq = parsedStart + parsedQty;
+      // Automatically rotate batch token & sync server-allocated next sequence
+      const nextToken = generateBatchToken(allocToken);
       setBatchToken(nextToken);
-      setStartSeq(String(localNextSeq));
+      setStartSeq(String(allocNext));
       try {
-        if (model?.code) localStorage.setItem(`jospo_qr_seq_${model.code}`, String(localNextSeq));
+        if (model?.code) localStorage.setItem(`jospo_qr_seq_${model.code}`, String(allocNext));
       } catch {}
-      setAutoAdvancedNotice(`✓ Printed ${parsedQty} labels (#${parsedStart}–#${localNextSeq - 1})! Next Batch: ${nextToken} starting at #${localNextSeq}`);
-      if (model?.id || model?.code) {
-        fetch('/api/models/qr-sequence', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            model_id: model?.id || null,
-            model_code: model?.code || '',
-            start_seq: parsedStart,
-            count: parsedQty,
-          }),
-        })
-          .then((r) => (r.ok ? r.json() : null))
-          .then((data) => {
-            if (data?.success && data.next_seq > localNextSeq) {
-              setStartSeq(String(data.next_seq));
-              try {
-                if (model?.code) localStorage.setItem(`jospo_qr_seq_${model.code}`, String(data.next_seq));
-              } catch {}
-            }
-          })
-          .catch(() => {});
-      }
+      setAutoAdvancedNotice(
+        `✓ Registered & Printed ${parsedQty} labels (#${allocStart}–#${allocEnd}) in Serial Registry! Next Batch: ${nextToken} starting at #${allocNext}`
+      );
     } catch (err) {
       console.error('Batch print error:', err);
-      alert('Failed to prepare TSC print labels.');
+      printWindow.close();
+      alert(err?.message || 'Failed to allocate unique serials for TSC print labels.');
     } finally {
       setPrinting(false);
     }
