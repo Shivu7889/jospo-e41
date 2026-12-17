@@ -31,7 +31,6 @@ import {
   formatQrSerialUniqueKey,
 } from '@/lib/dispatch';
 import { usePlant } from '@/contexts/PlantContext';
-import { useScanner } from '@/contexts/ScannerContext';
 import {
   PLANTS,
   ALL_PLANTS_ID,
@@ -165,7 +164,7 @@ function NewDispatchContent() {
 
   // Multi-step navigation: 1 = Vehicle Details, 2 = Box Entry & Loading, 3 = Review & Confirm
   const [currentStep, setCurrentStep] = useState(1);
-  const [entryMode, setEntryMode] = useState(null); // null (choose option) | 'scan' | 'manual'
+  const [entryMode, setEntryMode] = useState('scan'); // 'scan' (default WMS scan desk) | 'manual'
   const [loadingInitial, setLoadingInitial] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submissionSuccess, setSubmissionSuccess] = useState(null); // { dispatchId, vehicleNumber, totalQty, status }
@@ -392,10 +391,15 @@ function NewDispatchContent() {
   };
   const [showCameraScanner, setShowCameraScanner] = useState(false);
 
-  // Live scan feedback banner
+  // Live scan feedback & recent scan history log
   const [lastScannedFeedback, setLastScannedFeedback] = useState(null); // { text, type: 'success' | 'removed' | 'warning' | 'error' | 'duplicate' }
   const [lastScannedModel, setLastScannedModel] = useState(null); // { model_id, model_code, model_name, timestamp }
   const [scannedUnitIds, setScannedUnitIds] = useState(new Set()); // State for UI rendering
+  const [recentScans, setRecentScans] = useState([]); // [{ id, code, label, status, time }]
+  const logScanAttempt = useCallback((code, label, status) => {
+    const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    setRecentScans((prev) => [{ id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, code, label, status, time }, ...prev].slice(0, 5));
+  }, []);
 
   // Synchronous duplicate protection store & scan mutex
   const scannedUnitIdsRef = useRef(new Set());
@@ -404,52 +408,13 @@ function NewDispatchContent() {
   const lastRawScanRef = useRef({ code: '', op: '', time: 0 });
   const handleScanRef = useRef(null);
 
-  // Hardware barcode scanner gun input, focus & global Background Scanner context
+  // Hardware barcode scanner gun input & focus
   const [barcodeInput, setBarcodeInput] = useState('');
   const barcodeInputRef = useRef(null);
   const barcodeBufferRef = useRef('');
   const lastKeyTimeRef = useRef(0);
   const tabIdRef = useRef(`tab-${Math.random().toString(36).slice(2, 9)}`);
   const broadcastChannelRef = useRef(null);
-  const [tabHasFocus, setTabHasFocus] = useState(true);
-
-  const {
-    scannerArmed,
-    armScanner,
-    disarmScanner,
-    serialSupported,
-    serialConnected,
-    serialConnecting,
-    serialRxCount,
-    serialLastRaw,
-    serialLastError,
-    serialIgnoredCount,
-    serialLastStatus,
-    connectSerialScanner,
-    disconnectSerialScanner,
-    queuedScans,
-    queuedCount,
-    applyQueuedScans,
-    clearQueuedScans,
-    registerScanConsumer,
-  } = useScanner() || {};
-
-  const scannerArmedRef = useRef(scannerArmed !== false);
-  scannerArmedRef.current = scannerArmed !== false;
-
-  const enterScanMode = useCallback(() => {
-    setEntryMode('scan');
-    scannerArmedRef.current = true;
-    armScanner?.();
-  }, [armScanner]);
-
-  const exitScanMode = useCallback(
-    (nextMode = null) => {
-      setEntryMode(nextMode);
-      disarmScanner?.({ clearQueue: false });
-    },
-    [disarmScanner]
-  );
 
   // Load models catalog and current stock for origin plant (with multi-tier fallback)
   const loadModelsAndStock = useCallback(async (targetPlant = null) => {
@@ -801,10 +766,6 @@ function NewDispatchContent() {
             if (parsed.scanOperationMode) setScanMode(parsed.scanOperationMode);
             if (parsed.entryMode) {
               setEntryMode(parsed.entryMode);
-              if (parsed.entryMode === 'scan' && (parsed.currentStep || 1) === 2) {
-                scannerArmedRef.current = true;
-                armScanner?.();
-              }
             }
 
             if (hasItems) {
@@ -995,39 +956,19 @@ function NewDispatchContent() {
     };
   }, [editId]);
 
-  // Register active dispatch page as live consumer for queued/background COM scans
-  useEffect(() => {
-    if (!registerScanConsumer) return;
-    if (currentStep !== 2 || normalizePlant(fromLocation) === 'F37') return;
-
-    const unregister = registerScanConsumer(async (code, opts) => {
-      if (handleScanRef.current) {
-        return await handleScanRef.current(code, { ...opts, fromQueue: true });
-      }
-      return true;
-    });
-
-    return () => {
-      unregister?.();
-    };
-  }, [registerScanConsumer, currentStep, fromLocation]);
-
-  // Tab focus & visibility recovery: clear stale keystroke buffers on leave, reclaim gun input focus on return
+  // Tab focus & auto-focus recovery: clear half-typed gun buffer on blur, keep Scan Box focused
   useEffect(() => {
     if (typeof window === 'undefined' || typeof document === 'undefined') return;
 
-    const updateFocusState = () => {
+    const handleVisibilityOrFocus = () => {
       const visibleAndFocused = document.visibilityState === 'visible' && document.hasFocus();
-      setTabHasFocus(visibleAndFocused);
-
       if (!visibleAndFocused) {
-        // Clear half-typed keystrokes when leaving tab/desktop so returning never corrupts next scan
         barcodeBufferRef.current = '';
         lastKeyTimeRef.current = 0;
         return;
       }
 
-      if (currentStep === 2 && entryMode === 'scan') {
+      if (currentStep === 2 && entryMode === 'scan' && !showCameraScanner) {
         setTimeout(() => {
           const activeTag = document.activeElement?.tagName?.toLowerCase();
           if (activeTag !== 'input' && activeTag !== 'textarea' && activeTag !== 'select') {
@@ -1037,16 +978,16 @@ function NewDispatchContent() {
       }
     };
 
-    updateFocusState();
-    window.addEventListener('focus', updateFocusState);
-    window.addEventListener('blur', updateFocusState);
-    document.addEventListener('visibilitychange', updateFocusState);
+    handleVisibilityOrFocus();
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('blur', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
     return () => {
-      window.removeEventListener('focus', updateFocusState);
-      window.removeEventListener('blur', updateFocusState);
-      document.removeEventListener('visibilitychange', updateFocusState);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('blur', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
-  }, [currentStep, entryMode]);
+  }, [currentStep, entryMode, showCameraScanner]);
 
   // Auto-focus barcode input whenever entering Step 2 Scan mode
   useEffect(() => {
@@ -1206,8 +1147,12 @@ function NewDispatchContent() {
       ? [...catalog]
       : [...JOSPO_20_ACTIVE_MODELS];
 
+    const hasAnyBrandModel = (brand) =>
+      Boolean(brand) && effectiveCatalog.some((m) => getModelBrand(m) === brand);
+
     const findMatchingModel = (modelCandidate, fallbackBrand = null) => {
       const candBrand = detectBrand(modelCandidate) || fallbackBrand;
+      const enforceBrand = hasAnyBrandModel(candBrand);
       const candStrict = getStrictSignatures(modelCandidate);
       const candAll = getSignatures(modelCandidate);
 
@@ -1216,8 +1161,8 @@ function NewDispatchContent() {
 
       for (const m of effectiveCatalog) {
         const mBrand = getModelBrand(m);
-        // Strict brand isolation: never cross-match Jospo <-> Turbocare <-> Globeam <-> Neelkamal
-        if (candBrand && mBrand !== candBrand) continue;
+        // Strict brand isolation: never cross-match Jospo <-> Turbocare <-> Globeam <-> Neelkamal <-> Agrim
+        if (enforceBrand && mBrand !== candBrand) continue;
 
         const mStrict = [
           ...getStrictSignatures(m.code),
@@ -1319,12 +1264,13 @@ function NewDispatchContent() {
     }
 
     const inputBrand = detectBrand(clean);
+    const enforceInputBrand = hasAnyBrandModel(inputBrand);
 
     // 3. Exact match check (ONLY true full model QRs without trailing serial number)
     const inputStrictSigs = getStrictSignatures(clean);
     for (const m of effectiveCatalog) {
       const mBrand = getModelBrand(m);
-      if (inputBrand && mBrand !== inputBrand) continue;
+      if (enforceInputBrand && mBrand !== inputBrand) continue;
 
       const mStrictSigs = [
         ...getStrictSignatures(m.code),
@@ -1352,7 +1298,7 @@ function NewDispatchContent() {
     const prefixCandidates = [];
     for (const m of effectiveCatalog) {
       const mBrand = getModelBrand(m);
-      if (inputBrand && mBrand !== inputBrand) continue;
+      if (enforceInputBrand && mBrand !== inputBrand) continue;
 
       const strictSet = new Set([
         ...getStrictSignatures(m.code),
@@ -1429,34 +1375,28 @@ function NewDispatchContent() {
     };
   };
 
-  // QR Scan Handler (supports Gun 1 Add/Load, Gun 2 Subtract/Remove, and Camera QR)
+  // QR Scan Handler (supports Add/Load, Remove/Subtract, USB/Bluetooth Gun HID, and Camera QR)
   const handleScan = async (qrData, options = {}) => {
-    const { source = 'camera', fromQueue = false } = options;
-    if (!fromQueue && scannerArmedRef.current === false) {
-      return false;
-    }
+    const { source = 'camera' } = options;
     const { operation: prefixOp, cleanCode } = extractScanOperation(qrData);
-    if (!cleanCode) return true;
+    if (!cleanCode) return;
 
     const effectiveOp = prefixOp || scanOperationModeRef.current || 'add';
 
-    // Debounce identical rapid live scans (skipped for sequential queued drain; unique serials still blocked below)
-    if (!fromQueue) {
-      const nowMs = Date.now();
-      const rawBounceMs = source === 'gun' ? 600 : 1500;
-      if (
-        lastRawScanRef.current.code === cleanCode &&
-        lastRawScanRef.current.op === effectiveOp &&
-        nowMs - lastRawScanRef.current.time < rawBounceMs
-      ) {
-        return true;
-      }
-      lastRawScanRef.current = { code: cleanCode, op: effectiveOp, time: nowMs };
+    // Debounce accidental rapid trigger bounce on identical scan (distinct serials pass at full gun speed)
+    const nowMs = Date.now();
+    const rawBounceMs = source === 'gun' ? 350 : 1200;
+    if (
+      lastRawScanRef.current.code === cleanCode &&
+      lastRawScanRef.current.op === effectiveOp &&
+      nowMs - lastRawScanRef.current.time < rawBounceMs
+    ) {
+      return;
     }
+    lastRawScanRef.current = { code: cleanCode, op: effectiveOp, time: nowMs };
 
-    // Mutex: Return false when busy so queued drains retry instead of dropping scans
     if (isProcessingScanRef.current) {
-      return false;
+      return;
     }
     isProcessingScanRef.current = true;
 
@@ -1492,8 +1432,9 @@ function NewDispatchContent() {
           text: unknownMsg,
           type: 'error',
         });
+        logScanAttempt(cleanCode, 'Unknown QR', 'error');
         showToast(`Unknown QR: ${cleanCode.slice(0, 32)}`, 'error');
-        return { status: 'error', message: unknownMsg };
+        return;
       }
 
       const { matchedModel, modelCode, uniqueId, serialNumber, isUnique } = parsed;
@@ -1524,8 +1465,9 @@ function NewDispatchContent() {
           text: dbErrMsg,
           type: 'error',
         });
+        logScanAttempt(cleanCode, dbErrMsg, 'error');
         showToast(dbErrMsg, 'error');
-        return { status: 'error', message: dbErrMsg };
+        return;
       }
 
       // ==================== GUN 2: SUBTRACT / REMOVE BOX ====================
@@ -1560,7 +1502,8 @@ function NewDispatchContent() {
             feedbackTimerRef.current = setTimeout(() => {
               setLastScannedFeedback((prev) => (prev?.type === 'warning' ? null : prev));
             }, 3500);
-            return { status: 'warning', message: notLoadedMsg };
+            logScanAttempt(cleanCode, `${model.code} #${serialNumber} — Not in truck`, 'warning');
+            return;
           }
 
           // Release serial + QR uniqueness keys synchronously so the same box can be re-loaded later if needed
@@ -1572,7 +1515,7 @@ function NewDispatchContent() {
 
           playSubtractTone();
 
-          setItems((prev) => {
+          commitItems((prev) => {
             const target = prev.find(
               (item) => item.model_id === model.id || item.model_code === model.code
             );
@@ -1596,16 +1539,13 @@ function NewDispatchContent() {
             });
 
             const newQty = target.quantity - 1;
-            const next =
-              newQty <= 0
-                ? prev.filter((item) => item.model_id !== target.model_id)
-                : prev.map((item) =>
-                    item.model_id === target.model_id
-                      ? { ...item, quantity: newQty, scanned_serials: remainingSerials, scanned_qrs: remainingQrs }
-                      : item
-                  );
-            itemsRef.current = next;
-            return next;
+            return newQty <= 0
+              ? prev.filter((item) => item.model_id !== target.model_id)
+              : prev.map((item) =>
+                  item.model_id === target.model_id
+                    ? { ...item, quantity: newQty, scanned_serials: remainingSerials, scanned_qrs: remainingQrs }
+                    : item
+                );
           });
 
           setLastScannedModel((prev) => (prev?.uniqueId === uniqueId ? null : prev));
@@ -1613,6 +1553,7 @@ function NewDispatchContent() {
             text: `➖ Removed: ${model.name} (#${serialNumber}) · ${remainingCount} left`,
             type: 'removed',
           });
+          logScanAttempt(cleanCode, `−1 ${model.code} (#${serialNumber})`, 'removed');
           if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
           feedbackTimerRef.current = setTimeout(() => {
             setLastScannedFeedback((prev) => (prev?.type === 'removed' ? null : prev));
@@ -1621,9 +1562,9 @@ function NewDispatchContent() {
         }
 
         // Non-unique model QR subtract (decrement 1 unit of matched model with cooldown)
-        const subCooldownMs = source === 'gun' ? 1200 : 2000;
+        const subCooldownMs = source === 'gun' ? 900 : 1800;
         const lastScanTime = lastNonUniqueScanTimeRef.current.get(`sub:${modelCode}`) || 0;
-        if (!fromQueue && Date.now() - lastScanTime < subCooldownMs) {
+        if (Date.now() - lastScanTime < subCooldownMs) {
           return;
         }
         lastNonUniqueScanTimeRef.current.set(`sub:${modelCode}`, Date.now());
@@ -1639,7 +1580,8 @@ function NewDispatchContent() {
           feedbackTimerRef.current = setTimeout(() => {
             setLastScannedFeedback((prev) => (prev?.type === 'warning' ? null : prev));
           }, 3500);
-          return { status: 'warning', message: noUnitsMsg };
+          logScanAttempt(cleanCode, `${model.code} — None loaded`, 'warning');
+          return;
         }
 
         const remainingCount = Math.max(0, existingItem.quantity - 1);
@@ -1661,7 +1603,7 @@ function NewDispatchContent() {
 
         playSubtractTone();
 
-        setItems((prev) => {
+        commitItems((prev) => {
           const target = prev.find(
             (item) => item.model_id === model.id || item.model_code === model.code
           );
@@ -1674,22 +1616,20 @@ function NewDispatchContent() {
           const nextQrs = shouldPop && (target.scanned_qrs || []).length >= target.quantity
             ? (target.scanned_qrs || []).slice(0, -1)
             : target.scanned_qrs || [];
-          const next =
-            newQty <= 0
-              ? prev.filter((item) => item.model_id !== target.model_id)
-              : prev.map((item) =>
-                  item.model_id === target.model_id
-                    ? { ...item, quantity: newQty, scanned_serials: nextSerials, scanned_qrs: nextQrs }
-                    : item
-                );
-          itemsRef.current = next;
-          return next;
+          return newQty <= 0
+            ? prev.filter((item) => item.model_id !== target.model_id)
+            : prev.map((item) =>
+                item.model_id === target.model_id
+                  ? { ...item, quantity: newQty, scanned_serials: nextSerials, scanned_qrs: nextQrs }
+                  : item
+              );
         });
 
         setLastScannedFeedback({
           text: `➖ Removed: ${model.name} · ${remainingCount} left`,
           type: 'removed',
         });
+        logScanAttempt(cleanCode, `−1 ${model.code}`, 'removed');
         if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
         feedbackTimerRef.current = setTimeout(() => {
           setLastScannedFeedback((prev) => (prev?.type === 'removed' ? null : prev));
@@ -1750,12 +1690,13 @@ function NewDispatchContent() {
             text: dupMsg,
             type: 'duplicate',
           });
+          logScanAttempt(cleanCode, `${model.code} #${effectiveSerial} — Already in truck`, 'duplicate');
           showToast(dupMsg, 'warning');
           if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
           feedbackTimerRef.current = setTimeout(() => {
             setLastScannedFeedback((prev) => (prev?.type === 'duplicate' ? null : prev));
           }, 5000);
-          return { status: 'duplicate', message: dupMsg };
+          return;
         }
 
         // CROSS-TRUCK DUPLICATE CHECK: Block if this QR / model / serial is already active in another truck
@@ -1769,12 +1710,13 @@ function NewDispatchContent() {
             text: crossMsg,
             type: 'error',
           });
+          logScanAttempt(cleanCode, `${model.code} #${effectiveSerial} — On Truck ${externalMatch.vehicle_number}`, 'error');
           showToast(`Duplicate across trucks: #${effectiveSerial} on ${externalMatch.vehicle_number}`, 'error');
           if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
           feedbackTimerRef.current = setTimeout(() => {
             setLastScannedFeedback((prev) => (prev?.type === 'error' ? null : prev));
           }, 4500);
-          return { status: 'error', message: crossMsg };
+          return;
         }
 
         // IMMEDIATELY register all uniqueness keys synchronously BEFORE any async action or state dispatch!
@@ -1783,10 +1725,10 @@ function NewDispatchContent() {
         setScannedUnitIds(new Set(scannedUnitIdsRef.current));
       } else {
         // NON-UNIQUE / STATIC MODEL QR:
-        // Enforce rate-limit for both camera dwell and barcode gun bounce on static model QRs (skip when draining queued scans)
-        const nonUniqueCooldownMs = source === 'gun' ? 1200 : 2000;
+        // Enforce rate-limit for both camera dwell and barcode gun bounce on static model QRs
+        const nonUniqueCooldownMs = source === 'gun' ? 900 : 1800;
         const lastScanTime = lastNonUniqueScanTimeRef.current.get(modelCode) || 0;
-        if (!fromQueue && Date.now() - lastScanTime < nonUniqueCooldownMs) {
+        if (Date.now() - lastScanTime < nonUniqueCooldownMs) {
           return;
         }
         lastNonUniqueScanTimeRef.current.set(modelCode, Date.now());
@@ -1898,20 +1840,13 @@ function NewDispatchContent() {
         serialNumber: effectiveSerial || null,
         timestamp: Date.now(),
       });
-      return {
-        status: 'added',
-        message: `+1 ${model.name} (#${effectiveSerial}) · ${predictedCount} pcs`,
-      };
+      logScanAttempt(cleanCode, `+1 ${model.code} (#${effectiveSerial}) · ${predictedCount} pcs`, 'added');
     } finally {
-      if (fromQueue) {
+      // Hardware guns can fire rapid consecutive triggers (40ms); keep 250ms debounce for camera dwell
+      const releaseDelay = source === 'gun' ? 40 : 250;
+      setTimeout(() => {
         isProcessingScanRef.current = false;
-      } else {
-        // Hardware guns can fire rapid consecutive triggers (40ms); keep 250ms debounce for camera dwell
-        const releaseDelay = source === 'gun' ? 40 : 250;
-        setTimeout(() => {
-          isProcessingScanRef.current = false;
-        }, releaseDelay);
-      }
+      }, releaseDelay);
     }
   };
   handleScanRef.current = handleScan;
@@ -2019,13 +1954,9 @@ function NewDispatchContent() {
     setLastScannedModel(null);
   };
 
-  // Barcode gun / manual input submit
+          // Barcode gun / manual input submit
   const handleBarcodeSubmit = (e) => {
     if (e) e.preventDefault();
-    if (scannerArmed === false) {
-      showToast('Scanner paused hai — scan karne ke liye "Resume Scanning" click karein.', 'warning');
-      return;
-    }
     const val = barcodeInput.trim();
     if (!val) return;
     setEntryMode('scan');
@@ -2035,31 +1966,32 @@ function NewDispatchContent() {
       handleScan(val, { source: 'gun' });
     }
     setBarcodeInput('');
+    setTimeout(() => barcodeInputRef.current?.focus({ preventScroll: true }), 10);
   };
 
-  // Global keydown listener for hardware USB/Bluetooth barcode scanner guns (paused when scannerArmed === false)
+  // Global keydown listener for hardware USB/Bluetooth barcode scanner guns (HID Enter or Tab)
   useEffect(() => {
-    if (currentStep !== 2 || scannerArmed === false) return;
+    if (currentStep !== 2 || entryMode !== 'scan' || normalizePlant(fromLocation) === 'F37') return;
 
     const handleKeyDown = (e) => {
-      // Don't intercept if user is typing into an active input or textarea
+      // Don't intercept if user is typing into an active input, textarea, or select
       const targetTag = e.target?.tagName?.toLowerCase();
       if (targetTag === 'input' || targetTag === 'textarea' || targetTag === 'select') {
         return;
       }
 
       const now = Date.now();
-      if (e.key === 'Enter') {
+      if (e.key === 'Enter' || e.key === 'Tab') {
         const scannedCode = barcodeBufferRef.current.trim();
         barcodeBufferRef.current = '';
         if (scannedCode.length >= 3) {
           e.preventDefault();
-          setEntryMode('scan');
           if (handleScanRef.current) {
             handleScanRef.current(scannedCode, { source: 'gun' });
           }
+          barcodeInputRef.current?.focus({ preventScroll: true });
         }
-      } else if (e.key.length === 1) {
+      } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (e.key === ' ') {
           // Prevent Space key inside barcode data from clicking a focused button
           e.preventDefault();
@@ -2075,7 +2007,7 @@ function NewDispatchContent() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [currentStep, scannerArmed]);
+  }, [currentStep, entryMode, fromLocation]);
 
   // Manual Add Item
   const handleManualAdd = (e) => {
@@ -2418,8 +2350,7 @@ function NewDispatchContent() {
         targetDispatchId = resData.data?.id;
       }
 
-      // Clear local auto-save draft, disarm scanner, & invalidate SWR caches upon successful server save
-      disarmScanner?.({ clearQueue: true });
+      // Clear local auto-save draft & invalidate SWR caches upon successful server save
       try {
         if (typeof window !== 'undefined') {
           localStorage.removeItem(DISPATCH_DRAFT_KEY);
@@ -2454,7 +2385,6 @@ function NewDispatchContent() {
       : 'Clear current dispatch draft?';
 
     if (window.confirm(msg)) {
-      disarmScanner?.({ clearQueue: true });
       try {
         if (typeof window !== 'undefined') {
           localStorage.removeItem(DISPATCH_DRAFT_KEY);
@@ -2630,8 +2560,7 @@ function NewDispatchContent() {
         assignedChallanNo = postData.data?.challan_number || null;
       }
 
-      // Clear local auto-save draft, disarm scanner, & invalidate SWR caches upon successful confirmation
-      disarmScanner?.({ clearQueue: true });
+      // Clear local auto-save draft & invalidate SWR caches upon successful confirmation
       try {
         if (typeof window !== 'undefined') {
           localStorage.removeItem(DISPATCH_DRAFT_KEY);
@@ -3224,9 +3153,6 @@ function NewDispatchContent() {
                               setLastScannedFeedback(null);
                               setLastScannedModel(null);
                             }
-                            if (p.id === 'F37') {
-                              disarmScanner?.({ clearQueue: false });
-                            }
                             setFromLocation(p.id);
                             loadModelsAndStock(p.id);
                             if (dispatchType === 'local' && normalizePlant(destination) === p.id) {
@@ -3775,99 +3701,27 @@ function NewDispatchContent() {
             </div>
           )}
 
-          {/* OPTION SELECTOR: Scan Box vs Manual Entry (Hidden for F37 - no QR system) */}
-          {entryMode === null && normalizePlant(fromLocation) !== 'F37' && (
-            <div className="card p-5 sm:p-6 bg-white border border-gray-200 shadow-sm space-y-4">
-              <div className="text-center sm:text-left">
-                <h3 className="text-base font-bold text-gray-900">
-                  Choose How to Load Coolers
-                </h3>
-                <p className="text-xs text-gray-500 mt-0.5">
-                  Select an option below to start adding cooler boxes into this dispatch:
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-                {/* Option 1: Scan Box */}
-                <button
-                  type="button"
-                  onClick={enterScanMode}
-                  className="p-5 rounded-2xl border-2 border-primary-200 bg-gradient-to-br from-white to-primary-50/40 hover:border-primary-500 hover:from-primary-50/60 hover:to-primary-100/40 text-left transition-all shadow-xs hover:shadow-md group flex items-start space-x-4 cursor-pointer"
-                >
-                  <div className="w-12 h-12 rounded-xl bg-primary-100 text-primary-700 flex items-center justify-center text-2xl flex-shrink-0 group-hover:scale-110 group-hover:bg-primary-600 group-hover:text-white transition-all shadow-xs">
-                    📷
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-1">
-                      <h4 className="font-extrabold text-base text-gray-900 group-hover:text-primary-700">
-                        Scan Box
-                      </h4>
-                      <span className="text-[10px] font-extrabold text-primary-700 bg-primary-100 px-2 py-0.5 rounded-full border border-primary-200">
-                        QR / Barcode
-                      </span>
-                    </div>
-                    <p className="text-xs text-gray-600 mt-1 leading-relaxed">
-                      Camera QR scanner open karein ya USB / Bluetooth barcode gun se carton scan karein.
-                    </p>
-                    <div className="mt-3 inline-flex items-center space-x-1.5 text-xs font-bold text-primary-700 group-hover:translate-x-1 transition-transform">
-                      <span>Open Scan System</span>
-                      <span>→</span>
-                    </div>
-                  </div>
-                </button>
-
-                {/* Option 2: Manual Entry */}
-                <button
-                  type="button"
-                  onClick={() => exitScanMode('manual')}
-                  className="p-5 rounded-2xl border-2 border-indigo-200 bg-gradient-to-br from-white to-indigo-50/40 hover:border-indigo-500 hover:from-indigo-50/60 hover:to-indigo-100/40 text-left transition-all shadow-xs hover:shadow-md group flex items-start space-x-4 cursor-pointer"
-                >
-                  <div className="w-12 h-12 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center text-2xl flex-shrink-0 group-hover:scale-110 group-hover:bg-indigo-600 group-hover:text-white transition-all shadow-xs">
-                    ✍️
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-1">
-                      <h4 className="font-extrabold text-base text-gray-900 group-hover:text-indigo-700">
-                        Manual Entry
-                      </h4>
-                      <span className="text-[10px] font-extrabold text-indigo-700 bg-indigo-100 px-2 py-0.5 rounded-full border border-indigo-200">
-                        Without QR
-                      </span>
-                    </div>
-                    <p className="text-xs text-gray-600 mt-1 leading-relaxed">
-                      Cooler model dropdown list se select karein aur quantity direct type karke add karein.
-                    </p>
-                    <div className="mt-3 inline-flex items-center space-x-1.5 text-xs font-bold text-indigo-700 group-hover:translate-x-1 transition-transform">
-                      <span>Open Manual Entry</span>
-                      <span>→</span>
-                    </div>
-                  </div>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* ACTIVE MODE SWITCHER (Shown when a mode is active and not F37) */}
-          {entryMode !== null && normalizePlant(fromLocation) !== 'F37' && (
+          {/* CLEAN MODE SWITCHER: Scan Dispatch vs Manual Entry (Hidden for F37) */}
+          {normalizePlant(fromLocation) !== 'F37' && (
             <div className="flex flex-wrap items-center justify-between gap-2.5 p-2.5 bg-white rounded-xl border border-gray-200 shadow-xs">
               <div className="flex items-center space-x-2">
-                <span className="text-xs font-bold text-gray-500 pl-1">Active Mode:</span>
+                <span className="text-xs font-bold text-gray-500 pl-1">Entry Method:</span>
                 <div className="inline-flex p-1 bg-gray-100 rounded-lg">
                   <button
                     type="button"
-                    onClick={enterScanMode}
+                    onClick={() => setEntryMode('scan')}
                     className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all flex items-center space-x-1.5 ${
-                      entryMode === 'scan'
+                      entryMode !== 'manual'
                         ? 'bg-primary-600 text-white shadow-xs'
                         : 'text-gray-600 hover:text-gray-900 hover:bg-gray-200/50'
                     }`}
                   >
-                    <span>📷</span>
-                    <span>Scan Box</span>
+                    <span>🔫</span>
+                    <span>Scan Boxes (QR / Barcode)</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => exitScanMode('manual')}
+                    onClick={() => setEntryMode('manual')}
                     className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all flex items-center space-x-1.5 ${
                       entryMode === 'manual'
                         ? 'bg-indigo-600 text-white shadow-xs'
@@ -3879,313 +3733,171 @@ function NewDispatchContent() {
                   </button>
                 </div>
               </div>
-
-              <button
-                type="button"
-                onClick={() => exitScanMode(null)}
-                className="text-xs text-gray-500 hover:text-gray-800 px-2.5 py-1 rounded-md hover:bg-gray-100 font-medium transition-colors"
-                title="Close active mode and pause background scanning"
-              >
-                ✕ Change Mode
-              </button>
+              <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200">
+                🟢 Dispatch Desk Ready
+              </span>
             </div>
           )}
 
-          {/* Background Queued Scans Review Banner (Prevents accidental/stale scans from sneaking in unseen) */}
-          {queuedCount > 0 && normalizePlant(fromLocation) !== 'F37' && (
-            <div className="bg-indigo-50 border-2 border-indigo-300 rounded-xl p-3.5 shadow-xs space-y-2 animate-fadeIn">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center space-x-2">
-                  <span className="text-lg">📡</span>
-                  <div>
-                    <p className="text-xs font-extrabold text-indigo-950">
-                      {queuedCount} Background Scan{queuedCount === 1 ? '' : 's'} Caught While Dispatch Was Inactive
-                    </p>
-                    <p className="text-[11px] text-indigo-700">
-                      Review karke is truck me load karein ya stray/test scans ho to discard karein:
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      enterScanMode();
-                      applyQueuedScans?.();
-                    }}
-                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs"
-                  >
-                    ✓ Load {queuedCount} into Truck
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => clearQueuedScans?.()}
-                    className="px-3 py-1.5 rounded-lg bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 text-xs font-bold"
-                  >
-                    ✕ Discard
-                  </button>
-                </div>
-              </div>
-              {Array.isArray(queuedScans) && queuedScans.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto pt-1">
-                  {queuedScans.slice(0, 12).map((q) => (
-                    <span
-                      key={q.id}
-                      className="px-2 py-0.5 rounded bg-white border border-indigo-200 font-mono text-[10px] font-semibold text-indigo-900"
-                    >
-                      {q.code}
-                    </span>
-                  ))}
-                  {queuedScans.length > 12 && (
-                    <span className="text-[10px] text-indigo-700 font-semibold self-center">
-                      +{queuedScans.length - 12} more
-                    </span>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* MODE 1: QR Scanner Component & Hardware Barcode Gun Input (Only when Scan Box is selected and not F37) */}
-          {entryMode === 'scan' && normalizePlant(fromLocation) !== 'F37' && (
+          {/* MODE 1: Industry-Standard Dispatch Scan Desk (USB/Bluetooth Barcode Gun + Mobile Camera) */}
+          {entryMode !== 'manual' && normalizePlant(fromLocation) !== 'F37' && (
             <div className="space-y-3 animate-fadeIn">
-              {/* Dual-Scanner Gun Mode Selector (Gun 1 Add vs Gun 2 Subtract) */}
-              <div className="bg-white border border-gray-200 rounded-xl p-3 shadow-xs space-y-2.5">
+              <div
+                className={`bg-white border-2 rounded-2xl p-4 shadow-xs space-y-3 transition-colors ${
+                  scanOperationMode === 'subtract'
+                    ? 'border-rose-300 bg-rose-50/20'
+                    : 'border-primary-200'
+                }`}
+              >
+                {/* Header & Mode Controls */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-xs font-bold text-gray-800">🔫 Dual Scanner Mode</span>
-                    {!scannerArmed ? (
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300">
-                        ⏸️ Paused (Stray Scans Ignored)
-                      </span>
-                    ) : serialConnected ? (
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
-                        🟢 Armed · Background COM Active{serialRxCount > 0 ? ` (${serialRxCount} rx)` : ''}
-                      </span>
-                    ) : tabHasFocus ? (
-                      <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
-                        🟢 Armed · Active Tab Listening
-                      </span>
-                    ) : (
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
-                        ⚠️ Tab inactive
-                      </span>
-                    )}
+                  <div className="flex items-center gap-2">
+                    <span className="text-base">🔫</span>
+                    <div>
+                      <h4 className="text-xs sm:text-sm font-extrabold text-gray-900">
+                        Scan Box QR / Barcode
+                      </h4>
+                      <p className="text-[11px] text-gray-500">
+                        Plug-and-play USB / Bluetooth gun ya phone camera se direct scan karein
+                      </p>
+                    </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (scannerArmed) {
-                          scannerArmedRef.current = false;
-                          disarmScanner?.({ clearQueue: false });
-                        } else {
-                          scannerArmedRef.current = true;
-                          armScanner?.();
-                        }
-                      }}
-                      className={`text-xs font-bold px-2.5 py-1 rounded-lg border transition-colors ${
-                        scannerArmed
-                          ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
-                          : 'bg-emerald-600 border-emerald-700 text-white hover:bg-emerald-700'
-                      }`}
-                      title={
-                        scannerArmed
-                          ? 'Pause scanning when idle so accidental/random gun scans on the table are ignored'
-                          : 'Resume/Arm scanning for this truck'
-                      }
-                    >
-                      {scannerArmed ? '⏸️ Pause Scanner' : '▶️ Resume Scanning'}
-                    </button>
-                    {serialSupported && (
+                    <div className="inline-flex rounded-lg border border-gray-200 p-0.5 bg-gray-100">
                       <button
                         type="button"
-                        onClick={() =>
-                          serialConnected ? disconnectSerialScanner?.(true) : connectSerialScanner?.()
-                        }
-                        disabled={serialConnecting}
-                        className={`text-xs font-semibold px-2.5 py-1 rounded-lg border transition-colors ${
-                          serialConnected
-                            ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
-                            : 'bg-sky-50 border-sky-300 text-sky-800 hover:bg-sky-100'
+                        onClick={() => setScanMode('add')}
+                        className={`px-2.5 py-1 rounded-md text-xs font-bold transition-all ${
+                          scanOperationMode === 'add'
+                            ? 'bg-emerald-600 text-white shadow-xs'
+                            : 'text-gray-600 hover:text-gray-900'
                         }`}
-                        title="Connect USB-COM / Bluetooth SPP barcode gun in Chrome/Edge (works across tabs & desktops while browser stays open)"
                       >
-                        {serialConnecting
-                          ? 'Connecting...'
-                          : serialConnected
-                          ? '🔌 Disconnect COM Gun'
-                          : '🔌 Background Gun (COM)'}
+                        ➕ Load (+1)
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        onClick={() => setScanMode('subtract')}
+                        className={`px-2.5 py-1 rounded-md text-xs font-bold transition-all ${
+                          scanOperationMode === 'subtract'
+                            ? 'bg-rose-600 text-white shadow-xs'
+                            : 'text-gray-600 hover:text-gray-900'
+                        }`}
+                      >
+                        ➖ Remove (-1)
+                      </button>
+                    </div>
                     <button
                       type="button"
                       onClick={() => setShowCameraScanner((prev) => !prev)}
-                      className={`text-xs font-semibold px-2.5 py-1 rounded-lg border transition-colors ${
+                      className={`text-xs font-bold px-2.5 py-1.5 rounded-lg border transition-colors ${
                         showCameraScanner
-                          ? 'bg-indigo-50 border-indigo-300 text-indigo-700'
-                          : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-gray-100'
+                          ? 'bg-indigo-600 border-indigo-700 text-white'
+                          : 'bg-gray-50 border-gray-300 text-gray-700 hover:bg-gray-100'
                       }`}
                     >
-                      {showCameraScanner ? '📷 Hide Camera' : '📷 Open Phone Camera'}
+                      {showCameraScanner ? '📷 Hide Camera' : '📷 Open Camera'}
                     </button>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setScanMode('add')}
-                    className={`py-2 px-3 rounded-xl border text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${
-                      scanOperationMode === 'add'
-                        ? 'bg-emerald-600 border-emerald-700 text-white shadow-sm ring-2 ring-emerald-200'
-                        : 'bg-emerald-50/50 border-emerald-200 text-emerald-800 hover:bg-emerald-50'
-                    }`}
-                  >
-                    <span>➕</span>
-                    <span>Gun 1: Load (+1)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setScanMode('subtract')}
-                    className={`py-2 px-3 rounded-xl border text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${
-                      scanOperationMode === 'subtract'
-                        ? 'bg-rose-600 border-rose-700 text-white shadow-sm ring-2 ring-rose-200'
-                        : 'bg-rose-50/50 border-rose-200 text-rose-800 hover:bg-rose-50'
-                    }`}
-                  >
-                    <span>➖</span>
-                    <span>Gun 2: Remove (-1)</span>
-                  </button>
-                </div>
-
-                <p className="text-[11px] text-gray-500 leading-snug">
-                  <strong className="text-gray-700">2-Gun Auto Setup:</strong> Gun 1 normal QR scan = <span className="text-emerald-700 font-semibold">Add</span>. Configure Gun 2 prefix as <code className="px-1 py-0.5 bg-gray-100 rounded text-rose-700 font-mono">-</code> or <code className="px-1 py-0.5 bg-gray-100 rounded text-rose-700 font-mono">SUB|</code> for instant hands-free <span className="text-rose-700 font-semibold">Subtract</span>.
-                  {!serialConnected && serialSupported && (
-                    <span className="block mt-1 text-sky-700">
-                      💡 <strong>Tab / Desktop switch ya browser minimize karke scan karne ke liye:</strong> Gun ko <strong>USB-COM / SPP</strong> mode me switch karke Chrome/Edge me <strong>🔌 Background Gun (COM)</strong> connect karein.
-                    </span>
-                  )}
-                </p>
-                {(serialConnected || serialLastRaw || serialLastError || serialIgnoredCount > 0 || serialLastStatus) && (
-                  <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-gray-100 text-[11px]">
-                    {serialConnected && (
-                      <span className="font-mono bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded">
-                        COM RX ({serialRxCount}): {serialLastRaw ? serialLastRaw : 'Waiting for scan...'}
-                      </span>
-                    )}
-                    {serialLastStatus?.message && (
-                      <span
-                        className={`px-2 py-0.5 rounded font-semibold border ${
-                          serialLastStatus.status === 'added'
-                            ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                            : serialLastStatus.status === 'duplicate' || serialLastStatus.status === 'warning' || serialLastStatus.status === 'paused'
-                            ? 'bg-amber-50 text-amber-800 border-amber-300'
-                            : serialLastStatus.status === 'error'
-                            ? 'bg-rose-50 text-rose-700 border-rose-300'
-                            : 'bg-sky-50 text-sky-800 border-sky-200'
-                        }`}
-                      >
-                        {serialLastStatus.message}
-                      </span>
-                    )}
-                    {serialIgnoredCount > 0 && !scannerArmed && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          scannerArmedRef.current = true;
-                          armScanner?.();
-                        }}
-                        className="bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-400 px-2.5 py-0.5 rounded font-bold cursor-pointer"
-                      >
-                        ⏸️ {serialIgnoredCount} COM scan{serialIgnoredCount === 1 ? '' : 's'} ignored — Click to Resume
-                      </button>
-                    )}
-                    {serialLastError && (
-                      <span className="bg-rose-50 text-rose-700 border border-rose-200 px-2 py-0.5 rounded font-semibold">
-                        ⚠️ COM Error: {serialLastError}
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {showCameraScanner && (
-                <QRScanner
-                  isActive={currentStep === 2 && entryMode === 'scan' && showCameraScanner && scannerArmed !== false}
-                  onScan={(code) =>
-                    handleScanRef.current
-                      ? handleScanRef.current(code, { source: 'camera' })
-                      : handleScan(code, { source: 'camera' })
-                  }
-                  suppressAudio={true}
-                  onError={(err) => console.warn('QR Scanner reported:', err)}
-                />
-              )}
-
-              {/* Hardware Barcode Gun & Quick Manual Serial Input */}
-              <div
-                className={`bg-white border rounded-xl p-3 shadow-xs transition-colors ${
-                  scanOperationMode === 'subtract'
-                    ? 'border-rose-300 bg-rose-50/20'
-                    : 'border-gray-200'
-                }`}
-              >
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-bold text-gray-800 flex items-center space-x-1.5">
-                    <span>🔫</span>
-                    <span>
-                      Barcode Gun / Quick Serial Scan{' '}
-                      <span
-                        className={
-                          scanOperationMode === 'subtract' ? 'text-rose-600' : 'text-emerald-600'
-                        }
-                      >
-                        ({scanOperationMode === 'subtract' ? 'Subtract Mode' : 'Add Mode'})
-                      </span>
-                    </span>
-                  </span>
-                  <span className="text-[11px] text-gray-500 hidden sm:inline">
-                    Supports dual USB / Bluetooth wireless scanners
-                  </span>
-                </div>
+                {/* Primary Barcode / QR Gun Input (Auto-Focused) */}
                 <form onSubmit={handleBarcodeSubmit} className="flex gap-2">
                   <div className="relative flex-1">
-                    <span className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-gray-400">
+                    <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-400">
                       🏷️
                     </span>
                     <input
                       ref={barcodeInputRef}
                       type="text"
+                      autoFocus
                       value={barcodeInput}
-                      disabled={!scannerArmed}
                       onChange={(e) => setBarcodeInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Tab' && barcodeInput.trim()) {
+                          e.preventDefault();
+                          handleBarcodeSubmit(e);
+                        }
+                      }}
                       placeholder={
-                        !scannerArmed
-                          ? '⏸️ Scanner PAUSED — Click "Resume Scanning" to scan boxes...'
-                          : scanOperationMode === 'subtract'
-                          ? 'Scan box to REMOVE (or prefix - / SUB|)...'
-                          : 'Scan box to ADD (or prefix - / SUB| to remove)...'
+                        scanOperationMode === 'subtract'
+                          ? 'Scan box QR to REMOVE from truck...'
+                          : 'Click here & scan carton QR (e.g. JOSPO-ICECOOL55-000001)...'
                       }
-                      className={`w-full pl-9 pr-3 py-2 text-xs sm:text-sm bg-gray-50 border rounded-lg focus:ring-2 font-mono shadow-sm disabled:opacity-60 disabled:cursor-not-allowed ${
+                      className={`w-full pl-10 pr-3 py-2.5 text-sm bg-gray-50 border-2 rounded-xl focus:ring-2 font-mono shadow-xs ${
                         scanOperationMode === 'subtract'
                           ? 'border-rose-300 focus:ring-rose-500 focus:border-rose-500'
-                          : 'border-gray-300 focus:ring-primary-500 focus:border-primary-500'
+                          : 'border-primary-300 focus:ring-primary-500 focus:border-primary-500'
                       }`}
                     />
                   </div>
                   <button
                     type="submit"
-                    disabled={!scannerArmed || !barcodeInput.trim()}
-                    className={`text-xs font-bold py-2 px-4 rounded-lg shadow-xs whitespace-nowrap text-white transition-colors disabled:opacity-50 ${
+                    disabled={!barcodeInput.trim()}
+                    className={`text-xs sm:text-sm font-bold py-2.5 px-4 rounded-xl shadow-xs whitespace-nowrap text-white transition-colors disabled:opacity-40 ${
                       scanOperationMode === 'subtract'
                         ? 'bg-rose-600 hover:bg-rose-700'
                         : 'btn-primary'
                     }`}
                   >
-                    {scanOperationMode === 'subtract' ? '− Subtract Box' : '+ Add Box'}
+                    {scanOperationMode === 'subtract' ? '− Remove' : '+ Add Box'}
                   </button>
                 </form>
+
+                {showCameraScanner && (
+                  <QRScanner
+                    isActive={currentStep === 2 && entryMode !== 'manual' && showCameraScanner}
+                    onScan={(code) =>
+                      handleScanRef.current
+                        ? handleScanRef.current(code, { source: 'camera' })
+                        : handleScan(code, { source: 'camera' })
+                    }
+                    suppressAudio={true}
+                    onError={(err) => console.warn('QR Scanner reported:', err)}
+                  />
+                )}
+
+                {/* Recent Scans Log (Last 5 attempts so operator always sees scan history) */}
+                {recentScans.length > 0 && (
+                  <div className="pt-2 border-t border-gray-100 space-y-1">
+                    <div className="flex items-center justify-between text-[11px] font-bold text-gray-500 uppercase tracking-wider">
+                      <span>Recent Scans</span>
+                      <button
+                        type="button"
+                        onClick={() => setRecentScans([])}
+                        className="text-gray-400 hover:text-gray-600 font-semibold normal-case"
+                      >
+                        Clear Log
+                      </button>
+                    </div>
+                    <div className="space-y-1">
+                      {recentScans.map((entry) => (
+                        <div
+                          key={entry.id}
+                          className="flex items-center justify-between gap-2 text-[11px] px-2.5 py-1 rounded-lg bg-gray-50 border border-gray-100"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="text-gray-400 font-mono flex-shrink-0">{entry.time}</span>
+                            <span className="font-mono font-semibold text-gray-800 truncate">{entry.code}</span>
+                          </div>
+                          <span
+                            className={`font-bold flex-shrink-0 ${
+                              entry.status === 'added'
+                                ? 'text-emerald-700'
+                                : entry.status === 'duplicate'
+                                ? 'text-amber-700'
+                                : entry.status === 'error'
+                                ? 'text-rose-700'
+                                : 'text-gray-700'
+                            }`}
+                          >
+                            {entry.label}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Quick Undo Button (One-tap fix for accidental double scans) */}
@@ -4296,25 +4008,19 @@ function NewDispatchContent() {
                 </p>
               </div>
               <div className="flex items-center space-x-2">
-                {entryMode === 'scan' && (
+                {entryMode !== 'manual' && normalizePlant(fromLocation) !== 'F37' && (
                   <button
                     type="button"
-                    onClick={() => {
-                      disarmScanner?.({ clearQueue: false });
-                      setEntryMode('manual');
-                    }}
+                    onClick={() => setEntryMode('manual')}
                     className="text-xs text-indigo-700 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 font-bold py-1 px-2.5 rounded-lg transition-colors"
                   >
                     + Add Manually
                   </button>
                 )}
-                {entryMode === 'manual' && (
+                {entryMode === 'manual' && normalizePlant(fromLocation) !== 'F37' && (
                   <button
                     type="button"
-                    onClick={() => {
-                      armScanner?.();
-                      setEntryMode('scan');
-                    }}
+                    onClick={() => setEntryMode('scan')}
                     className="text-xs text-primary-700 bg-primary-50 border border-primary-200 hover:bg-primary-100 font-bold py-1 px-2.5 rounded-lg transition-colors"
                   >
                     📷 Open Scanner
@@ -4475,37 +4181,15 @@ function NewDispatchContent() {
           </div>
 
           {/* Quick toggle banner if in Scan Mode */}
-          {entryMode === 'scan' && (
+          {entryMode !== 'manual' && normalizePlant(fromLocation) !== 'F37' && (
             <div className="text-center py-2.5 px-4 bg-indigo-50/60 rounded-xl border border-indigo-100 flex flex-wrap items-center justify-center gap-2">
               <span className="text-xs text-gray-600">Need to add a model manually without scanning?</span>
               <button
                 type="button"
-                onClick={() => exitScanMode('manual')}
+                onClick={() => setEntryMode('manual')}
                 className="text-xs text-indigo-700 hover:text-indigo-900 font-bold underline"
               >
                 Switch to Manual Entry
-              </button>
-            </div>
-          )}
-
-          {/* Quick toggle banner if no mode selected but items exist */}
-          {entryMode === null && items.length > 0 && (
-            <div className="flex flex-wrap items-center justify-center gap-3 py-2.5 px-4 bg-gray-50 rounded-xl border border-gray-200 text-xs">
-              <span className="text-gray-600 font-medium">Add more coolers to this vehicle:</span>
-              <button
-                type="button"
-                onClick={enterScanMode}
-                className="text-primary-700 hover:text-primary-900 font-bold hover:underline inline-flex items-center space-x-1"
-              >
-                <span>📷 Scan Box (QR)</span>
-              </button>
-              <span className="text-gray-300">•</span>
-              <button
-                type="button"
-                onClick={() => exitScanMode('manual')}
-                className="text-indigo-700 hover:text-indigo-900 font-bold hover:underline inline-flex items-center space-x-1"
-              >
-                <span>✍️ Manual Entry</span>
               </button>
             </div>
           )}

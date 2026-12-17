@@ -5,7 +5,6 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePlant } from '@/contexts/PlantContext';
-import { useScanner } from '@/contexts/ScannerContext';
 import { PLANTS, ALL_PLANTS_ID, normalizePlant } from '@/lib/plants';
 
 const NAV_ITEMS = [
@@ -64,10 +63,6 @@ export default function Navbar() {
   const router = useRouter();
   const { employee, user, signOut } = useAuth();
   const { activePlant, setActivePlant, isOwner, allPlants, inboundTransfersCount } = usePlant();
-  const scanner = useScanner();
-  const isBgScannerActive = Boolean(scanner?.serialConnected);
-  const isScannerArmed = Boolean(scanner?.scannerArmed);
-  const queuedScansCount = scanner?.queuedCount || 0;
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [plantDropdownOpen, setPlantDropdownOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -275,48 +270,8 @@ export default function Navbar() {
             )}
           </div>
 
-          {/* Right: Background Scanner Status, Employee Info & Logout Button */}
+          {/* Right: Employee Info & Logout Button */}
           <div className="flex items-center space-x-2.5 sm:space-x-4">
-            {(isScannerArmed || isBgScannerActive || queuedScansCount > 0) && (
-              <div className="hidden md:inline-flex items-center space-x-1">
-                <Link
-                  href="/dispatch/new"
-                  title={
-                    queuedScansCount > 0
-                      ? `${queuedScansCount} scans caught in background — click to review & load`
-                      : isScannerArmed
-                      ? 'Dispatch Scanner is ARMED (recording scans)'
-                      : 'Background Scanner connected (Paused — stray scans ignored)'
-                  }
-                  className={`inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
-                    queuedScansCount > 0
-                      ? 'bg-amber-400 text-amber-950 border-amber-300 animate-pulse'
-                      : isScannerArmed
-                      ? 'bg-emerald-900/70 text-emerald-100 border-emerald-500/60 hover:bg-emerald-800/80'
-                      : 'bg-slate-800/80 text-slate-200 border-slate-600 hover:bg-slate-700'
-                  }`}
-                >
-                  <span>{queuedScansCount > 0 ? '📡' : isScannerArmed ? '🟢' : '⏸️'}</span>
-                  <span>
-                    {queuedScansCount > 0
-                      ? `${queuedScansCount} Queued`
-                      : isScannerArmed
-                      ? 'Loading Active'
-                      : 'Scanner Paused'}
-                  </span>
-                </Link>
-                {isScannerArmed && (
-                  <button
-                    type="button"
-                    onClick={() => scanner?.disarmScanner?.({ clearQueue: false })}
-                    title="Pause Dispatch Scanner so random/accidental scans are ignored"
-                    className="px-2 py-1 rounded-lg text-[11px] font-bold bg-amber-500/90 hover:bg-amber-400 text-amber-950 border border-amber-300"
-                  >
-                    Pause
-                  </button>
-                )}
-              </div>
-            )}
             <div className="flex items-center space-x-3 text-right">
               <div className="hidden sm:flex flex-col items-end">
                 <span className="text-sm font-semibold text-white truncate max-w-[150px]">
