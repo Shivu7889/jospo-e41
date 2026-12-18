@@ -7,6 +7,67 @@ import { resolveModelBrandHeader, resolveModelBrandPrefix, normalizeBrandQrData 
 
 const MAX_BATCH_QTY = 500;
 const BRAND_CACHE_PREFIX = 'jospo_qr_brand_';
+const ROLL_CONFIG_KEY = 'jospo_tsc_50x25_config';
+
+const DEFAULT_ROLL_CONFIG = {
+  rollCols: 1, // 1 = 1-UP (50x25mm), 2 = 2-UP (2 stickers side-by-side)
+  centerGapMm: 2,
+  offsetXMm: 0,
+  offsetYMm: 0,
+  scalePct: 100,
+  rotate90: false,
+};
+
+function clampNumber(val, min, max, fallback) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function normalizeRollConfig(raw) {
+  const cfg = raw && typeof raw === 'object' ? raw : {};
+  return {
+    rollCols: Number(cfg.rollCols) === 2 ? 2 : 1,
+    centerGapMm: clampNumber(cfg.centerGapMm, 0, 15, 2),
+    offsetXMm: clampNumber(cfg.offsetXMm, -10, 10, 0),
+    offsetYMm: clampNumber(cfg.offsetYMm, -8, 8, 0),
+    scalePct: clampNumber(cfg.scalePct, 75, 110, 100),
+    rotate90: Boolean(cfg.rotate90),
+  };
+}
+
+/**
+ * Computes physical slot, safe printable card, and @page dimensions for 50x25mm TSC thermal rolls.
+ * Leaves a 0.8-1.0mm page-height buffer so Chromium never overflows into extra blank labels.
+ */
+function computeRollMetrics(rawConfig) {
+  const cfg = normalizeRollConfig(rawConfig);
+  const cardW = 46.4;
+  const cardH = 21.6;
+  const slotW = cfg.rotate90 ? 25 : 50;
+  const slotH = cfg.rotate90 ? 49 : 24.2;
+  const pageW = cfg.rollCols === 2 ? Number((slotW * 2 + cfg.centerGapMm).toFixed(2)) : slotW;
+  const pageH = cfg.rotate90 ? 50 : 25;
+  const stickerLeftMm = Number(((slotW - cardW) / 2 + cfg.offsetXMm).toFixed(2));
+  const stickerTopMm = Number(((slotH - cardH) / 2 + cfg.offsetYMm).toFixed(2));
+  const scaleFactor = Number((cfg.scalePct / 100).toFixed(3));
+  const transformParts = [];
+  if (cfg.rotate90) transformParts.push('rotate(90deg)');
+  if (scaleFactor !== 1) transformParts.push(`scale(${scaleFactor})`);
+  return {
+    ...cfg,
+    cardW,
+    cardH,
+    slotW,
+    slotH,
+    pageW,
+    pageH,
+    stickerLeftMm,
+    stickerTopMm,
+    transformCss: transformParts.join(' '),
+    rollSummary: `${cfg.rollCols === 2 ? '2-UP ' : ''}${pageW}x${pageH}mm`,
+  };
+}
 
 function escapeHtml(str) {
   return String(str || '')
@@ -43,8 +104,29 @@ export default function BatchQRPrintModal({ model, onClose }) {
   const [brandHeader, setBrandHeader] = useState(() => resolveModelBrandHeader(model));
   const [autoAdvancedNotice, setAutoAdvancedNotice] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showRollAlign, setShowRollAlign] = useState(false);
+  const [rollConfig, setRollConfig] = useState(DEFAULT_ROLL_CONFIG);
   const [printing, setPrinting] = useState(false);
   const qtyInputRef = useRef(null);
+
+  useEffect(() => {
+    try {
+      const savedRoll = localStorage.getItem(ROLL_CONFIG_KEY);
+      if (savedRoll) {
+        setRollConfig(normalizeRollConfig(JSON.parse(savedRoll)));
+      }
+    } catch {}
+  }, []);
+
+  const updateRollConfig = (patch) => {
+    setRollConfig((prev) => {
+      const next = normalizeRollConfig({ ...prev, ...patch });
+      try {
+        localStorage.setItem(ROLL_CONFIG_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
 
   useEffect(() => {
     let active = true;
@@ -125,6 +207,7 @@ export default function BatchQRPrintModal({ model, onClose }) {
   const firstSerial = buildSerial(0);
   const lastSerial = buildSerial(Math.max(0, parsedQty - 1));
   const previewPayload = buildPayload(firstSerial);
+  const rollMetrics = useMemo(() => computeRollMetrics(rollConfig), [rollConfig]);
 
   const handlePrintBatch = (e) => {
     if (e) e.preventDefault();
@@ -144,7 +227,22 @@ export default function BatchQRPrintModal({ model, onClose }) {
       const safeName = escapeHtml(model.name || model.code);
       const safeCode = escapeHtml(model.code || '');
 
-      const stickerHtmlBlocks = [];
+      const {
+        rollCols,
+        centerGapMm,
+        cardW: CARD_W,
+        cardH: CARD_H,
+        slotW,
+        slotH,
+        pageW,
+        pageH,
+        stickerLeftMm,
+        stickerTopMm,
+        transformCss,
+        rollSummary,
+      } = rollMetrics;
+
+      const singleStickerSlots = [];
       for (let i = 0; i < parsedQty; i++) {
         const sn = buildSerial(i);
         const payload = buildPayload(sn);
@@ -159,27 +257,15 @@ export default function BatchQRPrintModal({ model, onClose }) {
           />
         );
 
-        stickerHtmlBlocks.push(`
-          <div class="sticker">
-            <div class="qr-col">
-              ${qrSvg}
-            </div>
-            <div class="info-col">
-              <div class="top-row">
-                <span class="brand-tag">${safeBrand}</span>
-                <span class="plant-tag">${safePlant}</span>
-              </div>
-              <div class="model-block">
-                <div class="model-name">${safeName}</div>
-                <div class="model-code">CODE: ${safeCode}</div>
-              </div>
-              <div class="serial-block">
-                <div class="serial-box">SN: ${escapeHtml(sn)}</div>
-                <div class="raw-payload">${escapeHtml(payload)}</div>
-              </div>
-            </div>
-          </div>
-        `);
+        singleStickerSlots.push(
+          `<div class="label-slot"><div class="sticker"><div class="qr-col">${qrSvg}</div><div class="info-col"><div class="top-row"><span class="brand-tag">${safeBrand}</span><span class="plant-tag">${safePlant}</span></div><div class="model-block"><div class="model-name">${safeName}</div><div class="model-code">CODE: ${safeCode}</div></div><div class="serial-block"><div class="serial-box">SN: ${escapeHtml(sn)}</div><div class="raw-payload">${escapeHtml(payload)}</div></div></div></div></div>`
+        );
+      }
+
+      const rowBlocks = [];
+      for (let i = 0; i < singleStickerSlots.length; i += rollCols) {
+        const rowSlots = singleStickerSlots.slice(i, i + rollCols).join('');
+        rowBlocks.push(`<div class="label-row">${rowSlots}</div>`);
       }
 
       printWindow.document.write(`
@@ -187,11 +273,11 @@ export default function BatchQRPrintModal({ model, onClose }) {
         <html>
           <head>
             <meta charset="utf-8" />
-            <title>TSC 50x25mm Labels - ${safeCode} (${parsedQty} pcs)</title>
+            <title>TSC ${rollSummary} Labels - ${safeCode} (${parsedQty} pcs)</title>
             <style>
               @page {
-                size: 50mm 25mm;
-                margin: 0;
+                size: ${pageW}mm ${pageH}mm;
+                margin: 0 !important;
               }
               * {
                 box-sizing: border-box;
@@ -199,48 +285,63 @@ export default function BatchQRPrintModal({ model, onClose }) {
                 padding: 0;
               }
               html, body {
-                width: 50mm;
                 background: #ffffff;
                 color: #000000;
                 font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
                 -webkit-print-color-adjust: exact;
                 print-color-adjust: exact;
               }
+              .label-row {
+                width: ${pageW}mm;
+                height: ${slotH}mm;
+                display: flex;
+                flex-direction: row;
+                align-items: flex-start;
+                justify-content: flex-start;
+                gap: ${rollCols === 2 ? centerGapMm : 0}mm;
+                overflow: hidden;
+              }
+              .label-slot {
+                position: relative;
+                width: ${slotW}mm;
+                height: ${slotH}mm;
+                flex-shrink: 0;
+                overflow: hidden;
+              }
               .sticker {
-                width: 50mm;
-                height: 25mm;
-                padding: 1.5mm 2mm;
+                position: absolute;
+                left: ${stickerLeftMm}mm;
+                top: ${stickerTopMm}mm;
+                width: ${CARD_W}mm;
+                height: ${CARD_H}mm;
+                transform-origin: center center;
+                ${transformCss ? `transform: ${transformCss};` : ''}
+                padding: 0.9mm 1.1mm;
                 display: flex;
                 flex-direction: row;
                 align-items: center;
                 justify-content: flex-start;
-                gap: 2mm;
+                gap: 1.5mm;
                 background: #ffffff;
                 overflow: hidden;
-                page-break-after: always;
-                break-after: page;
-              }
-              .sticker:last-child {
-                page-break-after: auto;
-                break-after: auto;
               }
               .qr-col {
-                width: 21mm;
-                height: 21mm;
+                width: 18mm;
+                height: 18mm;
                 flex-shrink: 0;
                 display: flex;
                 align-items: center;
                 justify-content: center;
               }
               .qr-col svg {
-                width: 20.5mm;
-                height: 20.5mm;
+                width: 17.6mm;
+                height: 17.6mm;
                 display: block;
               }
               .info-col {
                 flex: 1;
                 min-width: 0;
-                height: 21.5mm;
+                height: 19.6mm;
                 display: flex;
                 flex-direction: column;
                 justify-content: space-between;
@@ -250,36 +351,36 @@ export default function BatchQRPrintModal({ model, onClose }) {
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
-                gap: 1mm;
-                border-bottom: 0.3mm solid #000000;
-                padding-bottom: 0.6mm;
+                gap: 0.8mm;
+                border-bottom: 0.28mm solid #000000;
+                padding-bottom: 0.45mm;
               }
               .brand-tag {
-                font-size: 5pt;
+                font-size: 4.6pt;
                 font-weight: 900;
-                letter-spacing: 0.2px;
+                letter-spacing: 0.15px;
                 text-transform: uppercase;
                 white-space: nowrap;
                 overflow: hidden;
                 text-overflow: ellipsis;
               }
               .plant-tag {
-                font-size: 4.5pt;
+                font-size: 4.1pt;
                 font-weight: 800;
                 background: #000000;
                 color: #ffffff;
-                padding: 0.25mm 0.9mm;
-                border-radius: 0.6mm;
+                padding: 0.2mm 0.8mm;
+                border-radius: 0.55mm;
                 white-space: nowrap;
                 flex-shrink: 0;
               }
               .model-block {
                 display: flex;
                 flex-direction: column;
-                gap: 0.5mm;
+                gap: 0.4mm;
               }
               .model-name {
-                font-size: 6.8pt;
+                font-size: 6.2pt;
                 font-weight: 900;
                 line-height: 1.08;
                 text-transform: uppercase;
@@ -291,7 +392,7 @@ export default function BatchQRPrintModal({ model, onClose }) {
                 word-break: break-word;
               }
               .model-code {
-                font-size: 5pt;
+                font-size: 4.6pt;
                 font-weight: 700;
                 font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
                 color: #111111;
@@ -302,17 +403,17 @@ export default function BatchQRPrintModal({ model, onClose }) {
               .serial-block {
                 display: flex;
                 flex-direction: column;
-                gap: 0.4mm;
+                gap: 0.35mm;
               }
               .serial-box {
-                font-size: 5.8pt;
+                font-size: 5.3pt;
                 font-weight: 900;
                 font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-                border: 0.35mm solid #000000;
-                padding: 0.45mm 0.8mm;
-                border-radius: 0.7mm;
+                border: 0.3mm solid #000000;
+                padding: 0.35mm 0.6mm;
+                border-radius: 0.6mm;
                 text-align: center;
-                letter-spacing: 0.15px;
+                letter-spacing: 0.1px;
                 background: #ffffff;
                 color: #000000;
                 white-space: nowrap;
@@ -320,7 +421,7 @@ export default function BatchQRPrintModal({ model, onClose }) {
                 text-overflow: ellipsis;
               }
               .raw-payload {
-                font-size: 4pt;
+                font-size: 3.8pt;
                 font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
                 font-weight: 600;
                 color: #222222;
@@ -332,10 +433,116 @@ export default function BatchQRPrintModal({ model, onClose }) {
                 -webkit-box-orient: vertical;
                 overflow: hidden;
               }
+              @media screen {
+                body {
+                  background: #f3f4f6;
+                  padding: 12px;
+                  display: flex;
+                  flex-direction: column;
+                  align-items: center;
+                  gap: 10px;
+                }
+                .no-print {
+                  width: 100%;
+                  max-width: 480px;
+                  background: #ffffff;
+                  border: 1px solid #d1d5db;
+                  border-radius: 8px;
+                  padding: 10px 12px;
+                  font-size: 12px;
+                  line-height: 1.4;
+                  display: flex;
+                  align-items: center;
+                  justify-content: space-between;
+                  gap: 8px;
+                  box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+                }
+                .no-print-title {
+                  font-weight: 800;
+                  color: #111827;
+                }
+                .no-print-sub {
+                  font-size: 11px;
+                  color: #4b5563;
+                  margin-top: 2px;
+                }
+                .no-print-btn {
+                  background: #111827;
+                  color: #ffffff;
+                  border: none;
+                  border-radius: 6px;
+                  padding: 7px 12px;
+                  font-size: 12px;
+                  font-weight: 700;
+                  cursor: pointer;
+                  white-space: nowrap;
+                }
+                .print-sheet {
+                  display: flex;
+                  flex-direction: column;
+                  align-items: center;
+                  gap: 8px;
+                }
+                .label-slot {
+                  background: #ffffff;
+                  border: 0.3mm dashed #9ca3af;
+                  border-radius: 1.2mm;
+                  box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+                }
+              }
+              @media print {
+                .no-print {
+                  display: none !important;
+                }
+                html, body {
+                  width: ${pageW}mm !important;
+                  margin: 0 !important;
+                  padding: 0 !important;
+                  font-size: 0 !important;
+                  line-height: 0 !important;
+                  background: #ffffff !important;
+                  display: block !important;
+                }
+                .print-sheet {
+                  display: block !important;
+                  width: ${pageW}mm !important;
+                  margin: 0 !important;
+                  padding: 0 !important;
+                }
+                .label-row {
+                  width: ${pageW}mm !important;
+                  height: ${slotH}mm !important;
+                  margin: 0 !important;
+                  padding: 0 !important;
+                  display: flex !important;
+                  flex-direction: row !important;
+                  overflow: hidden !important;
+                  page-break-inside: avoid !important;
+                  break-inside: avoid !important;
+                  page-break-after: always !important;
+                  break-after: page !important;
+                }
+                .label-row:last-child {
+                  page-break-after: auto !important;
+                  break-after: auto !important;
+                }
+                .label-slot {
+                  border: none !important;
+                  box-shadow: none !important;
+                  border-radius: 0 !important;
+                }
+              }
             </style>
           </head>
           <body>
-            ${stickerHtmlBlocks.join('')}
+            <div class="no-print">
+              <div>
+                <div class="no-print-title">TSC Roll Ready • ${parsedQty} stickers (${rollSummary})</div>
+                <div class="no-print-sub">Dialog: Paper <b>${pageW}×${pageH}mm</b> • Margins <b>None</b> • Scale <b>100%</b> • Headers <b>Off</b></div>
+              </div>
+              <button type="button" class="no-print-btn" onclick="window.print()">Print Now</button>
+            </div>
+            <div class="print-sheet">${rowBlocks.join('')}</div>
             <script>
               window.onload = function() {
                 window.focus();
@@ -524,17 +731,33 @@ export default function BatchQRPrintModal({ model, onClose }) {
               />
             </div>
 
-            {/* Optional Advanced Batch Prefix / Start */}
-            <div>
-              <button
-                type="button"
-                onClick={() => setShowAdvanced((v) => !v)}
-                className="text-[11px] font-semibold text-gray-500 hover:text-gray-800"
-              >
-                {showAdvanced ? '▾ Hide Batch Options' : '▸ Customize Batch Prefix / Start Number'}
-              </button>
+            {/* Optional Advanced Batch Prefix / Start + Sticker Roll Alignment */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvanced((v) => !v)}
+                  className="text-[11px] font-semibold text-gray-500 hover:text-gray-800"
+                >
+                  {showAdvanced ? '▾ Hide Batch Options' : '▸ Customize Batch Prefix / Start Number'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowRollAlign((v) => !v)}
+                  className="text-[11px] font-bold text-emerald-700 hover:text-emerald-900"
+                >
+                  {showRollAlign
+                    ? '▾ Hide Roll Alignment'
+                    : `▸ Roll Alignment (${rollConfig.rollCols === 2 ? '2-UP' : '1-UP'}${
+                        rollConfig.offsetXMm || rollConfig.offsetYMm || rollConfig.scalePct !== 100 || rollConfig.rotate90
+                          ? ' • Custom'
+                          : ''
+                      })`}
+                </button>
+              </div>
+
               {showAdvanced && (
-                <div className="grid grid-cols-2 gap-2 mt-2">
+                <div className="grid grid-cols-2 gap-2 pt-1">
                   <div>
                     <label className="block text-[11px] font-bold text-gray-600 mb-1">Batch Prefix</label>
                     <input
@@ -558,22 +781,122 @@ export default function BatchQRPrintModal({ model, onClose }) {
                   </div>
                 </div>
               )}
+
+              {showRollAlign && (
+                <div className="bg-white border border-gray-200 rounded-lg p-3 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-gray-700 text-[11px]">TSC 50×25mm Roll Format:</span>
+                    <div className="inline-flex rounded-lg border border-gray-300 overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => updateRollConfig({ rollCols: 1 })}
+                        className={`px-2.5 py-1 text-[11px] font-bold ${
+                          rollConfig.rollCols === 1 ? 'bg-gray-900 text-white' : 'bg-white text-gray-700 hover:bg-gray-50'
+                        }`}
+                      >
+                        1 Sticker / Row (50×25)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updateRollConfig({ rollCols: 2 })}
+                        className={`px-2.5 py-1 text-[11px] font-bold border-l border-gray-300 ${
+                          rollConfig.rollCols === 2 ? 'bg-gray-900 text-white' : 'bg-white text-gray-700 hover:bg-gray-50'
+                        }`}
+                      >
+                        2 Stickers / Row (2-UP)
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className={`grid gap-2 ${rollConfig.rollCols === 2 ? 'grid-cols-4' : 'grid-cols-3'}`}>
+                    <div>
+                      <label className="block text-[10px] font-bold text-gray-600 mb-0.5">Left/Right (mm)</label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        min={-10}
+                        max={10}
+                        value={rollConfig.offsetXMm}
+                        onChange={(e) => updateRollConfig({ offsetXMm: e.target.value === '' ? 0 : e.target.value })}
+                        className="input-field text-xs font-mono py-1 px-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-gray-600 mb-0.5">Up/Down (mm)</label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        min={-8}
+                        max={8}
+                        value={rollConfig.offsetYMm}
+                        onChange={(e) => updateRollConfig({ offsetYMm: e.target.value === '' ? 0 : e.target.value })}
+                        className="input-field text-xs font-mono py-1 px-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-gray-600 mb-0.5">Scale (%)</label>
+                      <input
+                        type="number"
+                        step="2"
+                        min={75}
+                        max={110}
+                        value={rollConfig.scalePct}
+                        onChange={(e) => updateRollConfig({ scalePct: e.target.value === '' ? 100 : e.target.value })}
+                        className="input-field text-xs font-mono py-1 px-2"
+                      />
+                    </div>
+                    {rollConfig.rollCols === 2 && (
+                      <div>
+                        <label className="block text-[10px] font-bold text-gray-600 mb-0.5">Center Gap (mm)</label>
+                        <input
+                          type="number"
+                          step="0.5"
+                          min={0}
+                          max={15}
+                          value={rollConfig.centerGapMm}
+                          onChange={(e) => updateRollConfig({ centerGapMm: e.target.value === '' ? 2 : e.target.value })}
+                          className="input-field text-xs font-mono py-1 px-2"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between pt-1">
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-gray-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={rollConfig.rotate90}
+                        onChange={(e) => updateRollConfig({ rotate90: e.target.checked })}
+                        className="rounded border-gray-300"
+                      />
+                      Rotate 90° (agar roll sideways print ho raha ho)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => updateRollConfig(DEFAULT_ROLL_CONFIG)}
+                      className="text-[11px] font-bold text-gray-500 hover:text-gray-900 underline"
+                    >
+                      Reset
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
           {/* 50x25mm Live Sticker Preview */}
           <div>
             <div className="text-[11px] font-bold uppercase tracking-wider text-gray-500 mb-1.5 text-center">
-              Sticker #1 Preview (50×25 mm)
+              Sticker #1 Preview (50×25 mm{rollMetrics.rollCols === 2 ? ` • 2-UP ${rollMetrics.pageW}×${rollMetrics.pageH} mm` : ''})
             </div>
             <div
-              className="mx-auto bg-white border-2 border-black rounded-lg p-2.5 flex flex-row items-center gap-3 shadow-sm overflow-hidden"
+              className="mx-auto bg-white border-2 border-black rounded-lg p-3 flex flex-row items-center gap-3 shadow-sm overflow-hidden"
               style={{ width: '340px', maxWidth: '100%', height: '170px', aspectRatio: '2 / 1' }}
             >
               <div className="shrink-0 flex items-center justify-center bg-white">
                 <QRCodeSVG
                   value={previewPayload}
-                  size={134}
+                  size={122}
                   level="M"
                   includeMargin={false}
                   bgColor="#FFFFFF"
@@ -610,6 +933,9 @@ export default function BatchQRPrintModal({ model, onClose }) {
                 </div>
               </div>
             </div>
+            <p className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mt-2 text-center font-medium">
+              Print Dialog me: <b>Paper Size = {rollMetrics.pageW}×{rollMetrics.pageH} mm</b>, <b>Margins = None</b>, <b>Scale = 100%</b>, aur <b>Headers/Footers = Off</b> rakhein.
+            </p>
           </div>
 
           {/* Actions */}
