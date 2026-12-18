@@ -107,13 +107,52 @@ function fitTextLines(text, maxWidthPt, fontSize, maxLines = 1, isCourier = fals
 
 function buildStickerContentOps({ qrPayload, brand, modelName, modelCode, serial }) {
   const ops = [];
-  const cardW = mm(46.4);
-  const cardH = mm(21.6);
+  const cardW = mm(22.4);
+  const cardH = mm(46.8);
+  const innerX = mm(0.6);
+  const innerW = cardW - mm(1.2);
 
-  // Left QR block (18.2mm square, centered vertically inside 21.6mm height)
-  const qrSize = mm(18.2);
-  const qrX = mm(1.2);
-  const qrY = (cardH - qrSize) / 2;
+  const drawCenteredText = (text, fontRef, fontSize, yPt, isCourier = false) => {
+    const w = measureTextPt(text, fontSize, isCourier);
+    const x = Math.max(innerX, (cardW - w) / 2);
+    ops.push(`BT ${fontRef} ${fmt(fontSize)} Tf ${fmt(x)} ${fmt(yPt)} Td (${escapePdfText(text)}) Tj ET`);
+  };
+
+  // 1. Brand header (top) + crisp hairline rule
+  const brandUpper = toAscii(brand).toUpperCase();
+  let brandFont = 5.4;
+  while (brandFont > 4.0 && measureTextPt(brandUpper, brandFont, false) > innerW) {
+    brandFont -= 0.3;
+  }
+  const brandLine = fitTextLines(brandUpper, innerW, brandFont, 1, false)[0] || '';
+  if (brandLine) {
+    drawCenteredText(brandLine, '/F1', brandFont, mm(43.2), false);
+  }
+  ops.push('0 G 0.65 w');
+  ops.push(`${fmt(innerX)} ${fmt(mm(41.8))} m ${fmt(innerX + innerW)} ${fmt(mm(41.8))} l S`);
+
+  // 2. Model name (up to 3 centered lines) + optional concise model code
+  const nameUpper = toAscii(modelName).toUpperCase();
+  const codeUpper = toAscii(modelCode).toUpperCase();
+  const modelFont = 5.8;
+  const modelLines = fitTextLines(nameUpper || codeUpper, innerW, modelFont, 3, false);
+  const lineStartY = modelLines.length >= 3 ? mm(38.6) : modelLines.length === 2 ? mm(37.8) : mm(36.4);
+  const lineStep = mm(2.55);
+  for (let i = 0; i < modelLines.length; i++) {
+    drawCenteredText(modelLines[i], '/F1', modelFont, lineStartY - i * lineStep, false);
+  }
+
+  const showSeparateCode = codeUpper && codeUpper !== nameUpper;
+  if (showSeparateCode) {
+    const codeText = fitTextLines(codeUpper, innerW, 4.7, 1, true)[0];
+    const codeY = lineStartY - Math.max(0, modelLines.length - 1) * lineStep - mm(2.6);
+    drawCenteredText(codeText, '/F2', 4.7, codeY, true);
+  }
+
+  // 3. Center QR block (19.6mm square with clean L/R quiet zone)
+  const qrSize = mm(19.6);
+  const qrX = (cardW - qrSize) / 2;
+  const qrY = mm(9.2);
 
   const qr = QRCode.create(qrPayload, { errorCorrectionLevel: 'M' });
   const modCount = qr.modules.size;
@@ -131,55 +170,22 @@ function buildStickerContentOps({ qrPayload, brand, modelName, modelCode, serial
     }
   }
 
-  // Right info column (24.4mm wide)
-  const infoX = mm(20.8);
-  const infoW = cardW - infoX - mm(1.2);
-
-  // 1. Brand header (top) + crisp hairline rule
-  const brandUpper = toAscii(brand).toUpperCase();
-  const brandFont = measureTextPt(brandUpper, 5.4, false) > infoW ? 4.7 : 5.4;
-  const brandLine = fitTextLines(brandUpper, infoW, brandFont, 1, false)[0] || '';
-  if (brandLine) {
-    ops.push(`BT /F1 ${fmt(brandFont)} Tf ${fmt(infoX)} ${fmt(mm(18.0))} Td (${escapePdfText(brandLine)}) Tj ET`);
-  }
-  ops.push('0 G 0.65 w');
-  ops.push(`${fmt(infoX)} ${fmt(mm(16.7))} m ${fmt(infoX + infoW)} ${fmt(mm(16.7))} l S`);
-
-  // 2. Model name (max 2 lines) + optional concise model code
-  const nameUpper = toAscii(modelName).toUpperCase();
-  const codeUpper = toAscii(modelCode).toUpperCase();
-  const modelLines = fitTextLines(nameUpper || codeUpper, infoW, 6.8, 2, false);
-  const line1Y = modelLines.length >= 2 ? mm(13.6) : mm(12.8);
-  if (modelLines[0]) {
-    ops.push(`BT /F1 6.8 Tf ${fmt(infoX)} ${fmt(line1Y)} Td (${escapePdfText(modelLines[0])}) Tj ET`);
-  }
-  if (modelLines[1]) {
-    ops.push(`BT /F1 6.8 Tf ${fmt(infoX)} ${fmt(mm(10.8))} Td (${escapePdfText(modelLines[1])}) Tj ET`);
-  }
-
-  const showSeparateCode = codeUpper && codeUpper !== nameUpper;
-  if (showSeparateCode) {
-    const codeText = fitTextLines(codeUpper, infoW, 5.1, 1, true)[0];
-    const codeY = modelLines.length >= 2 ? mm(7.8) : mm(9.1);
-    ops.push(`BT /F2 5.1 Tf ${fmt(infoX)} ${fmt(codeY)} Td (${escapePdfText(codeText)}) Tj ET`);
-  }
-
-  // 3. Unique Serial box at bottom
-  const boxX = infoX;
-  const boxY = mm(1.3);
-  const boxW = infoW;
-  const boxH = mm(4.7);
+  // 4. Unique Serial box at bottom
+  const boxX = innerX;
+  const boxY = mm(1.2);
+  const boxW = innerW;
+  const boxH = mm(5.4);
   ops.push('0 G 0.8 w');
   ops.push(`${fmt(boxX)} ${fmt(boxY)} ${fmt(boxW)} ${fmt(boxH)} re S`);
 
   const serialLabel = `SN: ${toAscii(serial)}`;
-  let snFont = 5.8;
-  while (snFont > 4.2 && measureTextPt(serialLabel, snFont, true) > boxW - mm(1.6)) {
-    snFont -= 0.3;
+  let snFont = 5.2;
+  while (snFont > 3.8 && measureTextPt(serialLabel, snFont, true) > boxW - mm(1.2)) {
+    snFont -= 0.25;
   }
-  const fittedSerial = fitTextLines(serialLabel, boxW - mm(1.2), snFont, 1, true)[0] || serialLabel;
+  const fittedSerial = fitTextLines(serialLabel, boxW - mm(1.0), snFont, 1, true)[0] || serialLabel;
   const snW = measureTextPt(fittedSerial, snFont, true);
-  const snX = boxX + Math.max(mm(0.5), (boxW - snW) / 2);
+  const snX = boxX + Math.max(mm(0.4), (boxW - snW) / 2);
   const snY = boxY + (boxH - snFont * 0.62) / 2;
   ops.push(`BT /F2 ${fmt(snFont)} Tf ${fmt(snX)} ${fmt(snY)} Td (${escapePdfText(fittedSerial)}) Tj ET`);
 
@@ -211,7 +217,7 @@ function buildSlotMatrix({ colIdx, rollMetrics }) {
 }
 
 /**
- * Generates an exact-millimeter multi-page PDF Uint8Array for 50x25mm thermal rolls.
+ * Generates an exact-millimeter multi-page PDF Uint8Array for 25x50mm portrait thermal rolls.
  * Eliminates browser headers (<title>), footers (about:blank), and HTML margin drift.
  */
 export function buildBatchStickerPdf({ stickers, rollMetrics }) {
