@@ -8,7 +8,7 @@ import { buildBatchStickerPdf } from '@/lib/stickerPdf';
 
 const MAX_BATCH_QTY = 500;
 const BRAND_CACHE_PREFIX = 'jospo_qr_brand_';
-const ROLL_CONFIG_KEY = 'jospo_tsc_50x25_config_v3';
+const ROLL_CONFIG_KEY = 'jospo_tsc_50x25_config_v4';
 
 const DEFAULT_ROLL_CONFIG = {
   rollCols: 1, // 1 = 1-UP (50mm wide x 25mm tall), 2 = 2-UP (2 stickers side-by-side)
@@ -16,19 +16,12 @@ const DEFAULT_ROLL_CONFIG = {
   offsetXMm: 0,
   offsetYMm: 0,
   scalePct: 100,
-  rotationDeg: 0, // Default 0deg -> 50mm wide x 25mm tall
 };
 
 function clampNumber(val, min, max, fallback) {
   const n = Number(val);
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, n));
-}
-
-function normalizeRotationDeg(val) {
-  const n = Number(val);
-  if (n === 0 || n === 180 || n === -90 || n === 90) return n;
-  return 0;
 }
 
 function normalizeRollConfig(raw) {
@@ -39,53 +32,31 @@ function normalizeRollConfig(raw) {
     offsetXMm: clampNumber(cfg.offsetXMm, -10, 10, 0),
     offsetYMm: clampNumber(cfg.offsetYMm, -8, 8, 0),
     scalePct: clampNumber(cfg.scalePct, 75, 110, 100),
-    rotationDeg: normalizeRotationDeg(cfg.rotationDeg),
   };
 }
 
 /**
- * Computes physical slot, safe printable card, and @page dimensions for 50mm wide x 25mm tall TSC rolls.
- * 0/180 keep 50x25mm page dimensions; 90/-90 rotate onto 25x50mm if driver prints sideways in Portrait.
+ * Computes physical slot, safe centered printable card (44x20.6mm), and @page dimensions
+ * for 50mm wide x 25mm tall TSC rolls with generous edge margins on all 4 sides.
  */
 function computeRollMetrics(rawConfig) {
   const cfg = normalizeRollConfig(rawConfig);
-  const isSideways = cfg.rotationDeg === 90 || cfg.rotationDeg === -90;
-  const cardW = 46.8;
-  const cardH = 22.0;
-  const slotW = isSideways ? 25 : 50;
-  const slotH = isSideways ? 49 : 24.2; // 0.8-1mm cushion stops Chromium blank overflow pages
+  const cardW = 44.0;
+  const cardH = 20.6;
+  const slotW = 50;
+  const slotH = 24.2; // 0.8mm safety cushion below 25mm prevents extra blank labels
   const pageW = cfg.rollCols === 2 ? Number((slotW * 2 + cfg.centerGapMm).toFixed(2)) : slotW;
-  const pageH = isSideways ? 50 : 25;
+  const pageH = 25;
   const scaleFactor = Number((cfg.scalePct / 100).toFixed(3));
   const scaledW = cardW * scaleFactor;
   const scaledH = cardH * scaleFactor;
 
-  let stickerLeftMm;
-  let stickerTopMm;
-  const transformParts = [];
-
-  if (cfg.rotationDeg === 180) {
-    stickerLeftMm = Number(((slotW + scaledW) / 2 + cfg.offsetXMm).toFixed(2));
-    stickerTopMm = Number(((slotH + scaledH) / 2 + cfg.offsetYMm).toFixed(2));
-    transformParts.push('rotate(180deg)');
-  } else if (cfg.rotationDeg === 90) {
-    stickerLeftMm = Number(((slotW + scaledH) / 2 + cfg.offsetXMm).toFixed(2));
-    stickerTopMm = Number(((slotH - scaledW) / 2 + cfg.offsetYMm).toFixed(2));
-    transformParts.push('rotate(90deg)');
-  } else if (cfg.rotationDeg === -90) {
-    stickerLeftMm = Number(((slotW - scaledH) / 2 + cfg.offsetXMm).toFixed(2));
-    stickerTopMm = Number(((slotH + scaledW) / 2 + cfg.offsetYMm).toFixed(2));
-    transformParts.push('rotate(-90deg)');
-  } else {
-    stickerLeftMm = Number(((slotW - scaledW) / 2 + cfg.offsetXMm).toFixed(2));
-    stickerTopMm = Number(((slotH - scaledH) / 2 + cfg.offsetYMm).toFixed(2));
-  }
-
-  if (scaleFactor !== 1) transformParts.push(`scale(${scaleFactor})`);
+  const stickerLeftMm = Number(((slotW - scaledW) / 2 + cfg.offsetXMm).toFixed(2));
+  const stickerTopMm = Number(((slotH - scaledH) / 2 + cfg.offsetYMm).toFixed(2));
+  const transformCss = scaleFactor !== 1 ? `scale(${scaleFactor})` : '';
 
   return {
     ...cfg,
-    isSideways,
     cardW,
     cardH,
     slotW,
@@ -94,7 +65,7 @@ function computeRollMetrics(rawConfig) {
     pageH,
     stickerLeftMm,
     stickerTopMm,
-    transformCss: transformParts.join(' '),
+    transformCss,
     rollSummary: `${cfg.rollCols === 2 ? '2-UP ' : ''}${pageW}x${pageH}mm`,
   };
 }
@@ -416,7 +387,7 @@ export default function BatchQRPrintModal({ model, onClose }) {
         rollCols === 2 ? centerGapMm : 0
       }mm;overflow:hidden;page-break-inside:avoid;break-inside:avoid;page-break-after:always;break-after:page;}.label-row:last-child{page-break-after:auto;break-after:auto;}.label-slot{position:relative;width:${slotW}mm;height:${slotH}mm;flex-shrink:0;overflow:hidden;}.sticker{position:absolute;left:${stickerLeftMm}mm;top:${stickerTopMm}mm;width:${CARD_W}mm;height:${CARD_H}mm;transform-origin:top left;${
         transformCss ? `transform:${transformCss};` : ''
-      }padding:0.8mm 1.0mm;display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:1.5mm;background:#ffffff;overflow:hidden;}.qr-col{width:18.6mm;height:18.6mm;flex-shrink:0;display:flex;align-items:center;justify-content:center;}.qr-col svg{width:18.4mm;height:18.4mm;display:block;}.info-col{flex:1;min-width:0;height:20mm;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;text-align:left;}.top-row{border-bottom:0.28mm solid #000000;padding-bottom:0.45mm;}.brand-tag{display:block;font-size:5.3pt;font-weight:900;letter-spacing:0.15px;line-height:1.1;text-transform:uppercase;color:#000000;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}.model-block{display:flex;flex-direction:column;gap:0.4mm;}.model-name{font-size:6.6pt;font-weight:900;line-height:1.08;text-transform:uppercase;color:#000000;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;}.model-code{font-size:5pt;font-weight:700;line-height:1.1;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#000000;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}.serial-box{font-size:5.6pt;font-weight:900;line-height:1.15;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;border:0.32mm solid #000000;padding:0.45mm 0.6mm;border-radius:0.6mm;text-align:center;letter-spacing:0.1px;background:#ffffff;color:#000000;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}</style></head><body>${rowBlocks.join(
+      }padding:0.7mm 0.8mm;display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:1.4mm;background:#ffffff;overflow:hidden;}.qr-col{width:17.8mm;height:17.8mm;flex-shrink:0;display:flex;align-items:center;justify-content:center;}.qr-col svg{width:17.6mm;height:17.6mm;display:block;}.info-col{flex:1;min-width:0;height:19mm;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;text-align:left;}.top-row{border-bottom:0.28mm solid #000000;padding-bottom:0.45mm;}.brand-tag{display:block;font-size:5.1pt;font-weight:900;letter-spacing:0.15px;line-height:1.1;text-transform:uppercase;color:#000000;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}.model-block{display:flex;flex-direction:column;gap:0.35mm;}.model-name{font-size:6.3pt;font-weight:900;line-height:1.08;text-transform:uppercase;color:#000000;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;}.model-code{font-size:4.8pt;font-weight:700;line-height:1.1;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#000000;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}.serial-box{font-size:5.3pt;font-weight:900;line-height:1.15;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;border:0.32mm solid #000000;padding:0.45mm 0.55mm;border-radius:0.55mm;text-align:center;letter-spacing:0.1px;background:#ffffff;color:#000000;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}</style></head><body>${rowBlocks.join(
         ''
       )}</body></html>`);
       doc.close();
@@ -595,8 +566,8 @@ export default function BatchQRPrintModal({ model, onClose }) {
                 >
                   {showRollAlign
                     ? '▾ Hide Roll Alignment'
-                    : `▸ Roll Alignment (${rollMetrics.rollCols === 2 ? '2-UP' : '1-UP'} • ${rollMetrics.rotationDeg}°${
-                        rollMetrics.offsetXMm || rollMetrics.offsetYMm || rollMetrics.scalePct !== 100 ? ' • Offset' : ''
+                    : `▸ Roll Alignment (${rollMetrics.rollCols === 2 ? '2-UP' : '1-UP'}${
+                        rollMetrics.offsetXMm || rollMetrics.offsetYMm || rollMetrics.scalePct !== 100 ? ' • Adjusted' : ''
                       })`}
                 </button>
               </div>
@@ -708,7 +679,7 @@ export default function BatchQRPrintModal({ model, onClose }) {
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <span className="text-[11px] font-semibold text-gray-700">
-                      Orientation: <b className="text-gray-900">{rollMetrics.rotationDeg}°</b> ({rollMetrics.pageW}×{rollMetrics.pageH}mm)
+                      Roll Sheet: <b className="text-gray-900">{rollMetrics.pageW}×{rollMetrics.pageH}mm</b> (Safe margin fitted)
                     </span>
                     <button
                       type="button"
@@ -725,103 +696,48 @@ export default function BatchQRPrintModal({ model, onClose }) {
 
           {/* 50x25mm Live Sticker Preview */}
           <div>
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500">
-                Preview ({rollMetrics.pageW}×{rollMetrics.pageH} mm{rollMetrics.rollCols === 2 ? ' • 2-UP' : ''})
-              </span>
-              <div className="inline-flex rounded-lg border border-gray-300 overflow-hidden bg-white">
-                {[
-                  { deg: 0, label: '0° (50×25)' },
-                  { deg: 180, label: '180° Flip' },
-                  { deg: 90, label: '↻ 90°' },
-                  { deg: -90, label: '↺ -90°' },
-                ].map((opt, idx) => (
-                  <button
-                    key={opt.deg}
-                    type="button"
-                    onClick={() => updateRollConfig({ rotationDeg: opt.deg })}
-                    className={`px-2 py-0.5 text-[10px] font-bold transition-colors ${idx > 0 ? 'border-l border-gray-300' : ''} ${
-                      rollMetrics.rotationDeg === opt.deg
-                        ? 'bg-gray-900 text-white'
-                        : 'bg-white text-gray-700 hover:bg-gray-100'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
+            <div className="text-[11px] font-bold uppercase tracking-wider text-gray-500 mb-2 text-center">
+              Sticker #1 Preview ({rollMetrics.pageW}×{rollMetrics.pageH} mm{rollMetrics.rollCols === 2 ? ' • 2-UP' : ''})
             </div>
 
             {(() => {
               const showCode =
                 model.code && model.code.trim().toUpperCase() !== (model.name || '').trim().toUpperCase();
-              const isRotatedView = rollMetrics.rotationDeg !== 0;
-              const innerStyle =
-                rollMetrics.rotationDeg === 0
-                  ? { width: '100%', height: '100%' }
-                  : rollMetrics.rotationDeg === 180
-                    ? {
-                        position: 'absolute',
-                        width: '300px',
-                        height: '142px',
-                        left: '310px',
-                        top: '151px',
-                        transformOrigin: 'top left',
-                        transform: 'rotate(180deg)',
-                      }
-                    : {
-                        position: 'absolute',
-                        width: '300px',
-                        height: '142px',
-                        left: rollMetrics.rotationDeg === 90 ? '151px' : '9px',
-                        top: rollMetrics.rotationDeg === 90 ? '10px' : '310px',
-                        transformOrigin: 'top left',
-                        transform: `rotate(${rollMetrics.rotationDeg}deg)`,
-                      };
 
               return (
                 <div
-                  className="mx-auto bg-white border-2 border-black rounded-lg relative shadow-sm overflow-hidden"
-                  style={
-                    rollMetrics.isSideways
-                      ? { width: '160px', height: '320px' }
-                      : { width: '320px', maxWidth: '100%', height: '160px' }
-                  }
+                  className="mx-auto bg-white border-2 border-black rounded-lg p-3.5 flex flex-row items-center gap-3 shadow-sm overflow-hidden"
+                  style={{ width: '320px', maxWidth: '100%', height: '160px', aspectRatio: '2 / 1' }}
                 >
-                  <div
-                    className={`flex flex-row items-center gap-2.5 bg-white ${isRotatedView ? 'p-2' : 'p-2.5'}`}
-                    style={innerStyle}
-                  >
-                    <div className="shrink-0 flex items-center justify-center bg-white">
-                      <QRCodeSVG
-                        value={previewPayload}
-                        size={116}
-                        level="M"
-                        includeMargin={false}
-                        bgColor="#FFFFFF"
-                        fgColor="#000000"
-                      />
+                  <div className="shrink-0 flex items-center justify-center bg-white">
+                    <QRCodeSVG
+                      value={previewPayload}
+                      size={112}
+                      level="M"
+                      includeMargin={false}
+                      bgColor="#FFFFFF"
+                      fgColor="#000000"
+                    />
+                  </div>
+
+                  <div className="flex-1 min-w-0 h-full flex flex-col justify-between py-0.5 text-left">
+                    <div className="border-b border-black pb-0.5">
+                      <span className="block text-[8.5px] font-black tracking-wide uppercase truncate text-black">
+                        {effectiveBrandHeader}
+                      </span>
                     </div>
 
-                    <div className="flex-1 min-w-0 h-full flex flex-col justify-between py-0.5 text-left">
-                      <div className="border-b border-black pb-0.5">
-                        <span className="block text-[8.5px] font-black tracking-wide uppercase truncate text-black">
-                          {effectiveBrandHeader}
-                        </span>
+                    <div className="space-y-0.5">
+                      <div className="text-[10.5px] font-black uppercase leading-tight text-black line-clamp-2">
+                        {model.name}
                       </div>
+                      {showCode && (
+                        <div className="text-[8px] font-mono font-bold text-black truncate">{model.code}</div>
+                      )}
+                    </div>
 
-                      <div className="space-y-0.5">
-                        <div className="text-[10.5px] font-black uppercase leading-tight text-black line-clamp-2">
-                          {model.name}
-                        </div>
-                        {showCode && (
-                          <div className="text-[8px] font-mono font-bold text-black truncate">{model.code}</div>
-                        )}
-                      </div>
-
-                      <div className="text-[8.5px] font-mono font-black border border-black rounded px-1 py-0.5 text-center text-black truncate">
-                        SN: {firstSerial}
-                      </div>
+                    <div className="text-[8.5px] font-mono font-black border border-black rounded px-1 py-0.5 text-center text-black truncate">
+                      SN: {firstSerial}
                     </div>
                   </div>
                 </div>
@@ -831,7 +747,7 @@ export default function BatchQRPrintModal({ model, onClose }) {
               QR: {previewPayload}
             </div>
             <p className="text-[10px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 mt-1.5 text-center font-medium">
-              Print Dialog me: <b>Paper = {rollMetrics.pageW}×{rollMetrics.pageH} mm</b>, <b>Scale = 100%</b> • Agar printer Portrait (`25×50`) me sideways print kare to <b>↻ 90°</b> ya <b>↺ -90°</b> use karein.
+              Print Dialog me: <b>Paper Size = {rollMetrics.pageW}×{rollMetrics.pageH} mm</b> • <b>Margins = None</b> • <b>Scale = 100% / Actual Size</b> rakhein.
             </p>
           </div>
 

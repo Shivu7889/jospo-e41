@@ -141,81 +141,63 @@ function appendSerialBoxOps(ops, serial, boxX, boxY, boxW, boxH, startFont) {
 
 function buildWideStickerOps({ qrPayload, brand, modelName, modelCode, serial }) {
   const ops = [];
-  const cardW = mm(46.8);
-  const cardH = mm(22.0);
+  const cardW = mm(44.0);
+  const cardH = mm(20.6);
 
-  // Left crisp QR block (18.6mm square centered vertically)
-  const qrSize = mm(18.6);
-  appendQrOps(ops, qrPayload, mm(1.1), (cardH - qrSize) / 2, qrSize);
+  // Left crisp QR block (17.8mm square with generous outer quiet margin)
+  const qrSize = mm(17.8);
+  appendQrOps(ops, qrPayload, mm(0.6), (cardH - qrSize) / 2, qrSize);
 
-  // Right info column (24.6mm wide)
-  const infoX = mm(21.2);
-  const infoW = cardW - infoX - mm(1.0);
+  // Right info column (23.2mm wide)
+  const infoX = mm(20.0);
+  const infoW = cardW - infoX - mm(0.8);
 
   // 1. Brand header (top) + divider line
   const brandUpper = toAscii(brand).toUpperCase();
-  let brandFont = 5.6;
-  while (brandFont > 4.2 && measureTextPt(brandUpper, brandFont, false) > infoW) {
+  let brandFont = 5.3;
+  while (brandFont > 4.0 && measureTextPt(brandUpper, brandFont, false) > infoW) {
     brandFont -= 0.3;
   }
   const brandLine = fitTextLines(brandUpper, infoW, brandFont, 1, false)[0] || '';
   if (brandLine) {
-    ops.push(`BT /F1 ${fmt(brandFont)} Tf ${fmt(infoX)} ${fmt(mm(18.3))} Td (${escapePdfText(brandLine)}) Tj ET`);
+    ops.push(`BT /F1 ${fmt(brandFont)} Tf ${fmt(infoX)} ${fmt(mm(17.3))} Td (${escapePdfText(brandLine)}) Tj ET`);
   }
   ops.push('0 G 0.7 w');
-  ops.push(`${fmt(infoX)} ${fmt(mm(17.0))} m ${fmt(infoX + infoW)} ${fmt(mm(17.0))} l S`);
+  ops.push(`${fmt(infoX)} ${fmt(mm(16.0))} m ${fmt(infoX + infoW)} ${fmt(mm(16.0))} l S`);
 
   // 2. Model name (max 2 lines) + optional concise model code
   const nameUpper = toAscii(modelName).toUpperCase();
   const codeUpper = toAscii(modelCode).toUpperCase();
-  const modelLines = fitTextLines(nameUpper || codeUpper, infoW, 6.8, 2, false);
-  const line1Y = modelLines.length >= 2 ? mm(13.9) : mm(13.0);
+  const modelLines = fitTextLines(nameUpper || codeUpper, infoW, 6.4, 2, false);
+  const line1Y = modelLines.length >= 2 ? mm(13.0) : mm(12.2);
   if (modelLines[0]) {
-    ops.push(`BT /F1 6.8 Tf ${fmt(infoX)} ${fmt(line1Y)} Td (${escapePdfText(modelLines[0])}) Tj ET`);
+    ops.push(`BT /F1 6.4 Tf ${fmt(infoX)} ${fmt(line1Y)} Td (${escapePdfText(modelLines[0])}) Tj ET`);
   }
   if (modelLines[1]) {
-    ops.push(`BT /F1 6.8 Tf ${fmt(infoX)} ${fmt(mm(11.1))} Td (${escapePdfText(modelLines[1])}) Tj ET`);
+    ops.push(`BT /F1 6.4 Tf ${fmt(infoX)} ${fmt(mm(10.3))} Td (${escapePdfText(modelLines[1])}) Tj ET`);
   }
 
   const showSeparateCode = codeUpper && codeUpper !== nameUpper;
   if (showSeparateCode) {
-    const codeText = fitTextLines(codeUpper, infoW, 5.2, 1, true)[0];
-    const codeY = modelLines.length >= 2 ? mm(8.1) : mm(9.4);
-    ops.push(`BT /F2 5.2 Tf ${fmt(infoX)} ${fmt(codeY)} Td (${escapePdfText(codeText)}) Tj ET`);
+    const codeText = fitTextLines(codeUpper, infoW, 4.9, 1, true)[0];
+    const codeY = modelLines.length >= 2 ? mm(7.4) : mm(8.7);
+    ops.push(`BT /F2 4.9 Tf ${fmt(infoX)} ${fmt(codeY)} Td (${escapePdfText(codeText)}) Tj ET`);
   }
 
   // 3. Unique Serial box at bottom
-  appendSerialBoxOps(ops, serial, infoX, mm(1.2), infoW, mm(4.9), 5.8);
+  appendSerialBoxOps(ops, serial, infoX, mm(1.0), infoW, mm(4.7), 5.4);
 
   return ops.join('\n');
 }
 
 function buildSlotMatrix({ colIdx, rollMetrics }) {
-  const { slotW, centerGapMm, pageH, cardW, cardH, offsetXMm, offsetYMm, scalePct, rotationDeg } = rollMetrics;
+  const { slotW, centerGapMm, pageH, cardW, cardH, offsetXMm, offsetYMm, scalePct } = rollMetrics;
   const slotX0 = colIdx * (slotW + centerGapMm);
   const cx = mm(slotX0 + slotW / 2 + offsetXMm);
   const cy = mm(pageH / 2 - offsetYMm);
   const s = scalePct / 100;
-  const wPt = mm(cardW);
-  const hPt = mm(cardH);
-
-  if (rotationDeg === 180) {
-    const e = cx + (s * wPt) / 2;
-    const f = cy + (s * hPt) / 2;
-    return [-s, 0, 0, -s, e, f].map(fmt).join(' ');
-  }
-  if (rotationDeg === 90) {
-    const e = cx - (s * hPt) / 2;
-    const f = cy + (s * wPt) / 2;
-    return [0, -s, s, 0, e, f].map(fmt).join(' ');
-  }
-  if (rotationDeg === -90) {
-    const e = cx + (s * hPt) / 2;
-    const f = cy - (s * wPt) / 2;
-    return [0, s, -s, 0, e, f].map(fmt).join(' ');
-  }
-  const e = cx - (s * wPt) / 2;
-  const f = cy - (s * hPt) / 2;
+  const e = cx - (s * mm(cardW)) / 2;
+  const f = cy - (s * mm(cardH)) / 2;
   return [s, 0, 0, s, e, f].map(fmt).join(' ');
 }
 
