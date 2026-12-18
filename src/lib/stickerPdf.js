@@ -105,10 +105,43 @@ function fitTextLines(text, maxWidthPt, fontSize, maxLines = 1, isCourier = fals
   return lines.slice(0, maxLines);
 }
 
-function buildStickerContentOps({ qrPayload, brand, modelName, modelCode, serial }) {
+function appendQrOps(ops, qrPayload, qrX, qrY, qrSize) {
+  const qr = QRCode.create(qrPayload, { errorCorrectionLevel: 'M' });
+  const modCount = qr.modules.size;
+  const modSize = qrSize / modCount;
+  const modDraw = modSize + 0.03; // prevent hairline white seams between adjacent modules
+
+  ops.push('0 g');
+  for (let row = 0; row < modCount; row++) {
+    for (let col = 0; col < modCount; col++) {
+      if (qr.modules.get(row, col)) {
+        const x = qrX + col * modSize;
+        const y = qrY + (modCount - 1 - row) * modSize;
+        ops.push(`${fmt(x)} ${fmt(y)} ${fmt(modDraw)} ${fmt(modDraw)} re f`);
+      }
+    }
+  }
+}
+
+function appendSerialBoxOps(ops, serial, boxX, boxY, boxW, boxH, startFont) {
+  ops.push('0 G 0.85 w');
+  ops.push(`${fmt(boxX)} ${fmt(boxY)} ${fmt(boxW)} ${fmt(boxH)} re S`);
+
+  const serialLabel = `SN: ${toAscii(serial)}`;
+  let snFont = startFont;
+  while (snFont > 3.8 && measureTextPt(serialLabel, snFont, true) > boxW - mm(1.2)) {
+    snFont -= 0.25;
+  }
+  const fittedSerial = fitTextLines(serialLabel, boxW - mm(1.0), snFont, 1, true)[0] || serialLabel;
+  const snW = measureTextPt(fittedSerial, snFont, true);
+  const snX = boxX + Math.max(mm(0.4), (boxW - snW) / 2);
+  const snY = boxY + (boxH - snFont * 0.62) / 2;
+  ops.push(`BT /F2 ${fmt(snFont)} Tf ${fmt(snX)} ${fmt(snY)} Td (${escapePdfText(fittedSerial)}) Tj ET`);
+}
+
+function buildPortraitCardOps({ qrPayload, brand, modelName, modelCode, serial }) {
   const ops = [];
   const cardW = mm(22.4);
-  const cardH = mm(46.8);
   const innerX = mm(0.6);
   const innerW = cardW - mm(1.2);
 
@@ -128,7 +161,7 @@ function buildStickerContentOps({ qrPayload, brand, modelName, modelCode, serial
   if (brandLine) {
     drawCenteredText(brandLine, '/F1', brandFont, mm(43.2), false);
   }
-  ops.push('0 G 0.65 w');
+  ops.push('0 G 0.7 w');
   ops.push(`${fmt(innerX)} ${fmt(mm(41.8))} m ${fmt(innerX + innerW)} ${fmt(mm(41.8))} l S`);
 
   // 2. Model name (up to 3 centered lines) + optional concise model code
@@ -151,45 +184,67 @@ function buildStickerContentOps({ qrPayload, brand, modelName, modelCode, serial
 
   // 3. Center QR block (19.6mm square with clean L/R quiet zone)
   const qrSize = mm(19.6);
-  const qrX = (cardW - qrSize) / 2;
-  const qrY = mm(9.2);
-
-  const qr = QRCode.create(qrPayload, { errorCorrectionLevel: 'M' });
-  const modCount = qr.modules.size;
-  const modSize = qrSize / modCount;
-  const modDraw = modSize + 0.03; // prevent hairline white seams between adjacent modules
-
-  ops.push('0 g');
-  for (let row = 0; row < modCount; row++) {
-    for (let col = 0; col < modCount; col++) {
-      if (qr.modules.get(row, col)) {
-        const x = qrX + col * modSize;
-        const y = qrY + (modCount - 1 - row) * modSize;
-        ops.push(`${fmt(x)} ${fmt(y)} ${fmt(modDraw)} ${fmt(modDraw)} re f`);
-      }
-    }
-  }
+  appendQrOps(ops, qrPayload, (cardW - qrSize) / 2, mm(9.2), qrSize);
 
   // 4. Unique Serial box at bottom
-  const boxX = innerX;
-  const boxY = mm(1.2);
-  const boxW = innerW;
-  const boxH = mm(5.4);
-  ops.push('0 G 0.8 w');
-  ops.push(`${fmt(boxX)} ${fmt(boxY)} ${fmt(boxW)} ${fmt(boxH)} re S`);
-
-  const serialLabel = `SN: ${toAscii(serial)}`;
-  let snFont = 5.2;
-  while (snFont > 3.8 && measureTextPt(serialLabel, snFont, true) > boxW - mm(1.2)) {
-    snFont -= 0.25;
-  }
-  const fittedSerial = fitTextLines(serialLabel, boxW - mm(1.0), snFont, 1, true)[0] || serialLabel;
-  const snW = measureTextPt(fittedSerial, snFont, true);
-  const snX = boxX + Math.max(mm(0.4), (boxW - snW) / 2);
-  const snY = boxY + (boxH - snFont * 0.62) / 2;
-  ops.push(`BT /F2 ${fmt(snFont)} Tf ${fmt(snX)} ${fmt(snY)} Td (${escapePdfText(fittedSerial)}) Tj ET`);
+  appendSerialBoxOps(ops, serial, innerX, mm(1.2), innerW, mm(5.4), 5.2);
 
   return ops.join('\n');
+}
+
+function buildRotatedWideCardOps({ qrPayload, brand, modelName, modelCode, serial }) {
+  const ops = [];
+  const cardW = mm(46.8);
+  const cardH = mm(22.0);
+
+  // Left crisp QR block (18.6mm square centered vertically)
+  const qrSize = mm(18.6);
+  appendQrOps(ops, qrPayload, mm(1.1), (cardH - qrSize) / 2, qrSize);
+
+  // Right info column (24.6mm wide)
+  const infoX = mm(21.2);
+  const infoW = cardW - infoX - mm(1.0);
+
+  // 1. Brand header (top) + divider line
+  const brandUpper = toAscii(brand).toUpperCase();
+  let brandFont = 5.6;
+  while (brandFont > 4.2 && measureTextPt(brandUpper, brandFont, false) > infoW) {
+    brandFont -= 0.3;
+  }
+  const brandLine = fitTextLines(brandUpper, infoW, brandFont, 1, false)[0] || '';
+  if (brandLine) {
+    ops.push(`BT /F1 ${fmt(brandFont)} Tf ${fmt(infoX)} ${fmt(mm(18.3))} Td (${escapePdfText(brandLine)}) Tj ET`);
+  }
+  ops.push('0 G 0.7 w');
+  ops.push(`${fmt(infoX)} ${fmt(mm(17.0))} m ${fmt(infoX + infoW)} ${fmt(mm(17.0))} l S`);
+
+  // 2. Model name (max 2 lines) + optional concise model code
+  const nameUpper = toAscii(modelName).toUpperCase();
+  const codeUpper = toAscii(modelCode).toUpperCase();
+  const modelLines = fitTextLines(nameUpper || codeUpper, infoW, 6.8, 2, false);
+  const line1Y = modelLines.length >= 2 ? mm(13.9) : mm(13.0);
+  if (modelLines[0]) {
+    ops.push(`BT /F1 6.8 Tf ${fmt(infoX)} ${fmt(line1Y)} Td (${escapePdfText(modelLines[0])}) Tj ET`);
+  }
+  if (modelLines[1]) {
+    ops.push(`BT /F1 6.8 Tf ${fmt(infoX)} ${fmt(mm(11.1))} Td (${escapePdfText(modelLines[1])}) Tj ET`);
+  }
+
+  const showSeparateCode = codeUpper && codeUpper !== nameUpper;
+  if (showSeparateCode) {
+    const codeText = fitTextLines(codeUpper, infoW, 5.2, 1, true)[0];
+    const codeY = modelLines.length >= 2 ? mm(8.1) : mm(9.4);
+    ops.push(`BT /F2 5.2 Tf ${fmt(infoX)} ${fmt(codeY)} Td (${escapePdfText(codeText)}) Tj ET`);
+  }
+
+  // 3. Unique Serial box at bottom
+  appendSerialBoxOps(ops, serial, infoX, mm(1.2), infoW, mm(4.9), 5.8);
+
+  return ops.join('\n');
+}
+
+function buildStickerContentOps(item, isRotated) {
+  return isRotated ? buildRotatedWideCardOps(item) : buildPortraitCardOps(item);
 }
 
 function buildSlotMatrix({ colIdx, rollMetrics }) {
@@ -248,7 +303,7 @@ export function buildBatchStickerPdf({ stickers, rollMetrics }) {
     const streamParts = [];
     for (let c = 0; c < rowItems.length; c++) {
       const ctm = buildSlotMatrix({ colIdx: c, rollMetrics });
-      streamParts.push(`q\n${ctm} cm\n${buildStickerContentOps(rowItems[c])}\nQ`);
+      streamParts.push(`q\n${ctm} cm\n${buildStickerContentOps(rowItems[c], rollMetrics.isRotated)}\nQ`);
     }
     const streamStr = streamParts.join('\n');
     const streamLen = encoder.encode(streamStr).length;
