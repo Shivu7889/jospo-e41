@@ -7,21 +7,27 @@ import { resolveModelBrandHeader, resolveModelBrandPrefix, normalizeBrandQrData 
 
 const MAX_BATCH_QTY = 500;
 const BRAND_CACHE_PREFIX = 'jospo_qr_brand_';
-const ROLL_CONFIG_KEY = 'jospo_tsc_50x25_config';
+const ROLL_CONFIG_KEY = 'jospo_tsc_50x25_config_v2';
 
 const DEFAULT_ROLL_CONFIG = {
-  rollCols: 1, // 1 = 1-UP (50x25mm), 2 = 2-UP (2 stickers side-by-side)
+  rollCols: 1, // 1 = 1-UP, 2 = 2-UP (2 stickers side-by-side)
   centerGapMm: 2,
   offsetXMm: 0,
   offsetYMm: 0,
   scalePct: 100,
-  rotate90: false,
+  rotationDeg: 90, // Default 90deg -> @page 25x50mm portrait prevents Chrome/TSC driver sideways alignment issues
 };
 
 function clampNumber(val, min, max, fallback) {
   const n = Number(val);
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, n));
+}
+
+function normalizeRotationDeg(val) {
+  const n = Number(val);
+  if (n === 0 || n === -90 || n === 90) return n;
+  return 90;
 }
 
 function normalizeRollConfig(raw) {
@@ -32,30 +38,50 @@ function normalizeRollConfig(raw) {
     offsetXMm: clampNumber(cfg.offsetXMm, -10, 10, 0),
     offsetYMm: clampNumber(cfg.offsetYMm, -8, 8, 0),
     scalePct: clampNumber(cfg.scalePct, 75, 110, 100),
-    rotate90: Boolean(cfg.rotate90),
+    rotationDeg: normalizeRotationDeg(cfg.rotationDeg),
   };
 }
 
 /**
  * Computes physical slot, safe printable card, and @page dimensions for 50x25mm TSC thermal rolls.
- * Leaves a 0.8-1.0mm page-height buffer so Chromium never overflows into extra blank labels.
+ * Uses positive top-left origin for 90deg/-90deg rotations and a 0.8-1.0mm page-height buffer
+ * so Chromium never overflows onto blank labels or clips negative coordinates.
  */
 function computeRollMetrics(rawConfig) {
   const cfg = normalizeRollConfig(rawConfig);
+  const isRotated = cfg.rotationDeg === 90 || cfg.rotationDeg === -90;
   const cardW = 46.4;
   const cardH = 21.6;
-  const slotW = cfg.rotate90 ? 25 : 50;
-  const slotH = cfg.rotate90 ? 49 : 24.2;
+  const slotW = isRotated ? 25 : 50;
+  const slotH = isRotated ? 49 : 24.2;
   const pageW = cfg.rollCols === 2 ? Number((slotW * 2 + cfg.centerGapMm).toFixed(2)) : slotW;
-  const pageH = cfg.rotate90 ? 50 : 25;
-  const stickerLeftMm = Number(((slotW - cardW) / 2 + cfg.offsetXMm).toFixed(2));
-  const stickerTopMm = Number(((slotH - cardH) / 2 + cfg.offsetYMm).toFixed(2));
+  const pageH = isRotated ? 50 : 25;
   const scaleFactor = Number((cfg.scalePct / 100).toFixed(3));
+  const scaledW = cardW * scaleFactor;
+  const scaledH = cardH * scaleFactor;
+
+  let stickerLeftMm;
+  let stickerTopMm;
   const transformParts = [];
-  if (cfg.rotate90) transformParts.push('rotate(90deg)');
+
+  if (cfg.rotationDeg === 90) {
+    stickerLeftMm = Number(((slotW + scaledH) / 2 + cfg.offsetXMm).toFixed(2));
+    stickerTopMm = Number(((slotH - scaledW) / 2 + cfg.offsetYMm).toFixed(2));
+    transformParts.push('rotate(90deg)');
+  } else if (cfg.rotationDeg === -90) {
+    stickerLeftMm = Number(((slotW - scaledH) / 2 + cfg.offsetXMm).toFixed(2));
+    stickerTopMm = Number(((slotH + scaledW) / 2 + cfg.offsetYMm).toFixed(2));
+    transformParts.push('rotate(-90deg)');
+  } else {
+    stickerLeftMm = Number(((slotW - scaledW) / 2 + cfg.offsetXMm).toFixed(2));
+    stickerTopMm = Number(((slotH - scaledH) / 2 + cfg.offsetYMm).toFixed(2));
+  }
+
   if (scaleFactor !== 1) transformParts.push(`scale(${scaleFactor})`);
+
   return {
     ...cfg,
+    isRotated,
     cardW,
     cardH,
     slotW,
@@ -314,7 +340,7 @@ export default function BatchQRPrintModal({ model, onClose }) {
                 top: ${stickerTopMm}mm;
                 width: ${CARD_W}mm;
                 height: ${CARD_H}mm;
-                transform-origin: center center;
+                transform-origin: top left;
                 ${transformCss ? `transform: ${transformCss};` : ''}
                 padding: 0.9mm 1.1mm;
                 display: flex;
@@ -748,10 +774,8 @@ export default function BatchQRPrintModal({ model, onClose }) {
                 >
                   {showRollAlign
                     ? '▾ Hide Roll Alignment'
-                    : `▸ Roll Alignment (${rollConfig.rollCols === 2 ? '2-UP' : '1-UP'}${
-                        rollConfig.offsetXMm || rollConfig.offsetYMm || rollConfig.scalePct !== 100 || rollConfig.rotate90
-                          ? ' • Custom'
-                          : ''
+                    : `▸ Roll Alignment (${rollMetrics.rollCols === 2 ? '2-UP' : '1-UP'} • ${rollMetrics.rotationDeg}°${
+                        rollMetrics.offsetXMm || rollMetrics.offsetYMm || rollMetrics.scalePct !== 100 ? ' • Offset' : ''
                       })`}
                 </button>
               </div>
@@ -861,16 +885,10 @@ export default function BatchQRPrintModal({ model, onClose }) {
                     )}
                   </div>
 
-                  <div className="flex items-center justify-between pt-1">
-                    <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-gray-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={rollConfig.rotate90}
-                        onChange={(e) => updateRollConfig({ rotate90: e.target.checked })}
-                        className="rounded border-gray-300"
-                      />
-                      Rotate 90° (agar roll sideways print ho raha ho)
-                    </label>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <span className="text-[11px] font-semibold text-gray-700">
+                      Orientation: <b className="text-gray-900">{rollMetrics.rotationDeg}°</b> ({rollMetrics.pageW}×{rollMetrics.pageH}mm)
+                    </span>
                     <button
                       type="button"
                       onClick={() => updateRollConfig(DEFAULT_ROLL_CONFIG)}
@@ -886,49 +904,93 @@ export default function BatchQRPrintModal({ model, onClose }) {
 
           {/* 50x25mm Live Sticker Preview */}
           <div>
-            <div className="text-[11px] font-bold uppercase tracking-wider text-gray-500 mb-1.5 text-center">
-              Sticker #1 Preview (50×25 mm{rollMetrics.rollCols === 2 ? ` • 2-UP ${rollMetrics.pageW}×${rollMetrics.pageH} mm` : ''})
-            </div>
-            <div
-              className="mx-auto bg-white border-2 border-black rounded-lg p-3 flex flex-row items-center gap-3 shadow-sm overflow-hidden"
-              style={{ width: '340px', maxWidth: '100%', height: '170px', aspectRatio: '2 / 1' }}
-            >
-              <div className="shrink-0 flex items-center justify-center bg-white">
-                <QRCodeSVG
-                  value={previewPayload}
-                  size={122}
-                  level="M"
-                  includeMargin={false}
-                  bgColor="#FFFFFF"
-                  fgColor="#000000"
-                />
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500">
+                Preview ({rollMetrics.pageW}×{rollMetrics.pageH} mm{rollMetrics.rollCols === 2 ? ' • 2-UP' : ''})
+              </span>
+              <div className="inline-flex rounded-lg border border-gray-300 overflow-hidden bg-white">
+                {[
+                  { deg: 90, label: '↻ 90°' },
+                  { deg: -90, label: '↺ -90°' },
+                  { deg: 0, label: '0° Flat' },
+                ].map((opt, idx) => (
+                  <button
+                    key={opt.deg}
+                    type="button"
+                    onClick={() => updateRollConfig({ rotationDeg: opt.deg })}
+                    className={`px-2 py-0.5 text-[10px] font-bold transition-colors ${idx > 0 ? 'border-l border-gray-300' : ''} ${
+                      rollMetrics.rotationDeg === opt.deg
+                        ? 'bg-gray-900 text-white'
+                        : 'bg-white text-gray-700 hover:bg-gray-100'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
               </div>
+            </div>
 
-              <div className="flex-1 min-w-0 h-full flex flex-col justify-between py-0.5">
-                <div className="flex items-center justify-between gap-1 border-b border-black pb-0.5">
-                  <span className="text-[8.5px] font-black tracking-wide uppercase truncate text-black">
-                    {effectiveBrandHeader}
-                  </span>
-                  <span className="text-[7.5px] font-bold bg-black text-white px-1 py-0.5 rounded shrink-0">
-                    {plantLabel}
-                  </span>
+            <div
+              className="mx-auto bg-white border-2 border-black rounded-lg relative shadow-sm overflow-hidden"
+              style={
+                rollMetrics.isRotated
+                  ? { width: '160px', height: '320px' }
+                  : { width: '320px', maxWidth: '100%', height: '160px' }
+              }
+            >
+              <div
+                className="p-2.5 flex flex-row items-center gap-2.5 bg-white"
+                style={
+                  rollMetrics.isRotated
+                    ? {
+                        position: 'absolute',
+                        width: '312px',
+                        height: '148px',
+                        left: rollMetrics.rotationDeg === 90 ? '154px' : '6px',
+                        top: rollMetrics.rotationDeg === 90 ? '4px' : '316px',
+                        transformOrigin: 'top left',
+                        transform: `rotate(${rollMetrics.rotationDeg}deg)`,
+                      }
+                    : { width: '100%', height: '100%' }
+                }
+              >
+                <div className="shrink-0 flex items-center justify-center bg-white">
+                  <QRCodeSVG
+                    value={previewPayload}
+                    size={114}
+                    level="M"
+                    includeMargin={false}
+                    bgColor="#FFFFFF"
+                    fgColor="#000000"
+                  />
                 </div>
 
-                <div className="space-y-0.5">
-                  <div className="text-[11px] font-black uppercase leading-tight text-black line-clamp-2">
-                    {model.name}
+                <div className="flex-1 min-w-0 h-full flex flex-col justify-between py-0.5">
+                  <div className="flex items-center justify-between gap-1 border-b border-black pb-0.5">
+                    <span className="text-[8px] font-black tracking-wide uppercase truncate text-black">
+                      {effectiveBrandHeader}
+                    </span>
+                    <span className="text-[7px] font-bold bg-black text-white px-1 py-0.5 rounded shrink-0">
+                      {plantLabel}
+                    </span>
                   </div>
-                  <div className="text-[8.5px] font-mono font-bold text-gray-800 truncate">
-                    CODE: {model.code}
-                  </div>
-                </div>
 
-                <div className="space-y-0.5">
-                  <div className="text-[9.5px] font-mono font-black border border-black rounded px-1 py-0.5 text-center text-black truncate">
-                    SN: {firstSerial}
+                  <div className="space-y-0.5">
+                    <div className="text-[10.5px] font-black uppercase leading-tight text-black line-clamp-2">
+                      {model.name}
+                    </div>
+                    <div className="text-[8px] font-mono font-bold text-gray-800 truncate">
+                      CODE: {model.code}
+                    </div>
                   </div>
-                  <div className="text-[7px] font-mono text-gray-600 text-center break-all leading-tight line-clamp-2" title={previewPayload}>
-                    {previewPayload}
+
+                  <div className="space-y-0.5">
+                    <div className="text-[9px] font-mono font-black border border-black rounded px-1 py-0.5 text-center text-black truncate">
+                      SN: {firstSerial}
+                    </div>
+                    <div className="text-[6.5px] font-mono text-gray-600 text-center break-all leading-tight line-clamp-2" title={previewPayload}>
+                      {previewPayload}
+                    </div>
                   </div>
                 </div>
               </div>
