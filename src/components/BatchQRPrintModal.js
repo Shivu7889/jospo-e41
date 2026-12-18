@@ -4,6 +4,7 @@ import { useState, useMemo, useEffect, useRef } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { resolveModelBrandHeader, resolveModelBrandPrefix, normalizeBrandQrData } from '@/lib/plants';
+import { buildBatchStickerPdf } from '@/lib/stickerPdf';
 
 const MAX_BATCH_QTY = 500;
 const BRAND_CACHE_PREFIX = 'jospo_qr_brand_';
@@ -235,23 +236,123 @@ export default function BatchQRPrintModal({ model, onClose }) {
   const previewPayload = buildPayload(firstSerial);
   const rollMetrics = useMemo(() => computeRollMetrics(rollConfig), [rollConfig]);
 
-  const handlePrintBatch = (e) => {
+  const buildBatchStickers = () => {
+    const list = [];
+    const modelName = model?.name || model?.code || '';
+    const modelCode = model?.code || '';
+    for (let i = 0; i < parsedQty; i++) {
+      const serial = buildSerial(i);
+      list.push({
+        qrPayload: buildPayload(serial),
+        brand: effectiveBrandHeader,
+        modelName,
+        modelCode,
+        serial,
+      });
+    }
+    return list;
+  };
+
+  const advanceBatchSequence = () => {
+    const nextToken = generateBatchToken(batchToken);
+    const localNextSeq = parsedStart + parsedQty;
+    setBatchToken(nextToken);
+    setStartSeq(String(localNextSeq));
+    try {
+      if (model?.code) localStorage.setItem(`jospo_qr_seq_${model.code}`, String(localNextSeq));
+    } catch {}
+    setAutoAdvancedNotice(`✓ Ready/Printed ${parsedQty} labels (#${parsedStart}–#${localNextSeq - 1})! Next Batch: ${nextToken} starting at #${localNextSeq}`);
+    if (model?.id || model?.code) {
+      fetch('/api/models/qr-sequence', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model_id: model?.id || null,
+          model_code: model?.code || '',
+          start_seq: parsedStart,
+          count: parsedQty,
+        }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data?.success && data.next_seq > localNextSeq) {
+            setStartSeq(String(data.next_seq));
+            try {
+              if (model?.code) localStorage.setItem(`jospo_qr_seq_${model.code}`, String(data.next_seq));
+            } catch {}
+          }
+        })
+        .catch(() => {});
+    }
+  };
+
+  const createStickerPdfUrl = () => {
+    const stickers = buildBatchStickers();
+    const pdfBytes = buildBatchStickerPdf({ stickers, rollMetrics });
+    const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+    return URL.createObjectURL(blob);
+  };
+
+  const handleOpenPdf = (e) => {
     if (e) e.preventDefault();
     if (!model || parsedQty < 1) return;
 
     setPrinting(true);
     try {
-      const printWindow = window.open('', '_blank', 'width=520,height=680');
-      if (!printWindow) {
-        alert('Please allow popups in your browser to print TSC stickers.');
-        setPrinting(false);
-        return;
+      const pdfUrl = createStickerPdfUrl();
+      const win = window.open(pdfUrl, '_blank');
+      if (!win) {
+        // Fallback to direct download if browser blocked the PDF tab
+        const link = document.createElement('a');
+        link.href = pdfUrl;
+        link.download = `${(model.code || 'stickers').replace(/[^a-z0-9-_]/gi, '_')}-${parsedQty}pcs.pdf`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
       }
+      setTimeout(() => URL.revokeObjectURL(pdfUrl), 120000);
+      advanceBatchSequence();
+    } catch (err) {
+      console.error('PDF generation error:', err);
+      alert('Failed to generate sticker PDF.');
+    } finally {
+      setPrinting(false);
+    }
+  };
 
+  const handleDownloadPdf = () => {
+    if (!model || parsedQty < 1) return;
+    setPrinting(true);
+    try {
+      const pdfUrl = createStickerPdfUrl();
+      const link = document.createElement('a');
+      link.href = pdfUrl;
+      link.download = `${(model.code || 'stickers').replace(/[^a-z0-9-_]/gi, '_')}-${parsedQty}pcs.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(pdfUrl), 30000);
+      advanceBatchSequence();
+    } catch (err) {
+      console.error('PDF download error:', err);
+      alert('Failed to download sticker PDF.');
+    } finally {
+      setPrinting(false);
+    }
+  };
+
+  const handleDirectIframePrint = () => {
+    if (!model || parsedQty < 1) return;
+
+    setPrinting(true);
+    try {
+      const stickers = buildBatchStickers();
       const safeBrand = escapeHtml(effectiveBrandHeader);
-      const safePlant = escapeHtml(plantLabel);
       const safeName = escapeHtml(model.name || model.code);
       const safeCode = escapeHtml(model.code || '');
+      const showSeparateCode =
+        safeCode &&
+        String(model.code || '').trim().toUpperCase() !== String(model.name || '').trim().toUpperCase();
 
       const {
         rollCols,
@@ -265,16 +366,12 @@ export default function BatchQRPrintModal({ model, onClose }) {
         stickerLeftMm,
         stickerTopMm,
         transformCss,
-        rollSummary,
       } = rollMetrics;
 
-      const singleStickerSlots = [];
-      for (let i = 0; i < parsedQty; i++) {
-        const sn = buildSerial(i);
-        const payload = buildPayload(sn);
+      const singleStickerSlots = stickers.map((item) => {
         const qrSvg = renderToStaticMarkup(
           <QRCodeSVG
-            value={payload}
+            value={item.qrPayload}
             size={110}
             level="M"
             includeMargin={false}
@@ -283,338 +380,60 @@ export default function BatchQRPrintModal({ model, onClose }) {
           />
         );
 
-        singleStickerSlots.push(
-          `<div class="label-slot"><div class="sticker"><div class="qr-col">${qrSvg}</div><div class="info-col"><div class="top-row"><span class="brand-tag">${safeBrand}</span><span class="plant-tag">${safePlant}</span></div><div class="model-block"><div class="model-name">${safeName}</div><div class="model-code">CODE: ${safeCode}</div></div><div class="serial-block"><div class="serial-box">SN: ${escapeHtml(sn)}</div><div class="raw-payload">${escapeHtml(payload)}</div></div></div></div></div>`
-        );
-      }
+        return `<div class="label-slot"><div class="sticker"><div class="qr-col">${qrSvg}</div><div class="info-col"><div class="top-row"><span class="brand-tag">${safeBrand}</span></div><div class="model-block"><div class="model-name">${safeName}</div>${
+          showSeparateCode ? `<div class="model-code">${safeCode}</div>` : ''
+        }</div><div class="serial-box">SN: ${escapeHtml(item.serial)}</div></div></div></div>`;
+      });
 
       const rowBlocks = [];
       for (let i = 0; i < singleStickerSlots.length; i += rollCols) {
-        const rowSlots = singleStickerSlots.slice(i, i + rollCols).join('');
-        rowBlocks.push(`<div class="label-row">${rowSlots}</div>`);
+        rowBlocks.push(`<div class="label-row">${singleStickerSlots.slice(i, i + rollCols).join('')}</div>`);
       }
 
-      printWindow.document.write(`
-        <!DOCTYPE html>
-        <html>
-          <head>
-            <meta charset="utf-8" />
-            <title>TSC ${rollSummary} Labels - ${safeCode} (${parsedQty} pcs)</title>
-            <style>
-              @page {
-                size: ${pageW}mm ${pageH}mm;
-                margin: 0 !important;
-              }
-              * {
-                box-sizing: border-box;
-                margin: 0;
-                padding: 0;
-              }
-              html, body {
-                background: #ffffff;
-                color: #000000;
-                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
-                -webkit-print-color-adjust: exact;
-                print-color-adjust: exact;
-              }
-              .label-row {
-                width: ${pageW}mm;
-                height: ${slotH}mm;
-                display: flex;
-                flex-direction: row;
-                align-items: flex-start;
-                justify-content: flex-start;
-                gap: ${rollCols === 2 ? centerGapMm : 0}mm;
-                overflow: hidden;
-              }
-              .label-slot {
-                position: relative;
-                width: ${slotW}mm;
-                height: ${slotH}mm;
-                flex-shrink: 0;
-                overflow: hidden;
-              }
-              .sticker {
-                position: absolute;
-                left: ${stickerLeftMm}mm;
-                top: ${stickerTopMm}mm;
-                width: ${CARD_W}mm;
-                height: ${CARD_H}mm;
-                transform-origin: top left;
-                ${transformCss ? `transform: ${transformCss};` : ''}
-                padding: 0.9mm 1.1mm;
-                display: flex;
-                flex-direction: row;
-                align-items: center;
-                justify-content: flex-start;
-                gap: 1.5mm;
-                background: #ffffff;
-                overflow: hidden;
-              }
-              .qr-col {
-                width: 18mm;
-                height: 18mm;
-                flex-shrink: 0;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-              }
-              .qr-col svg {
-                width: 17.6mm;
-                height: 17.6mm;
-                display: block;
-              }
-              .info-col {
-                flex: 1;
-                min-width: 0;
-                height: 19.6mm;
-                display: flex;
-                flex-direction: column;
-                justify-content: space-between;
-                overflow: hidden;
-              }
-              .top-row {
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                gap: 0.8mm;
-                border-bottom: 0.28mm solid #000000;
-                padding-bottom: 0.45mm;
-              }
-              .brand-tag {
-                font-size: 4.6pt;
-                font-weight: 900;
-                letter-spacing: 0.15px;
-                text-transform: uppercase;
-                white-space: nowrap;
-                overflow: hidden;
-                text-overflow: ellipsis;
-              }
-              .plant-tag {
-                font-size: 4.1pt;
-                font-weight: 800;
-                background: #000000;
-                color: #ffffff;
-                padding: 0.2mm 0.8mm;
-                border-radius: 0.55mm;
-                white-space: nowrap;
-                flex-shrink: 0;
-              }
-              .model-block {
-                display: flex;
-                flex-direction: column;
-                gap: 0.4mm;
-              }
-              .model-name {
-                font-size: 6.2pt;
-                font-weight: 900;
-                line-height: 1.08;
-                text-transform: uppercase;
-                color: #000000;
-                display: -webkit-box;
-                -webkit-line-clamp: 2;
-                -webkit-box-orient: vertical;
-                overflow: hidden;
-                word-break: break-word;
-              }
-              .model-code {
-                font-size: 4.6pt;
-                font-weight: 700;
-                font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-                color: #111111;
-                white-space: nowrap;
-                overflow: hidden;
-                text-overflow: ellipsis;
-              }
-              .serial-block {
-                display: flex;
-                flex-direction: column;
-                gap: 0.35mm;
-              }
-              .serial-box {
-                font-size: 5.3pt;
-                font-weight: 900;
-                font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-                border: 0.3mm solid #000000;
-                padding: 0.35mm 0.6mm;
-                border-radius: 0.6mm;
-                text-align: center;
-                letter-spacing: 0.1px;
-                background: #ffffff;
-                color: #000000;
-                white-space: nowrap;
-                overflow: hidden;
-                text-overflow: ellipsis;
-              }
-              .raw-payload {
-                font-size: 3.8pt;
-                font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-                font-weight: 600;
-                color: #222222;
-                text-align: center;
-                word-break: break-all;
-                line-height: 1.1;
-                display: -webkit-box;
-                -webkit-line-clamp: 2;
-                -webkit-box-orient: vertical;
-                overflow: hidden;
-              }
-              @media screen {
-                body {
-                  background: #f3f4f6;
-                  padding: 12px;
-                  display: flex;
-                  flex-direction: column;
-                  align-items: center;
-                  gap: 10px;
-                }
-                .no-print {
-                  width: 100%;
-                  max-width: 480px;
-                  background: #ffffff;
-                  border: 1px solid #d1d5db;
-                  border-radius: 8px;
-                  padding: 10px 12px;
-                  font-size: 12px;
-                  line-height: 1.4;
-                  display: flex;
-                  align-items: center;
-                  justify-content: space-between;
-                  gap: 8px;
-                  box-shadow: 0 1px 2px rgba(0,0,0,0.05);
-                }
-                .no-print-title {
-                  font-weight: 800;
-                  color: #111827;
-                }
-                .no-print-sub {
-                  font-size: 11px;
-                  color: #4b5563;
-                  margin-top: 2px;
-                }
-                .no-print-btn {
-                  background: #111827;
-                  color: #ffffff;
-                  border: none;
-                  border-radius: 6px;
-                  padding: 7px 12px;
-                  font-size: 12px;
-                  font-weight: 700;
-                  cursor: pointer;
-                  white-space: nowrap;
-                }
-                .print-sheet {
-                  display: flex;
-                  flex-direction: column;
-                  align-items: center;
-                  gap: 8px;
-                }
-                .label-slot {
-                  background: #ffffff;
-                  border: 0.3mm dashed #9ca3af;
-                  border-radius: 1.2mm;
-                  box-shadow: 0 1px 3px rgba(0,0,0,0.08);
-                }
-              }
-              @media print {
-                .no-print {
-                  display: none !important;
-                }
-                html, body {
-                  width: ${pageW}mm !important;
-                  margin: 0 !important;
-                  padding: 0 !important;
-                  font-size: 0 !important;
-                  line-height: 0 !important;
-                  background: #ffffff !important;
-                  display: block !important;
-                }
-                .print-sheet {
-                  display: block !important;
-                  width: ${pageW}mm !important;
-                  margin: 0 !important;
-                  padding: 0 !important;
-                }
-                .label-row {
-                  width: ${pageW}mm !important;
-                  height: ${slotH}mm !important;
-                  margin: 0 !important;
-                  padding: 0 !important;
-                  display: flex !important;
-                  flex-direction: row !important;
-                  overflow: hidden !important;
-                  page-break-inside: avoid !important;
-                  break-inside: avoid !important;
-                  page-break-after: always !important;
-                  break-after: page !important;
-                }
-                .label-row:last-child {
-                  page-break-after: auto !important;
-                  break-after: auto !important;
-                }
-                .label-slot {
-                  border: none !important;
-                  box-shadow: none !important;
-                  border-radius: 0 !important;
-                }
-              }
-            </style>
-          </head>
-          <body>
-            <div class="no-print">
-              <div>
-                <div class="no-print-title">TSC Roll Ready • ${parsedQty} stickers (${rollSummary})</div>
-                <div class="no-print-sub">Dialog: Paper <b>${pageW}×${pageH}mm</b> • Margins <b>None</b> • Scale <b>100%</b> • Headers <b>Off</b></div>
-              </div>
-              <button type="button" class="no-print-btn" onclick="window.print()">Print Now</button>
-            </div>
-            <div class="print-sheet">${rowBlocks.join('')}</div>
-            <script>
-              window.onload = function() {
-                window.focus();
-                setTimeout(function() {
-                  window.print();
-                }, 250);
-              };
-            </script>
-          </body>
-        </html>
-      `);
-      printWindow.document.close();
+      const iframe = document.createElement('iframe');
+      iframe.style.position = 'fixed';
+      iframe.style.right = '0';
+      iframe.style.bottom = '0';
+      iframe.style.width = '0';
+      iframe.style.height = '0';
+      iframe.style.border = '0';
+      iframe.style.opacity = '0';
+      iframe.style.pointerEvents = 'none';
+      document.body.appendChild(iframe);
 
-      // Automatically advance sequence across all devices + rotate batch token immediately after printing
-      const nextToken = generateBatchToken(batchToken);
-      const localNextSeq = parsedStart + parsedQty;
-      setBatchToken(nextToken);
-      setStartSeq(String(localNextSeq));
-      try {
-        if (model?.code) localStorage.setItem(`jospo_qr_seq_${model.code}`, String(localNextSeq));
-      } catch {}
-      setAutoAdvancedNotice(`✓ Printed ${parsedQty} labels (#${parsedStart}–#${localNextSeq - 1})! Next Batch: ${nextToken} starting at #${localNextSeq}`);
-      if (model?.id || model?.code) {
-        fetch('/api/models/qr-sequence', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            model_id: model?.id || null,
-            model_code: model?.code || '',
-            start_seq: parsedStart,
-            count: parsedQty,
-          }),
-        })
-          .then((r) => (r.ok ? r.json() : null))
-          .then((data) => {
-            if (data?.success && data.next_seq > localNextSeq) {
-              setStartSeq(String(data.next_seq));
-              try {
-                if (model?.code) localStorage.setItem(`jospo_qr_seq_${model.code}`, String(data.next_seq));
-              } catch {}
-            }
-          })
-          .catch(() => {});
+      const doc = iframe.contentWindow?.document;
+      if (!doc || !iframe.contentWindow) {
+        iframe.remove();
+        alert('Unable to initialize direct print frame.');
+        setPrinting(false);
+        return;
       }
+
+      doc.open();
+      doc.write(`<!DOCTYPE html><html><head><meta charset="utf-8" /><title></title><style>@page{size:${pageW}mm ${pageH}mm;margin:0 !important;}*{box-sizing:border-box;margin:0;padding:0;}html,body{width:${pageW}mm !important;margin:0 !important;padding:0 !important;font-size:0 !important;line-height:0 !important;background:#ffffff !important;color:#000000;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact;}.label-row{width:${pageW}mm;height:${slotH}mm;display:flex;flex-direction:row;align-items:flex-start;justify-content:flex-start;gap:${
+        rollCols === 2 ? centerGapMm : 0
+      }mm;overflow:hidden;page-break-inside:avoid;break-inside:avoid;page-break-after:always;break-after:page;}.label-row:last-child{page-break-after:auto;break-after:auto;}.label-slot{position:relative;width:${slotW}mm;height:${slotH}mm;flex-shrink:0;overflow:hidden;}.sticker{position:absolute;left:${stickerLeftMm}mm;top:${stickerTopMm}mm;width:${CARD_W}mm;height:${CARD_H}mm;transform-origin:top left;${
+        transformCss ? `transform:${transformCss};` : ''
+      }padding:0.9mm 1.1mm;display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:1.5mm;background:#ffffff;overflow:hidden;}.qr-col{width:18mm;height:18mm;flex-shrink:0;display:flex;align-items:center;justify-content:center;}.qr-col svg{width:17.6mm;height:17.6mm;display:block;}.info-col{flex:1;min-width:0;height:19.6mm;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;}.top-row{border-bottom:0.28mm solid #000000;padding-bottom:0.45mm;}.brand-tag{display:block;font-size:5.2pt;font-weight:900;letter-spacing:0.15px;line-height:1.1;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}.model-block{display:flex;flex-direction:column;gap:0.4mm;}.model-name{font-size:6.6pt;font-weight:900;line-height:1.08;text-transform:uppercase;color:#000000;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;}.model-code{font-size:4.9pt;font-weight:700;line-height:1.1;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#111111;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}.serial-box{font-size:5.6pt;font-weight:900;line-height:1.15;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;border:0.3mm solid #000000;padding:0.45mm 0.6mm;border-radius:0.6mm;text-align:center;letter-spacing:0.1px;background:#ffffff;color:#000000;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}</style></head><body>${rowBlocks.join(
+        ''
+      )}</body></html>`);
+      doc.close();
+
+      const cleanup = () => {
+        setTimeout(() => iframe.remove(), 500);
+      };
+      iframe.contentWindow.addEventListener('afterprint', cleanup, { once: true });
+      setTimeout(() => {
+        try {
+          iframe.contentWindow.focus();
+          iframe.contentWindow.print();
+          advanceBatchSequence();
+        } finally {
+          setTimeout(() => iframe.remove(), 60000);
+        }
+      }, 150);
     } catch (err) {
-      console.error('Batch print error:', err);
+      console.error('Direct print error:', err);
       alert('Failed to prepare TSC print labels.');
     } finally {
       setPrinting(false);
@@ -663,7 +482,7 @@ export default function BatchQRPrintModal({ model, onClose }) {
           </p>
         </div>
 
-        <form onSubmit={handlePrintBatch} className="space-y-4">
+        <form onSubmit={handleOpenPdf} className="space-y-4">
           {/* Quantity Input */}
           <div className="bg-gray-50 border border-gray-200 rounded-xl p-4 space-y-3">
             <div className="flex items-center justify-between">
@@ -966,49 +785,62 @@ export default function BatchQRPrintModal({ model, onClose }) {
                 </div>
 
                 <div className="flex-1 min-w-0 h-full flex flex-col justify-between py-0.5">
-                  <div className="flex items-center justify-between gap-1 border-b border-black pb-0.5">
-                    <span className="text-[8px] font-black tracking-wide uppercase truncate text-black">
+                  <div className="border-b border-black pb-0.5">
+                    <span className="block text-[9px] font-black tracking-wide uppercase truncate text-black">
                       {effectiveBrandHeader}
                     </span>
-                    <span className="text-[7px] font-bold bg-black text-white px-1 py-0.5 rounded shrink-0">
-                      {plantLabel}
-                    </span>
                   </div>
 
                   <div className="space-y-0.5">
-                    <div className="text-[10.5px] font-black uppercase leading-tight text-black line-clamp-2">
+                    <div className="text-[11px] font-black uppercase leading-tight text-black line-clamp-2">
                       {model.name}
                     </div>
-                    <div className="text-[8px] font-mono font-bold text-gray-800 truncate">
-                      CODE: {model.code}
-                    </div>
+                    {model.code && model.code.trim().toUpperCase() !== (model.name || '').trim().toUpperCase() && (
+                      <div className="text-[8.5px] font-mono font-bold text-gray-800 truncate">
+                        {model.code}
+                      </div>
+                    )}
                   </div>
 
-                  <div className="space-y-0.5">
-                    <div className="text-[9px] font-mono font-black border border-black rounded px-1 py-0.5 text-center text-black truncate">
-                      SN: {firstSerial}
-                    </div>
-                    <div className="text-[6.5px] font-mono text-gray-600 text-center break-all leading-tight line-clamp-2" title={previewPayload}>
-                      {previewPayload}
-                    </div>
+                  <div className="text-[9.5px] font-mono font-black border border-black rounded px-1 py-0.5 text-center text-black truncate">
+                    SN: {firstSerial}
                   </div>
                 </div>
               </div>
             </div>
-            <p className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mt-2 text-center font-medium">
-              Print Dialog me: <b>Paper Size = {rollMetrics.pageW}×{rollMetrics.pageH} mm</b>, <b>Margins = None</b>, <b>Scale = 100%</b>, aur <b>Headers/Footers = Off</b> rakhein.
+            <div className="text-[10px] font-mono text-gray-500 text-center mt-1.5 break-all">
+              QR: {previewPayload}
+            </div>
+            <p className="text-[10px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 mt-1.5 text-center font-medium">
+              Clean PDF me <b>about:blank</b> ya <b>browser headers</b> nahi aayenge • Size <b>{rollMetrics.pageW}×{rollMetrics.pageH} mm</b> fixed hai.
             </p>
           </div>
 
           {/* Actions */}
-          <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-gray-100">
-            <button type="button" onClick={onClose} className="btn-secondary text-xs py-2.5 px-4">
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-gray-100">
+            <button type="button" onClick={onClose} className="btn-secondary text-xs py-2.5 px-3.5">
               Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleDirectIframePrint}
+              disabled={printing || parsedQty < 1}
+              className="btn-secondary text-xs py-2.5 px-3.5 font-bold disabled:opacity-50"
+            >
+              Direct Print
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadPdf}
+              disabled={printing || parsedQty < 1}
+              className="btn-secondary text-xs py-2.5 px-3.5 font-bold disabled:opacity-50"
+            >
+              Save PDF
             </button>
             <button
               type="submit"
               disabled={printing || parsedQty < 1}
-              className="btn-primary text-xs py-2.5 px-5 bg-black hover:bg-gray-800 text-white font-bold inline-flex items-center gap-2 disabled:opacity-50"
+              className="btn-primary text-xs py-2.5 px-4 bg-black hover:bg-gray-800 text-white font-bold inline-flex items-center gap-2 disabled:opacity-50"
             >
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path
@@ -1021,7 +853,7 @@ export default function BatchQRPrintModal({ model, onClose }) {
               <span>
                 {printing
                   ? 'Preparing...'
-                  : `Print ${parsedQty || 0} Unique QR${parsedQty === 1 ? '' : 's'} (50×25mm)`}
+                  : `Open Clean PDF (${parsedQty || 0})`}
               </span>
             </button>
           </div>
