@@ -151,7 +151,7 @@ export default function BatchQRPrintModal({ model, onClose }) {
         const qrSvg = renderToStaticMarkup(
           <QRCodeSVG
             value={payload}
-            size={150}
+            size={110}
             level="M"
             includeMargin={false}
             bgColor="#FFFFFF"
@@ -161,22 +161,23 @@ export default function BatchQRPrintModal({ model, onClose }) {
 
         stickerHtmlBlocks.push(`
           <div class="sticker">
-            <div class="top-row">
-              <span class="brand-tag">${safeBrand}</span>
-              <span class="plant-tag">${safePlant}</span>
-            </div>
-            <div class="model-block">
-              <div class="model-name">${safeName}</div>
-              <div class="model-code">CODE: ${safeCode}</div>
-            </div>
             <div class="qr-col">
               ${qrSvg}
             </div>
-            <div class="serial-block">
-              <div class="serial-box">SN: ${escapeHtml(sn)}</div>
-              <div class="raw-payload">${escapeHtml(payload)}</div>
+            <div class="info-col">
+              <div class="top-row">
+                <span class="brand-tag">${safeBrand}</span>
+                <span class="plant-tag">${safePlant}</span>
+              </div>
+              <div class="model-block">
+                <div class="model-name">${safeName}</div>
+                <div class="model-code">CODE: ${safeCode}</div>
+              </div>
+              <div class="serial-block">
+                <div class="serial-box">SN: ${escapeHtml(sn)}</div>
+                <div class="raw-payload">${escapeHtml(payload)}</div>
+              </div>
             </div>
-            <div class="footer-bar">GENUINE FACTORY PACKED • ${safePlant}</div>
           </div>
         `);
       }
@@ -186,10 +187,10 @@ export default function BatchQRPrintModal({ model, onClose }) {
         <html>
           <head>
             <meta charset="utf-8" />
-            <title>TSC 50x100mm Labels - ${safeCode} (${parsedQty} pcs)</title>
+            <title>TSC 50x25mm Labels - ${safeCode} (${parsedQty} pcs)</title>
             <style>
               @page {
-                size: 50mm 100mm;
+                size: 50mm 25mm;
                 margin: 0;
               }
               * {
@@ -207,12 +208,12 @@ export default function BatchQRPrintModal({ model, onClose }) {
               }
               .sticker {
                 width: 50mm;
-                height: 100mm;
-                padding: 3.2mm 2.8mm;
+                height: 25mm;
+                padding: 1.5mm 2mm;
                 display: flex;
-                flex-direction: column;
-                align-items: stretch;
-                justify-content: space-between;
+                flex-direction: row;
+                align-items: center;
+                justify-content: flex-start;
                 gap: 2mm;
                 background: #ffffff;
                 overflow: hidden;
@@ -223,85 +224,95 @@ export default function BatchQRPrintModal({ model, onClose }) {
                 page-break-after: auto;
                 break-after: auto;
               }
-              .top-row {
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                gap: 1.5mm;
-                border-bottom: 0.4mm solid #000000;
-                padding-bottom: 1.2mm;
-              }
-              .brand-tag {
-                font-size: 7pt;
-                font-weight: 900;
-                letter-spacing: 0.35px;
-                text-transform: uppercase;
-                white-space: nowrap;
-                overflow: hidden;
-                text-overflow: ellipsis;
-              }
-              .plant-tag {
-                font-size: 6pt;
-                font-weight: 800;
-                background: #000000;
-                color: #ffffff;
-                padding: 0.4mm 1.3mm;
-                border-radius: 0.8mm;
-                white-space: nowrap;
-              }
-              .model-block {
-                display: flex;
-                flex-direction: column;
-                align-items: center;
-                text-align: center;
-                gap: 1.2mm;
-              }
-              .model-name {
-                font-size: 10.5pt;
-                font-weight: 900;
-                line-height: 1.15;
-                text-transform: uppercase;
-                color: #000000;
-                display: -webkit-box;
-                -webkit-line-clamp: 3;
-                -webkit-box-orient: vertical;
-                overflow: hidden;
-                word-break: break-word;
-              }
-              .model-code {
-                font-size: 7pt;
-                font-weight: 700;
-                font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-                color: #111111;
-              }
               .qr-col {
-                width: 40mm;
-                height: 40mm;
-                margin: 0 auto;
+                width: 21mm;
+                height: 21mm;
                 flex-shrink: 0;
                 display: flex;
                 align-items: center;
                 justify-content: center;
               }
               .qr-col svg {
-                width: 39mm;
-                height: 39mm;
+                width: 20.5mm;
+                height: 20.5mm;
                 display: block;
+              }
+              .info-col {
+                flex: 1;
+                min-width: 0;
+                height: 21.5mm;
+                display: flex;
+                flex-direction: column;
+                justify-content: space-between;
+                overflow: hidden;
+              }
+              .top-row {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 1mm;
+                border-bottom: 0.3mm solid #000000;
+                padding-bottom: 0.6mm;
+              }
+              .brand-tag {
+                font-size: 5pt;
+                font-weight: 900;
+                letter-spacing: 0.2px;
+                text-transform: uppercase;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+              }
+              .plant-tag {
+                font-size: 4.5pt;
+                font-weight: 800;
+                background: #000000;
+                color: #ffffff;
+                padding: 0.25mm 0.9mm;
+                border-radius: 0.6mm;
+                white-space: nowrap;
+                flex-shrink: 0;
+              }
+              .model-block {
+                display: flex;
+                flex-direction: column;
+                gap: 0.5mm;
+              }
+              .model-name {
+                font-size: 6.8pt;
+                font-weight: 900;
+                line-height: 1.08;
+                text-transform: uppercase;
+                color: #000000;
+                display: -webkit-box;
+                -webkit-line-clamp: 2;
+                -webkit-box-orient: vertical;
+                overflow: hidden;
+                word-break: break-word;
+              }
+              .model-code {
+                font-size: 5pt;
+                font-weight: 700;
+                font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                color: #111111;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
               }
               .serial-block {
                 display: flex;
                 flex-direction: column;
-                gap: 1.2mm;
+                gap: 0.4mm;
               }
               .serial-box {
-                font-size: 8.5pt;
+                font-size: 5.8pt;
                 font-weight: 900;
                 font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-                border: 0.5mm solid #000000;
-                padding: 1.2mm 1.5mm;
-                border-radius: 1mm;
+                border: 0.35mm solid #000000;
+                padding: 0.45mm 0.8mm;
+                border-radius: 0.7mm;
                 text-align: center;
-                letter-spacing: 0.3px;
+                letter-spacing: 0.15px;
                 background: #ffffff;
                 color: #000000;
                 white-space: nowrap;
@@ -309,24 +320,17 @@ export default function BatchQRPrintModal({ model, onClose }) {
                 text-overflow: ellipsis;
               }
               .raw-payload {
-                font-size: 5.5pt;
+                font-size: 4pt;
                 font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
                 font-weight: 600;
                 color: #222222;
                 text-align: center;
                 word-break: break-all;
-                line-height: 1.15;
-              }
-              .footer-bar {
-                border-top: 0.35mm solid #000000;
-                padding-top: 1.2mm;
-                font-size: 6pt;
-                font-weight: 800;
-                letter-spacing: 0.4px;
-                text-align: center;
-                text-transform: uppercase;
-                color: #000000;
-                white-space: nowrap;
+                line-height: 1.1;
+                display: -webkit-box;
+                -webkit-line-clamp: 2;
+                -webkit-box-orient: vertical;
+                overflow: hidden;
               }
             </style>
           </head>
@@ -412,7 +416,7 @@ export default function BatchQRPrintModal({ model, onClose }) {
         <div>
           <div className="flex items-center gap-2 mb-1">
             <span className="inline-flex items-center px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-full">
-              TSC Thermal • 50×100 mm
+              TSC Thermal • 50×25 mm
             </span>
             <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-bold text-gray-700 bg-gray-100 rounded-full">
               {plantLabel}
@@ -557,37 +561,19 @@ export default function BatchQRPrintModal({ model, onClose }) {
             </div>
           </div>
 
-          {/* 50x100mm Live Sticker Preview */}
+          {/* 50x25mm Live Sticker Preview */}
           <div>
             <div className="text-[11px] font-bold uppercase tracking-wider text-gray-500 mb-1.5 text-center">
-              Sticker #1 Preview (50×100 mm portrait)
+              Sticker #1 Preview (50×25 mm)
             </div>
             <div
-              className="mx-auto bg-white border-2 border-black rounded-lg p-2.5 flex flex-col items-stretch justify-between shadow-sm"
-              style={{ width: '176px', minHeight: '352px', aspectRatio: '1 / 2' }}
+              className="mx-auto bg-white border-2 border-black rounded-lg p-2.5 flex flex-row items-center gap-3 shadow-sm overflow-hidden"
+              style={{ width: '340px', maxWidth: '100%', height: '170px', aspectRatio: '2 / 1' }}
             >
-              <div className="flex items-center justify-between gap-1 border-b border-black pb-1">
-                <span className="text-[9px] font-black tracking-wide uppercase truncate text-black">
-                  {effectiveBrandHeader}
-                </span>
-                <span className="text-[8px] font-bold bg-black text-white px-1 py-0.5 rounded shrink-0">
-                  {plantLabel}
-                </span>
-              </div>
-
-              <div className="text-center space-y-0.5">
-                <div className="text-xs font-black uppercase leading-tight text-black line-clamp-3">
-                  {model.name}
-                </div>
-                <div className="text-[9px] font-mono font-bold text-gray-800">
-                  CODE: {model.code}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-center bg-white py-1">
+              <div className="shrink-0 flex items-center justify-center bg-white">
                 <QRCodeSVG
                   value={previewPayload}
-                  size={128}
+                  size={134}
                   level="M"
                   includeMargin={false}
                   bgColor="#FFFFFF"
@@ -595,17 +581,33 @@ export default function BatchQRPrintModal({ model, onClose }) {
                 />
               </div>
 
-              <div className="space-y-1">
-                <div className="text-[10px] font-mono font-black border-2 border-black rounded px-1.5 py-0.5 text-center text-black truncate">
-                  SN: {firstSerial}
+              <div className="flex-1 min-w-0 h-full flex flex-col justify-between py-0.5">
+                <div className="flex items-center justify-between gap-1 border-b border-black pb-0.5">
+                  <span className="text-[8.5px] font-black tracking-wide uppercase truncate text-black">
+                    {effectiveBrandHeader}
+                  </span>
+                  <span className="text-[7.5px] font-bold bg-black text-white px-1 py-0.5 rounded shrink-0">
+                    {plantLabel}
+                  </span>
                 </div>
-                <div className="text-[8px] font-mono text-gray-600 text-center break-all leading-tight" title={previewPayload}>
-                  {previewPayload}
-                </div>
-              </div>
 
-              <div className="border-t border-black pt-1 text-[8px] font-black text-center uppercase tracking-wider text-black">
-                FACTORY PACKED • {plantLabel}
+                <div className="space-y-0.5">
+                  <div className="text-[11px] font-black uppercase leading-tight text-black line-clamp-2">
+                    {model.name}
+                  </div>
+                  <div className="text-[8.5px] font-mono font-bold text-gray-800 truncate">
+                    CODE: {model.code}
+                  </div>
+                </div>
+
+                <div className="space-y-0.5">
+                  <div className="text-[9.5px] font-mono font-black border border-black rounded px-1 py-0.5 text-center text-black truncate">
+                    SN: {firstSerial}
+                  </div>
+                  <div className="text-[7px] font-mono text-gray-600 text-center break-all leading-tight line-clamp-2" title={previewPayload}>
+                    {previewPayload}
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -631,7 +633,7 @@ export default function BatchQRPrintModal({ model, onClose }) {
               <span>
                 {printing
                   ? 'Preparing...'
-                  : `Print ${parsedQty || 0} Unique QR${parsedQty === 1 ? '' : 's'} (50×100mm)`}
+                  : `Print ${parsedQty || 0} Unique QR${parsedQty === 1 ? '' : 's'} (50×25mm)`}
               </span>
             </button>
           </div>
