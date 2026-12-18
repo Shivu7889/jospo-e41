@@ -596,12 +596,12 @@ export default function ModelsPage() {
           <div className="flex items-center justify-end space-x-2">
             {!isF37 && (
               <>
-                {/* Print Batch QR (TSC 25x50mm) Button */}
+                {/* Print Batch QR (TSC 50x25mm) Button */}
                 <button
                   type="button"
                   onClick={() => setPrintBatchModel(row)}
                   className="btn-primary text-xs py-1.5 px-3 inline-flex items-center space-x-1 shadow-none bg-black hover:bg-gray-800 text-white"
-                  title="Print multiple unique QR stickers (25×50mm TSC)"
+                  title="Print multiple unique QR stickers (50×25mm TSC)"
                 >
                   <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path
@@ -1138,14 +1138,14 @@ export default function ModelsPage() {
                   }}
                   className="btn-secondary w-full text-xs py-2.5 font-bold text-gray-800 hover:bg-gray-100"
                 >
-                  🖨️ Batch Print Multiple Stickers (25×50mm TSC)
+                  🖨️ Batch Print Multiple Stickers (50×25mm TSC)
                 </button>
               </div>
             </div>
           </div>
         )}
 
-        {/* Modal: Batch Print Unique QR Stickers (TSC 25x50mm) */}
+        {/* Modal: Batch Print Unique QR Stickers (TSC 50x25mm) */}
         {printBatchModel && (
           <BatchQRPrintModal
             model={printBatchModel}

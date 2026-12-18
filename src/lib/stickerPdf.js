@@ -139,60 +139,7 @@ function appendSerialBoxOps(ops, serial, boxX, boxY, boxW, boxH, startFont) {
   ops.push(`BT /F2 ${fmt(snFont)} Tf ${fmt(snX)} ${fmt(snY)} Td (${escapePdfText(fittedSerial)}) Tj ET`);
 }
 
-function buildPortraitCardOps({ qrPayload, brand, modelName, modelCode, serial }) {
-  const ops = [];
-  const cardW = mm(22.4);
-  const innerX = mm(0.6);
-  const innerW = cardW - mm(1.2);
-
-  const drawCenteredText = (text, fontRef, fontSize, yPt, isCourier = false) => {
-    const w = measureTextPt(text, fontSize, isCourier);
-    const x = Math.max(innerX, (cardW - w) / 2);
-    ops.push(`BT ${fontRef} ${fmt(fontSize)} Tf ${fmt(x)} ${fmt(yPt)} Td (${escapePdfText(text)}) Tj ET`);
-  };
-
-  // 1. Brand header (top) + crisp hairline rule
-  const brandUpper = toAscii(brand).toUpperCase();
-  let brandFont = 5.4;
-  while (brandFont > 4.0 && measureTextPt(brandUpper, brandFont, false) > innerW) {
-    brandFont -= 0.3;
-  }
-  const brandLine = fitTextLines(brandUpper, innerW, brandFont, 1, false)[0] || '';
-  if (brandLine) {
-    drawCenteredText(brandLine, '/F1', brandFont, mm(43.2), false);
-  }
-  ops.push('0 G 0.7 w');
-  ops.push(`${fmt(innerX)} ${fmt(mm(41.8))} m ${fmt(innerX + innerW)} ${fmt(mm(41.8))} l S`);
-
-  // 2. Model name (up to 3 centered lines) + optional concise model code
-  const nameUpper = toAscii(modelName).toUpperCase();
-  const codeUpper = toAscii(modelCode).toUpperCase();
-  const modelFont = 5.8;
-  const modelLines = fitTextLines(nameUpper || codeUpper, innerW, modelFont, 3, false);
-  const lineStartY = modelLines.length >= 3 ? mm(38.6) : modelLines.length === 2 ? mm(37.8) : mm(36.4);
-  const lineStep = mm(2.55);
-  for (let i = 0; i < modelLines.length; i++) {
-    drawCenteredText(modelLines[i], '/F1', modelFont, lineStartY - i * lineStep, false);
-  }
-
-  const showSeparateCode = codeUpper && codeUpper !== nameUpper;
-  if (showSeparateCode) {
-    const codeText = fitTextLines(codeUpper, innerW, 4.7, 1, true)[0];
-    const codeY = lineStartY - Math.max(0, modelLines.length - 1) * lineStep - mm(2.6);
-    drawCenteredText(codeText, '/F2', 4.7, codeY, true);
-  }
-
-  // 3. Center QR block (19.6mm square with clean L/R quiet zone)
-  const qrSize = mm(19.6);
-  appendQrOps(ops, qrPayload, (cardW - qrSize) / 2, mm(9.2), qrSize);
-
-  // 4. Unique Serial box at bottom
-  appendSerialBoxOps(ops, serial, innerX, mm(1.2), innerW, mm(5.4), 5.2);
-
-  return ops.join('\n');
-}
-
-function buildRotatedWideCardOps({ qrPayload, brand, modelName, modelCode, serial }) {
+function buildWideStickerOps({ qrPayload, brand, modelName, modelCode, serial }) {
   const ops = [];
   const cardW = mm(46.8);
   const cardH = mm(22.0);
@@ -243,10 +190,6 @@ function buildRotatedWideCardOps({ qrPayload, brand, modelName, modelCode, seria
   return ops.join('\n');
 }
 
-function buildStickerContentOps(item, isRotated) {
-  return isRotated ? buildRotatedWideCardOps(item) : buildPortraitCardOps(item);
-}
-
 function buildSlotMatrix({ colIdx, rollMetrics }) {
   const { slotW, centerGapMm, pageH, cardW, cardH, offsetXMm, offsetYMm, scalePct, rotationDeg } = rollMetrics;
   const slotX0 = colIdx * (slotW + centerGapMm);
@@ -256,6 +199,11 @@ function buildSlotMatrix({ colIdx, rollMetrics }) {
   const wPt = mm(cardW);
   const hPt = mm(cardH);
 
+  if (rotationDeg === 180) {
+    const e = cx + (s * wPt) / 2;
+    const f = cy + (s * hPt) / 2;
+    return [-s, 0, 0, -s, e, f].map(fmt).join(' ');
+  }
   if (rotationDeg === 90) {
     const e = cx - (s * hPt) / 2;
     const f = cy + (s * wPt) / 2;
@@ -272,7 +220,7 @@ function buildSlotMatrix({ colIdx, rollMetrics }) {
 }
 
 /**
- * Generates an exact-millimeter multi-page PDF Uint8Array for 25x50mm portrait thermal rolls.
+ * Generates an exact-millimeter multi-page PDF Uint8Array for 50mm wide x 25mm tall thermal rolls.
  * Eliminates browser headers (<title>), footers (about:blank), and HTML margin drift.
  */
 export function buildBatchStickerPdf({ stickers, rollMetrics }) {
@@ -303,7 +251,7 @@ export function buildBatchStickerPdf({ stickers, rollMetrics }) {
     const streamParts = [];
     for (let c = 0; c < rowItems.length; c++) {
       const ctm = buildSlotMatrix({ colIdx: c, rollMetrics });
-      streamParts.push(`q\n${ctm} cm\n${buildStickerContentOps(rowItems[c], rollMetrics.isRotated)}\nQ`);
+      streamParts.push(`q\n${ctm} cm\n${buildWideStickerOps(rowItems[c])}\nQ`);
     }
     const streamStr = streamParts.join('\n');
     const streamLen = encoder.encode(streamStr).length;

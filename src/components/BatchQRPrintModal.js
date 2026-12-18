@@ -8,15 +8,15 @@ import { buildBatchStickerPdf } from '@/lib/stickerPdf';
 
 const MAX_BATCH_QTY = 500;
 const BRAND_CACHE_PREFIX = 'jospo_qr_brand_';
-const ROLL_CONFIG_KEY = 'jospo_tsc_25x50_config_v2';
+const ROLL_CONFIG_KEY = 'jospo_tsc_50x25_config_v3';
 
 const DEFAULT_ROLL_CONFIG = {
-  rollCols: 1, // 1 = 1-UP (25x50mm), 2 = 2-UP (2 stickers side-by-side)
+  rollCols: 1, // 1 = 1-UP (50mm wide x 25mm tall), 2 = 2-UP (2 stickers side-by-side)
   centerGapMm: 2,
   offsetXMm: 0,
   offsetYMm: 0,
   scalePct: 100,
-  rotationDeg: 90, // Default 90deg rotated wide layout fitted inside fixed 25x50mm paper
+  rotationDeg: 0, // Default 0deg -> 50mm wide x 25mm tall
 };
 
 function clampNumber(val, min, max, fallback) {
@@ -27,8 +27,8 @@ function clampNumber(val, min, max, fallback) {
 
 function normalizeRotationDeg(val) {
   const n = Number(val);
-  if (n === 0 || n === -90 || n === 90) return n;
-  return 90;
+  if (n === 0 || n === 180 || n === -90 || n === 90) return n;
+  return 0;
 }
 
 function normalizeRollConfig(raw) {
@@ -44,18 +44,18 @@ function normalizeRollConfig(raw) {
 }
 
 /**
- * Keeps physical roll paper locked to 25x50mm (or 2-UP width x 50mm) regardless of rotation.
- * When rotated (90/-90), fits a wide 46.8x22.0mm horizontal sticker cleanly inside the 25x50mm sheet.
+ * Computes physical slot, safe printable card, and @page dimensions for 50mm wide x 25mm tall TSC rolls.
+ * 0/180 keep 50x25mm page dimensions; 90/-90 rotate onto 25x50mm if driver prints sideways in Portrait.
  */
 function computeRollMetrics(rawConfig) {
   const cfg = normalizeRollConfig(rawConfig);
-  const isRotated = cfg.rotationDeg === 90 || cfg.rotationDeg === -90;
-  const cardW = isRotated ? 46.8 : 22.4;
-  const cardH = isRotated ? 22.0 : 46.8;
-  const slotW = 25;
-  const slotH = 49; // 1mm safety cushion below 50mm stops Chromium blank phantom pages
+  const isSideways = cfg.rotationDeg === 90 || cfg.rotationDeg === -90;
+  const cardW = 46.8;
+  const cardH = 22.0;
+  const slotW = isSideways ? 25 : 50;
+  const slotH = isSideways ? 49 : 24.2; // 0.8-1mm cushion stops Chromium blank overflow pages
   const pageW = cfg.rollCols === 2 ? Number((slotW * 2 + cfg.centerGapMm).toFixed(2)) : slotW;
-  const pageH = 50;
+  const pageH = isSideways ? 50 : 25;
   const scaleFactor = Number((cfg.scalePct / 100).toFixed(3));
   const scaledW = cardW * scaleFactor;
   const scaledH = cardH * scaleFactor;
@@ -64,7 +64,11 @@ function computeRollMetrics(rawConfig) {
   let stickerTopMm;
   const transformParts = [];
 
-  if (cfg.rotationDeg === 90) {
+  if (cfg.rotationDeg === 180) {
+    stickerLeftMm = Number(((slotW + scaledW) / 2 + cfg.offsetXMm).toFixed(2));
+    stickerTopMm = Number(((slotH + scaledH) / 2 + cfg.offsetYMm).toFixed(2));
+    transformParts.push('rotate(180deg)');
+  } else if (cfg.rotationDeg === 90) {
     stickerLeftMm = Number(((slotW + scaledH) / 2 + cfg.offsetXMm).toFixed(2));
     stickerTopMm = Number(((slotH - scaledW) / 2 + cfg.offsetYMm).toFixed(2));
     transformParts.push('rotate(90deg)');
@@ -81,7 +85,7 @@ function computeRollMetrics(rawConfig) {
 
   return {
     ...cfg,
-    isRotated,
+    isSideways,
     cardW,
     cardH,
     slotW,
@@ -356,7 +360,6 @@ export default function BatchQRPrintModal({ model, onClose }) {
       const {
         rollCols,
         centerGapMm,
-        isRotated,
         cardW: CARD_W,
         cardH: CARD_H,
         slotW,
@@ -379,16 +382,9 @@ export default function BatchQRPrintModal({ model, onClose }) {
             fgColor="#000000"
           />
         );
-        const topHtml = `<div class="top-row"><span class="brand-tag">${safeBrand}</span></div>`;
-        const modelHtml = `<div class="model-block"><div class="model-name">${safeName}</div>${
+        return `<div class="label-slot"><div class="sticker"><div class="qr-col">${qrSvg}</div><div class="info-col"><div class="top-row"><span class="brand-tag">${safeBrand}</span></div><div class="model-block"><div class="model-name">${safeName}</div>${
           showSeparateCode ? `<div class="model-code">${safeCode}</div>` : ''
-        }</div>`;
-        const qrHtml = `<div class="qr-col">${qrSvg}</div>`;
-        const serialHtml = `<div class="serial-box">SN: ${escapeHtml(item.serial)}</div>`;
-
-        return isRotated
-          ? `<div class="label-slot"><div class="sticker">${qrHtml}<div class="info-col">${topHtml}${modelHtml}${serialHtml}</div></div></div>`
-          : `<div class="label-slot"><div class="sticker">${topHtml}${modelHtml}${qrHtml}${serialHtml}</div></div>`;
+        }</div><div class="serial-box">SN: ${escapeHtml(item.serial)}</div></div></div></div>`;
       });
 
       const rowBlocks = [];
@@ -415,16 +411,12 @@ export default function BatchQRPrintModal({ model, onClose }) {
         return;
       }
 
-      const stickerCss = isRotated
-        ? `padding:0.8mm 1.0mm;display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:1.5mm;background:#ffffff;overflow:hidden;.qr-col{width:18.6mm;height:18.6mm;flex-shrink:0;display:flex;align-items:center;justify-content:center;}.qr-col svg{width:18.4mm;height:18.4mm;display:block;}.info-col{flex:1;min-width:0;height:20mm;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;text-align:left;}.top-row{border-bottom:0.28mm solid #000000;padding-bottom:0.45mm;}.brand-tag{display:block;font-size:5.3pt;font-weight:900;letter-spacing:0.15px;line-height:1.1;text-transform:uppercase;color:#000000;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}.model-block{display:flex;flex-direction:column;gap:0.4mm;}.model-name{font-size:6.6pt;font-weight:900;line-height:1.08;text-transform:uppercase;color:#000000;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;}.model-code{font-size:5pt;font-weight:700;line-height:1.1;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#000000;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}.serial-box{font-size:5.6pt;font-weight:900;line-height:1.15;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;border:0.32mm solid #000000;padding:0.45mm 0.6mm;border-radius:0.6mm;text-align:center;letter-spacing:0.1px;background:#ffffff;color:#000000;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}`
-        : `padding:0.8mm 0.6mm;display:flex;flex-direction:column;align-items:stretch;justify-content:space-between;gap:0.9mm;background:#ffffff;overflow:hidden;text-align:center;.top-row{border-bottom:0.28mm solid #000000;padding-bottom:0.5mm;}.brand-tag{display:block;font-size:4.8pt;font-weight:900;letter-spacing:0.15px;line-height:1.1;text-transform:uppercase;color:#000000;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}.model-block{display:flex;flex-direction:column;align-items:center;gap:0.45mm;}.model-name{font-size:5.8pt;font-weight:900;line-height:1.1;text-transform:uppercase;color:#000000;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;}.model-code{font-size:4.6pt;font-weight:700;line-height:1.1;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#000000;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}.qr-col{width:19.6mm;height:19.6mm;margin:0 auto;flex-shrink:0;display:flex;align-items:center;justify-content:center;}.qr-col svg{width:19.4mm;height:19.4mm;display:block;}.serial-box{font-size:4.7pt;font-weight:900;line-height:1.15;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;border:0.32mm solid #000000;padding:0.6mm 0.5mm;border-radius:0.5mm;text-align:center;letter-spacing:0.05px;background:#ffffff;color:#000000;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}`;
-
       doc.open();
       doc.write(`<!DOCTYPE html><html><head><meta charset="utf-8" /><title></title><style>@page{size:${pageW}mm ${pageH}mm;margin:0 !important;}*{box-sizing:border-box;margin:0;padding:0;}html,body{width:${pageW}mm !important;margin:0 !important;padding:0 !important;font-size:0 !important;line-height:0 !important;background:#ffffff !important;color:#000000;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact;}.label-row{width:${pageW}mm;height:${slotH}mm;display:flex;flex-direction:row;align-items:flex-start;justify-content:flex-start;gap:${
         rollCols === 2 ? centerGapMm : 0
       }mm;overflow:hidden;page-break-inside:avoid;break-inside:avoid;page-break-after:always;break-after:page;}.label-row:last-child{page-break-after:auto;break-after:auto;}.label-slot{position:relative;width:${slotW}mm;height:${slotH}mm;flex-shrink:0;overflow:hidden;}.sticker{position:absolute;left:${stickerLeftMm}mm;top:${stickerTopMm}mm;width:${CARD_W}mm;height:${CARD_H}mm;transform-origin:top left;${
         transformCss ? `transform:${transformCss};` : ''
-      }${stickerCss.split('.qr-col')[0]}}.${stickerCss.slice(stickerCss.indexOf('qr-col'))}</style></head><body>${rowBlocks.join(
+      }padding:0.8mm 1.0mm;display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:1.5mm;background:#ffffff;overflow:hidden;}.qr-col{width:18.6mm;height:18.6mm;flex-shrink:0;display:flex;align-items:center;justify-content:center;}.qr-col svg{width:18.4mm;height:18.4mm;display:block;}.info-col{flex:1;min-width:0;height:20mm;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;text-align:left;}.top-row{border-bottom:0.28mm solid #000000;padding-bottom:0.45mm;}.brand-tag{display:block;font-size:5.3pt;font-weight:900;letter-spacing:0.15px;line-height:1.1;text-transform:uppercase;color:#000000;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}.model-block{display:flex;flex-direction:column;gap:0.4mm;}.model-name{font-size:6.6pt;font-weight:900;line-height:1.08;text-transform:uppercase;color:#000000;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;}.model-code{font-size:5pt;font-weight:700;line-height:1.1;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#000000;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}.serial-box{font-size:5.6pt;font-weight:900;line-height:1.15;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;border:0.32mm solid #000000;padding:0.45mm 0.6mm;border-radius:0.6mm;text-align:center;letter-spacing:0.1px;background:#ffffff;color:#000000;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}</style></head><body>${rowBlocks.join(
         ''
       )}</body></html>`);
       doc.close();
@@ -478,7 +470,7 @@ export default function BatchQRPrintModal({ model, onClose }) {
         <div>
           <div className="flex items-center gap-2 mb-1">
             <span className="inline-flex items-center px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-full">
-              TSC Thermal • 25×50 mm
+              TSC Thermal • 50×25 mm
             </span>
             <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-bold text-gray-700 bg-gray-100 rounded-full">
               {plantLabel}
@@ -638,7 +630,7 @@ export default function BatchQRPrintModal({ model, onClose }) {
               {showRollAlign && (
                 <div className="bg-white border border-gray-200 rounded-lg p-3 space-y-2.5 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-bold text-gray-700 text-[11px]">TSC 25×50mm Roll Format:</span>
+                    <span className="font-bold text-gray-700 text-[11px]">TSC 50×25mm Roll Format:</span>
                     <div className="inline-flex rounded-lg border border-gray-300 overflow-hidden">
                       <button
                         type="button"
@@ -647,7 +639,7 @@ export default function BatchQRPrintModal({ model, onClose }) {
                           rollConfig.rollCols === 1 ? 'bg-gray-900 text-white' : 'bg-white text-gray-700 hover:bg-gray-50'
                         }`}
                       >
-                        1 Sticker / Row (25×50)
+                        1 Sticker / Row (50×25)
                       </button>
                       <button
                         type="button"
@@ -731,17 +723,18 @@ export default function BatchQRPrintModal({ model, onClose }) {
             </div>
           </div>
 
-          {/* 25x50mm Live Sticker Preview */}
+          {/* 50x25mm Live Sticker Preview */}
           <div>
             <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500">
-                Roll Preview ({rollMetrics.pageW}×{rollMetrics.pageH} mm{rollMetrics.rollCols === 2 ? ' • 2-UP' : ''})
+                Preview ({rollMetrics.pageW}×{rollMetrics.pageH} mm{rollMetrics.rollCols === 2 ? ' • 2-UP' : ''})
               </span>
               <div className="inline-flex rounded-lg border border-gray-300 overflow-hidden bg-white">
                 {[
-                  { deg: 90, label: '↻ 90° Rotated' },
-                  { deg: -90, label: '↺ -90° Rotated' },
-                  { deg: 0, label: '0° Portrait' },
+                  { deg: 0, label: '0° (50×25)' },
+                  { deg: 180, label: '180° Flip' },
+                  { deg: 90, label: '↻ 90°' },
+                  { deg: -90, label: '↺ -90°' },
                 ].map((opt, idx) => (
                   <button
                     key={opt.deg}
@@ -762,54 +755,21 @@ export default function BatchQRPrintModal({ model, onClose }) {
             {(() => {
               const showCode =
                 model.code && model.code.trim().toUpperCase() !== (model.name || '').trim().toUpperCase();
-              const brandEl = (
-                <div className="border-b border-black pb-0.5">
-                  <span className="block text-[8.5px] font-black tracking-wide uppercase truncate text-black">
-                    {effectiveBrandHeader}
-                  </span>
-                </div>
-              );
-              const modelEl = (
-                <div className="space-y-0.5">
-                  <div
-                    className={`font-black uppercase leading-tight text-black ${
-                      rollMetrics.isRotated ? 'text-[10.5px] line-clamp-2' : 'text-[10.5px] line-clamp-3'
-                    }`}
-                  >
-                    {model.name}
-                  </div>
-                  {showCode && (
-                    <div className="text-[8px] font-mono font-bold text-black truncate">{model.code}</div>
-                  )}
-                </div>
-              );
-              const qrEl = (
-                <div className="shrink-0 flex items-center justify-center bg-white">
-                  <QRCodeSVG
-                    value={previewPayload}
-                    size={rollMetrics.isRotated ? 114 : 124}
-                    level="M"
-                    includeMargin={false}
-                    bgColor="#FFFFFF"
-                    fgColor="#000000"
-                  />
-                </div>
-              );
-              const serialEl = (
-                <div className="text-[8.5px] font-mono font-black border border-black rounded px-1 py-0.5 text-center text-black truncate">
-                  SN: {firstSerial}
-                </div>
-              );
-
-              return (
-                <div
-                  className="mx-auto bg-white border-2 border-black rounded-lg relative shadow-sm overflow-hidden"
-                  style={{ width: '160px', height: '320px' }}
-                >
-                  {rollMetrics.isRotated ? (
-                    <div
-                      className="p-2 flex flex-row items-center gap-2.5 bg-white"
-                      style={{
+              const isRotatedView = rollMetrics.rotationDeg !== 0;
+              const innerStyle =
+                rollMetrics.rotationDeg === 0
+                  ? { width: '100%', height: '100%' }
+                  : rollMetrics.rotationDeg === 180
+                    ? {
+                        position: 'absolute',
+                        width: '300px',
+                        height: '142px',
+                        left: '310px',
+                        top: '151px',
+                        transformOrigin: 'top left',
+                        transform: 'rotate(180deg)',
+                      }
+                    : {
                         position: 'absolute',
                         width: '300px',
                         height: '142px',
@@ -817,23 +777,53 @@ export default function BatchQRPrintModal({ model, onClose }) {
                         top: rollMetrics.rotationDeg === 90 ? '10px' : '310px',
                         transformOrigin: 'top left',
                         transform: `rotate(${rollMetrics.rotationDeg}deg)`,
-                      }}
-                    >
-                      {qrEl}
-                      <div className="flex-1 min-w-0 h-full flex flex-col justify-between py-0.5 text-left">
-                        {brandEl}
-                        {modelEl}
-                        {serialEl}
+                      };
+
+              return (
+                <div
+                  className="mx-auto bg-white border-2 border-black rounded-lg relative shadow-sm overflow-hidden"
+                  style={
+                    rollMetrics.isSideways
+                      ? { width: '160px', height: '320px' }
+                      : { width: '320px', maxWidth: '100%', height: '160px' }
+                  }
+                >
+                  <div
+                    className={`flex flex-row items-center gap-2.5 bg-white ${isRotatedView ? 'p-2' : 'p-2.5'}`}
+                    style={innerStyle}
+                  >
+                    <div className="shrink-0 flex items-center justify-center bg-white">
+                      <QRCodeSVG
+                        value={previewPayload}
+                        size={116}
+                        level="M"
+                        includeMargin={false}
+                        bgColor="#FFFFFF"
+                        fgColor="#000000"
+                      />
+                    </div>
+
+                    <div className="flex-1 min-w-0 h-full flex flex-col justify-between py-0.5 text-left">
+                      <div className="border-b border-black pb-0.5">
+                        <span className="block text-[8.5px] font-black tracking-wide uppercase truncate text-black">
+                          {effectiveBrandHeader}
+                        </span>
+                      </div>
+
+                      <div className="space-y-0.5">
+                        <div className="text-[10.5px] font-black uppercase leading-tight text-black line-clamp-2">
+                          {model.name}
+                        </div>
+                        {showCode && (
+                          <div className="text-[8px] font-mono font-bold text-black truncate">{model.code}</div>
+                        )}
+                      </div>
+
+                      <div className="text-[8.5px] font-mono font-black border border-black rounded px-1 py-0.5 text-center text-black truncate">
+                        SN: {firstSerial}
                       </div>
                     </div>
-                  ) : (
-                    <div className="p-2.5 w-full h-full flex flex-col items-stretch justify-between text-center gap-1.5 bg-white">
-                      {brandEl}
-                      {modelEl}
-                      {qrEl}
-                      {serialEl}
-                    </div>
-                  )}
+                  </div>
                 </div>
               );
             })()}
@@ -841,7 +831,7 @@ export default function BatchQRPrintModal({ model, onClose }) {
               QR: {previewPayload}
             </div>
             <p className="text-[10px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 mt-1.5 text-center font-medium">
-              Paper size fixed <b>{rollMetrics.pageW}×{rollMetrics.pageH} mm (Portrait)</b> hai • Print Dialog me <b>Portrait</b>, <b>Scale 100%</b>, aur <b>Paper {rollMetrics.pageW}×{rollMetrics.pageH} mm</b> rakhein.
+              Print Dialog me: <b>Paper = {rollMetrics.pageW}×{rollMetrics.pageH} mm</b>, <b>Scale = 100%</b> • Agar printer Portrait (`25×50`) me sideways print kare to <b>↻ 90°</b> ya <b>↺ -90°</b> use karein.
             </p>
           </div>
 
