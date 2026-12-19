@@ -16,7 +16,7 @@ import {
 } from '@/lib/inward-server';
 import { normalizePlant, isOwnerUser } from '@/lib/plants';
 import { clearStockCache } from '@/app/api/stock/route';
-import { invalidateCache } from '@/lib/serverCache';
+import { invalidateCache, isMissingSchemaError } from '@/lib/serverCache';
 
 export const dynamic = 'force-dynamic';
 
@@ -63,9 +63,10 @@ export async function GET(request, { params }) {
     }
 
     const receivingPlant = resolveInwardPlant(data);
-    if (!isOwnerUser(employee) && employee.plant && normalizePlant(employee.plant) !== receivingPlant) {
+    const empPlant = employee.plant && employee.plant !== 'ALL' ? normalizePlant(employee.plant) : '';
+    if (!isOwnerUser(employee) && empPlant && empPlant !== receivingPlant) {
       return NextResponse.json(
-        { error: `Unauthorized: You can only view inward receipts for ${normalizePlant(employee.plant)} plant.` },
+        { error: `Unauthorized: You can only view inward receipts for ${empPlant} plant.` },
         { status: 403 }
       );
     }
@@ -118,10 +119,48 @@ export async function PUT(request, { params }) {
     }
 
     // Snapshot previous dispatch_items and stock_transactions before mutation for atomic rollback
-    const { data: prevItems } = await adminDb
+    let { data: prevItems, error: prevItemsErr } = await adminDb
       .from('dispatch_items')
       .select('dispatch_id, model_id, quantity, loaded_plant, loaded_by')
       .eq('dispatch_id', id);
+
+    if (prevItemsErr && isMissingSchemaError(prevItemsErr)) {
+      const fbPrevItems = await adminDb
+        .from('dispatch_items')
+        .select('dispatch_id, model_id, quantity')
+        .eq('dispatch_id', id);
+      prevItems = fbPrevItems.data;
+    }
+
+    const restorePriorInwardSnapshot = async (restoreStock = false) => {
+      if (prevItems?.length) {
+        const { error: rItemErr } = await adminDb.from('dispatch_items').insert(prevItems);
+        if (rItemErr && isMissingSchemaError(rItemErr)) {
+          await adminDb
+            .from('dispatch_items')
+            .insert(prevItems.map(({ loaded_plant, loaded_by, ...rest }) => rest));
+        }
+      }
+      if (restoreStock && prevStockTxs?.length) {
+        const { error: rTxErr } = await adminDb.from('stock_transactions').insert(prevStockTxs);
+        if (rTxErr && isMissingSchemaError(rTxErr)) {
+          await adminDb
+            .from('stock_transactions')
+            .insert(prevStockTxs.map(({ plant, ...rest }) => rest));
+        }
+      }
+      const headerSnapshot = {
+        vehicle_number: existing.vehicle_number,
+        from_location: existing.from_location,
+        destination: existing.destination,
+        dispatch_date: existing.dispatch_date,
+        remarks: existing.remarks || '',
+        updated_at: existing.updated_at || new Date().toISOString(),
+        ...('destination_plant' in existing ? { destination_plant: existing.destination_plant ?? null } : {}),
+        ...('dispatch_type' in existing ? { dispatch_type: existing.dispatch_type ?? null } : {}),
+      };
+      await adminDb.from('dispatches').update(headerSnapshot).eq('id', id);
+    };
 
     let { data: prevStockTxs, error: prevTxErr } = await adminDb
       .from('stock_transactions')
@@ -200,7 +239,7 @@ export async function PUT(request, { params }) {
     }
 
     if (insItemErr) {
-      if (prevItems?.length) await adminDb.from('dispatch_items').insert(prevItems);
+      await restorePriorInwardSnapshot(false);
       return NextResponse.json({ error: insItemErr.message }, { status: 400 });
     }
 
@@ -217,8 +256,7 @@ export async function PUT(request, { params }) {
 
     if (stockErr) {
       await adminDb.from('dispatch_items').delete().eq('dispatch_id', id);
-      if (prevItems?.length) await adminDb.from('dispatch_items').insert(prevItems);
-      if (prevStockTxs?.length) await adminDb.from('stock_transactions').insert(prevStockTxs);
+      await restorePriorInwardSnapshot(true);
       return NextResponse.json(
         { error: `Failed to sync inward stock ledger: ${stockErr.message}` },
         { status: 500 }

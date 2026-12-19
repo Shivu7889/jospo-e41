@@ -79,6 +79,7 @@ export function isMissingSchemaError(error) {
   const code = error.code;
   const msg = String(error.message || '');
   return (
+    code === 'PGRST205' ||
     code === 'PGRST204' ||
     code === 'PGRST202' ||
     code === 'PGRST200' ||

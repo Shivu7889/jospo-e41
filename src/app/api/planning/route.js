@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
 import { createAdminSupabase } from '@/lib/supabase-server';
 import { normalizePlant, resolveModelManufacturingPlant, ALL_PLANTS_ID, isOwnerUser, isRawMaterialModel } from '@/lib/plants';
-import { getCached, setCached, invalidateCache } from '@/lib/serverCache';
+import { getCached, setCached, invalidateCache, isMissingSchemaError } from '@/lib/serverCache';
 import { getTodayIST } from '@/lib/date';
 
 export const dynamic = 'force-dynamic';
@@ -40,52 +40,51 @@ export async function GET(request) {
       }
     }
 
-    let query = adminDb
-      .from('dispatch_plans')
-      .select(`
-        *,
-        dispatch_plan_items (
-          id,
-          model_id,
-          plant,
-          planned_quantity,
-          cooler_models (
+    const buildPlanQuery = (withExtendedModels = true) => {
+      const modelCols = withExtendedModels
+        ? 'id, name, code, qr_data, manufacturing_plant'
+        : 'id, name, code, qr_data';
+      let q = adminDb
+        .from('dispatch_plans')
+        .select(`
+          *,
+          dispatch_plan_items (
+            id,
+            model_id,
+            plant,
+            planned_quantity,
+            cooler_models (
+              ${modelCols}
+            )
+          ),
+          created_by_employee:employees!dispatch_plans_created_by_fkey (
             id,
             name,
-            code,
-            qr_data,
-            manufacturing_plant
+            email
+          ),
+          linked_dispatch:dispatches!dispatch_plans_linked_dispatch_id_fkey (
+            id,
+            vehicle_number,
+            status,
+            confirmed_at
           )
-        ),
-        created_by_employee:employees!dispatch_plans_created_by_fkey (
-          id,
-          name,
-          email
-        ),
-        linked_dispatch:dispatches!dispatch_plans_linked_dispatch_id_fkey (
-          id,
-          vehicle_number,
-          status,
-          confirmed_at
-        )
-      `)
-      .order('priority', { ascending: false }) // urgent/high first
-      .order('created_at', { ascending: false })
-      .limit(100);
+        `)
+        .order('priority', { ascending: false }) // urgent/high first
+        .order('created_at', { ascending: false })
+        .limit(100);
 
-    if (idParam) {
-      query = query.eq('id', idParam);
+      if (idParam) q = q.eq('id', idParam);
+      if (dateParam && dateParam !== 'ALL') q = q.eq('plan_date', dateParam);
+      if (statusParam && statusParam !== 'all') q = q.eq('status', statusParam);
+      return q;
+    };
+
+    let { data: plans, error } = await buildPlanQuery(true);
+    if (error && isMissingSchemaError(error) && !error.message?.includes('dispatch_plans')) {
+      const fbPlans = await buildPlanQuery(false);
+      plans = fbPlans.data;
+      error = fbPlans.error;
     }
-
-    if (dateParam && dateParam !== 'ALL') {
-      query = query.eq('plan_date', dateParam);
-    }
-
-    if (statusParam && statusParam !== 'all') {
-      query = query.eq('status', statusParam);
-    }
-
-    const { data: plans, error } = await query;
 
     if (error) {
       if (error.code === '42P01' || error.message?.includes('dispatch_plans')) {
@@ -285,10 +284,18 @@ export async function POST(request) {
 
     // Fetch models catalog to accurately determine manufacturing plant & reject inactive/raw materials
     const modelIds = validItems.map((it) => it.model_id);
-    const { data: dbModels } = await adminDb
+    let { data: dbModels, error: dbModelsErr } = await adminDb
       .from('cooler_models')
       .select('id, name, code, manufacturing_plant, description, is_active')
       .in('id', modelIds);
+
+    if (dbModelsErr && isMissingSchemaError(dbModelsErr)) {
+      const fbDbModels = await adminDb
+        .from('cooler_models')
+        .select('id, name, code, description, is_active')
+        .in('id', modelIds);
+      dbModels = fbDbModels.data;
+    }
 
     const modelMap = {};
     (dbModels || []).forEach((m) => {

@@ -6,14 +6,8 @@ import {
   formatQrSerialUniqueKey,
   buildUnitUniquenessKeys,
 } from '@/lib/dispatch';
-import {
-  ALL_PLANTS_ID,
-  normalizePlant,
-  matchExplicitPlant,
-  isOwnerUser,
-  isRawMaterialModel,
-  resolveModelManufacturingPlant,
-} from '@/lib/plants';
+import { isRawMaterialModel, resolveModelManufacturingPlant, isOwnerUser, normalizePlant, matchExplicitPlant, ALL_PLANTS_ID } from '@/lib/plants';
+import { isMissingSchemaError } from '@/lib/serverCache';
 
 export const INWARD_ALLOWED_PLANTS = ['E41 G2', 'D4', 'C116'];
 
@@ -100,10 +94,19 @@ export async function validateAndPrepareInwardPayload(adminDb, employee, body, e
   const normalizedItems = Array.from(mergedByModel.values());
 
   const uniqueModelIds = normalizedItems.map((it) => it.model_id);
-  const { data: validModels, error: modelsErr } = await adminDb
+  let { data: validModels, error: modelsErr } = await adminDb
     .from('cooler_models')
     .select('id, name, code, qr_data, manufacturing_plant, description, is_active')
     .in('id', uniqueModelIds);
+
+  if (modelsErr && isMissingSchemaError(modelsErr)) {
+    const fbModels = await adminDb
+      .from('cooler_models')
+      .select('id, name, code, qr_data, description, is_active')
+      .in('id', uniqueModelIds);
+    validModels = fbModels.data;
+    modelsErr = fbModels.error;
+  }
 
   if (modelsErr) {
     return { error: modelsErr.message, status: 400 };

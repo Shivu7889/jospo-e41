@@ -1,3 +1,4 @@
+import { isMissingSchemaError } from './serverCache';
 import {
   resolveDispatchChallanNumber,
   resolveDispatchSerialsList,
@@ -217,7 +218,7 @@ export async function checkCrossTruckSerialConflicts(adminDb, serialEntries = []
     for (const k of s.uniqueness_keys || []) allCandidateKeys.add(k);
   }
 
-  let { data: conflicts, error } = await adminDb
+  let q1 = adminDb
     .from('dispatch_serials')
     .select(`
       unique_key,
@@ -230,11 +231,12 @@ export async function checkCrossTruckSerialConflicts(adminDb, serialEntries = []
     `)
     .in('unique_key', uniqueKeys)
     .eq('is_active', true)
-    .neq('dispatches.status', 'cancelled')
-    .limit(10);
+    .neq('dispatches.status', 'cancelled');
+  if (excludeDispatchId) q1 = q1.neq('dispatch_id', excludeDispatchId);
+  let { data: conflicts, error } = await q1.limit(10);
 
   if (error && (error.code === 'PGRST204' || error.code === '42703' || error.message?.includes('qr_data') || error.message?.includes('raw_qr'))) {
-    const fb = await adminDb
+    let qFb = adminDb
       .from('dispatch_serials')
       .select(`
         unique_key,
@@ -245,8 +247,9 @@ export async function checkCrossTruckSerialConflicts(adminDb, serialEntries = []
       `)
       .in('unique_key', uniqueKeys)
       .eq('is_active', true)
-      .neq('dispatches.status', 'cancelled')
-      .limit(10);
+      .neq('dispatches.status', 'cancelled');
+    if (excludeDispatchId) qFb = qFb.neq('dispatch_id', excludeDispatchId);
+    const fb = await qFb.limit(10);
     conflicts = fb.data;
     error = fb.error;
   }
@@ -364,7 +367,7 @@ export async function syncDispatchSerials(adminDb, dispatchId, serialEntries = [
       .select('*')
       .eq('dispatch_id', dispatchId);
 
-    if (snapErr && (snapErr.code === '42P01' || snapErr.message?.includes('does not exist'))) {
+    if (snapErr && isMissingSchemaError(snapErr)) {
       return { tableMissing: true };
     }
 
@@ -374,7 +377,7 @@ export async function syncDispatchSerials(adminDb, dispatchId, serialEntries = [
       .eq('dispatch_id', dispatchId);
 
     if (delErr) {
-      if (delErr.code === '42P01' || delErr.message?.includes('does not exist')) {
+      if (isMissingSchemaError(delErr)) {
         return { tableMissing: true };
       }
       return { error: delErr.message };
@@ -416,7 +419,7 @@ export async function syncDispatchSerials(adminDb, dispatchId, serialEntries = [
     }
 
     if (insErr) {
-      if (insErr.code === '42P01' || insErr.message?.includes('does not exist')) {
+      if (isMissingSchemaError(insErr)) {
         return { tableMissing: true };
       }
       if (Array.isArray(prevRows) && prevRows.length > 0) {

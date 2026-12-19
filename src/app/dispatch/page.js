@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import AppShell from '@/components/AppShell';
@@ -65,24 +65,26 @@ export default function DispatchListPage() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     try {
-      const cached = sessionStorage.getItem('jospo_cached_dispatches');
+      const cacheKey = `jospo_cached_dispatches_${activePlant || ALL_PLANTS_ID}`;
+      const cached = sessionStorage.getItem(cacheKey);
       if (cached) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed) && parsed.length > 0) {
           setDispatches(parsed);
           setLoading(false);
+          return;
         }
       }
+      setDispatches([]);
     } catch (e) {}
-  }, []);
+  }, [activePlant]);
 
   const clearDispatchClientCaches = useCallback(() => {
     if (typeof window === 'undefined') return;
     try {
-      sessionStorage.removeItem('jospo_cached_dispatches');
       sessionStorage.removeItem('jospo_dashboard_cache');
       Object.keys(sessionStorage).forEach((k) => {
-        if (k.startsWith('jospo_cached_stock_')) {
+        if (k.startsWith('jospo_cached_stock_') || k.startsWith('jospo_cached_dispatches')) {
           sessionStorage.removeItem(k);
         }
       });
@@ -218,15 +220,21 @@ export default function DispatchListPage() {
     }
   };
 
+  const loadedCatalogContextRef = useRef('');
+
   // Defer cooler models catalog preload (uses lightweight view=catalog to skip stock calculations)
   useEffect(() => {
-    if (availableModels.length > 0) return;
+    const isF37Context = activePlant === 'F37' || normalizePlant(editFromLocation) === 'F37';
+    const contextKey = isF37Context ? 'F37' : 'STANDARD';
+    if (loadedCatalogContextRef.current === contextKey && availableModels.length > 0) return;
+    const cacheKey = isF37Context ? 'jospo_cached_catalog_models_F37' : 'jospo_cached_catalog_models';
     if (typeof window !== 'undefined') {
       try {
-        const cached = sessionStorage.getItem('jospo_cached_catalog_models');
+        const cached = sessionStorage.getItem(cacheKey);
         if (cached) {
           const parsed = JSON.parse(cached);
           if (Array.isArray(parsed) && parsed.length > 0) {
+            loadedCatalogContextRef.current = contextKey;
             setAvailableModels(parsed);
             return;
           }
@@ -235,15 +243,17 @@ export default function DispatchListPage() {
     }
     const timer = setTimeout(async () => {
       try {
-        const res = await fetch('/api/models?active_only=true&view=catalog&for_plant=ALL');
+        const forPlantParam = isF37Context ? 'F37' : 'ALL';
+        const res = await fetch(`/api/models?active_only=true&view=catalog&for_plant=${encodeURIComponent(forPlantParam)}`);
         if (res.ok) {
           const json = await res.json();
           const list = json.models || json.data || (Array.isArray(json) ? json : []);
           if (Array.isArray(list) && list.length > 0) {
+            loadedCatalogContextRef.current = contextKey;
             setAvailableModels(list);
             if (typeof window !== 'undefined') {
               try {
-                sessionStorage.setItem('jospo_cached_catalog_models', JSON.stringify(list));
+                sessionStorage.setItem(cacheKey, JSON.stringify(list));
               } catch (e) {}
             }
             return;
@@ -251,14 +261,17 @@ export default function DispatchListPage() {
         }
         if (supabase) {
           const { data } = await supabase.from('cooler_models').select('id, name, code, is_active').eq('is_active', true).order('code');
-          if (data) setAvailableModels(data);
+          if (data) {
+            loadedCatalogContextRef.current = contextKey;
+            setAvailableModels(data);
+          }
         }
       } catch (err) {
         console.warn('Failed to preload models for edit modal:', err);
       }
-    }, 500);
+    }, 300);
     return () => clearTimeout(timer);
-  }, [supabase, availableModels.length]);
+  }, [supabase, activePlant, editFromLocation, availableModels.length]);
 
   const buildDispatchQueryString = useCallback(
     (offset = 0, limit = 80, isRefresh = false) => {
@@ -295,7 +308,7 @@ export default function DispatchListPage() {
       setHasMoreDispatches(Boolean(json.hasMore));
       if (typeof window !== 'undefined' && !debouncedSearch && !dateFrom && !dateTo && statusFilter === 'all' && typeFilter === 'all') {
         try {
-          sessionStorage.setItem('jospo_cached_dispatches', JSON.stringify(data));
+          sessionStorage.setItem(`jospo_cached_dispatches_${activePlant || ALL_PLANTS_ID}`, JSON.stringify(data));
         } catch (e) {}
       }
     } catch (err) {
@@ -352,8 +365,8 @@ export default function DispatchListPage() {
   };
 
   // Helper to calculate total quantity for a dispatch
-  const calculateTotalQty = (items = []) => {
-    return items.reduce((acc, item) => acc + (Number(item.quantity) || 0), 0);
+  const calculateTotalQty = (items) => {
+    return (Array.isArray(items) ? items : []).reduce((acc, item) => acc + (Number(item?.quantity) || 0), 0);
   };
 
   // Helper: checks if dispatch originated from or co-loaded stock at the target plant
@@ -563,9 +576,14 @@ export default function DispatchListPage() {
         'Remarks': r.clean_notes || '',
       };
     });
-    const dateStr = getTodayIST();
-    await exportToExcel(rows, `Jospo_Vehicle_Inward_${dateStr}`, 'Vehicle_Inward');
-    showToast(`Exported ${rows.length} Vehicle Inward records to Excel`, 'success');
+    try {
+      const dateStr = getTodayIST();
+      await exportToExcel(rows, `Jospo_Vehicle_Inward_${dateStr}`, 'Vehicle_Inward');
+      showToast(`Exported ${rows.length} Vehicle Inward records to Excel`, 'success');
+    } catch (err) {
+      console.error('Excel inward export failed:', err);
+      showToast('Failed to export Vehicle Inward records to Excel', 'error');
+    }
   };
 
   // Aggregate stats (scoped to activePlant)
@@ -837,7 +855,7 @@ export default function DispatchListPage() {
         const next = [...prev];
         next[existingIdx] = {
           ...next[existingIdx],
-          quantity: next[existingIdx].quantity + qty,
+          quantity: (parseInt(next[existingIdx].quantity, 10) || 0) + qty,
         };
         return next;
       }
@@ -924,6 +942,7 @@ export default function DispatchListPage() {
         dispatch_type: editDispatchType,
         vehicle_number: vNum,
         destination: dest,
+        destination_plant: editDispatchType === 'local' ? normalizePlant(dest) : null,
         from_location: editFromLocation.trim(),
         dispatch_date: editDispatchDate,
         driver_name: editDriverName,
@@ -1057,9 +1076,14 @@ export default function DispatchListPage() {
       };
     });
 
-    const dateStr = getTodayIST();
-    await exportToExcel(rows, `Jospo_Dispatches_${dateStr}`, 'Dispatches');
-    showToast(`Exported ${rows.length} dispatch records to Excel`, 'success');
+    try {
+      const dateStr = getTodayIST();
+      await exportToExcel(rows, `Jospo_Dispatches_${dateStr}`, 'Dispatches');
+      showToast(`Exported ${rows.length} dispatch records to Excel`, 'success');
+    } catch (err) {
+      console.error('Excel export failed:', err);
+      showToast('Failed to export dispatch records to Excel', 'error');
+    }
   };
 
   // Status Badge Component
@@ -2491,11 +2515,16 @@ export default function DispatchListPage() {
                         onChange={(e) => {
                           const newFrom = e.target.value;
                           setEditFromLocation(newFrom);
+                          const normFrom = normalizePlant(newFrom);
                           if (editDispatchType === 'local') {
                             const others = getOtherPlants(newFrom);
-                            if (normalizePlant(editDestination) === normalizePlant(newFrom) || !editDestination) {
+                            if (normalizePlant(editDestination) === normFrom || !editDestination) {
                               setEditDestination(others[0]?.id || 'D4');
                             }
+                          }
+                          if (normalizePlant(editNextLoadingPlant) === normFrom) {
+                            const altStop = PLANTS.find((p) => p.id !== 'F37' && p.id !== normFrom);
+                            if (altStop) setEditNextLoadingPlant(altStop.id);
                           }
                         }}
                         className="input-field text-xs font-medium"

@@ -41,7 +41,18 @@ import {
   cleanPlantRemarks,
   resolveDestinationPlant,
   normalizeBrandQrData,
+  isRawMaterialModel,
+  resolveModelManufacturingPlant,
 } from '@/lib/plants';
+
+function safeDecodeParam(value) {
+  if (!value) return '';
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return String(value);
+  }
+}
 
 // Static 20 models registry to ensure zero-latency & offline scanning fallback
 export const JOSPO_20_ACTIVE_MODELS = [
@@ -207,6 +218,100 @@ function NewDispatchContent() {
   useEffect(() => {
     fromLocationRef.current = fromLocation;
   }, [fromLocation]);
+
+  // Catalog cache declared before effects so hooks never hit a TDZ ReferenceError
+  const [modelsCatalog, setModelsCatalog] = useState([]);
+  const [stockMap, setStockMap] = useState({}); // model_id -> stock quantity
+  const [manualModelId, setManualModelId] = useState('');
+  const [manualQuantity, setManualQuantity] = useState(1);
+
+  const loadModelsAndStock = useCallback(async (targetPlant = null) => {
+    try {
+      let loadedModels = [];
+      let loadedStocks = {};
+      const plantToLoad = normalizePlant(targetPlant || fromLocationRef.current);
+
+      // 1. Try fetching via API stock route scoped to the origin plant
+      try {
+        const res = await fetch(`/api/stock?plant=${encodeURIComponent(plantToLoad)}`);
+        if (res.ok) {
+          const data = await res.json();
+          const stockItems = data.currentStock || data.stock || [];
+          if (data.success && stockItems.length > 0) {
+            loadedModels = stockItems.map((m) => ({
+              id: m.model_id || m.id,
+              name: m.model_name || m.name,
+              code: m.model_code || m.code,
+              qr_data: m.qr_data || m.model_code || m.code,
+              manufacturing_plant: m.manufacturing_plant,
+              current_stock: m.current_stock ?? 0,
+              is_active: true,
+            }));
+            stockItems.forEach((m) => {
+              const mid = m.model_id || m.id;
+              loadedStocks[mid] = m.current_stock ?? 0;
+            });
+          }
+        }
+      } catch (apiErr) {
+        console.warn('API stock fetch fallback to models:', apiErr);
+      }
+
+      // 2. Try fetching via /api/models route with dispatch view if stock API returned no items
+      if (loadedModels.length === 0) {
+        try {
+          const res = await fetch(`/api/models?active_only=true&for_plant=${encodeURIComponent(plantToLoad)}&view=dispatch`);
+          if (res.ok) {
+            const data = await res.json();
+            if (data.success && data.models?.length > 0) {
+              loadedModels = data.models;
+              data.models.forEach((m) => {
+                loadedStocks[m.id] = m.current_stock ?? 0;
+              });
+            }
+          }
+        } catch (mErr) {
+          console.warn('API models fetch fallback to catalog:', mErr);
+        }
+      }
+
+      // 3. Fallback to catalog API only (never run unpaginated browser stock_transactions queries)
+      if (loadedModels.length === 0) {
+        try {
+          const catRes = await fetch(`/api/models?active_only=true&for_plant=${encodeURIComponent(plantToLoad)}&view=catalog`);
+          if (catRes.ok) {
+            const catData = await catRes.json();
+            if (catData.success && Array.isArray(catData.models) && catData.models.length > 0) {
+              loadedModels = catData.models;
+              catData.models.forEach((m) => {
+                loadedStocks[m.id] = 0;
+              });
+            }
+          }
+        } catch (catErr) {
+          console.warn('Catalog fallback fetch failed:', catErr);
+        }
+      }
+
+      // 4. Fallback to active models registry if API / DB queries returned empty
+      if (loadedModels.length === 0) {
+        loadedModels = JOSPO_20_ACTIVE_MODELS.map((m, idx) => ({
+          id: `local-model-${idx + 1}`,
+          ...m,
+          is_active: true,
+        }));
+      }
+
+      loadedModels = (loadedModels || []).map((m) => ({
+        ...m,
+        qr_data: normalizeBrandQrData(m) || m.qr_data,
+      }));
+      setModelsCatalog(loadedModels);
+      setStockMap(loadedStocks);
+    } catch (err) {
+      console.error('Error preloading models & stock:', err);
+    }
+  }, []);
   const [destination, setDestination] = useState('');
   const [dispatchDate, setDispatchDate] = useState(todayStr);
   const [remarks, setRemarks] = useState('');
@@ -314,15 +419,16 @@ function NewDispatchContent() {
   useEffect(() => {
     if (planIdParam) {
       setLinkedPlanId(planIdParam);
-      if (vehicleParam) setVehicleNumber(decodeURIComponent(vehicleParam).toUpperCase());
-      if (destParam) setDestination(decodeURIComponent(destParam));
+      if (vehicleParam) setVehicleNumber(safeDecodeParam(vehicleParam).toUpperCase());
+      if (destParam) setDestination(safeDecodeParam(destParam));
       if (plantParam) {
-        const rawPlant = decodeURIComponent(plantParam);
+        const rawPlant = safeDecodeParam(plantParam);
         const resolvedPlant = rawPlant === 'MULTI' ? defaultPlant : normalizePlant(rawPlant);
+        fromLocationRef.current = resolvedPlant;
         setFromLocation(resolvedPlant);
         loadModelsAndStock(resolvedPlant);
       }
-      if (typeParam) setDispatchType(decodeURIComponent(typeParam));
+      if (typeParam) setDispatchType(safeDecodeParam(typeParam));
 
       fetch(`/api/planning?id=${encodeURIComponent(planIdParam)}`)
         .then((r) => r.json())
@@ -365,6 +471,11 @@ function NewDispatchContent() {
   const [nextLoadingPlant, setNextLoadingPlant] = useState(
     defaultPlant === 'E41 G2' ? 'D4' : (defaultPlant === 'C116' ? 'D4' : 'E41 G2')
   );
+  const [editCoLoadingStatus, setEditCoLoadingStatus] = useState('not_applicable');
+  const handleCoLoadingToggle = useCallback((enable) => {
+    setIsCoLoading(enable);
+    setEditCoLoadingStatus(enable ? 'part_loaded' : 'not_applicable');
+  }, []);
 
   useEffect(() => {
     if (nextLoadingPlant === fromLocation) {
@@ -398,16 +509,11 @@ function NewDispatchContent() {
     return next;
   }, []);
 
-  // Catalog cache for instant offline/low-latency lookup
-  const [modelsCatalog, setModelsCatalog] = useState([]);
-  const [stockMap, setStockMap] = useState({}); // model_id -> stock quantity
-  const [manualModelId, setManualModelId] = useState('');
-  const [manualQuantity, setManualQuantity] = useState(1);
-
   const DISPATCH_DRAFT_KEY = 'jospo_dispatch_draft_v1';
   const [draftRestored, setDraftRestored] = useState(false);
   const [draftInfo, setDraftInfo] = useState(null); // { vehicle, destination, totalQty, itemCount, savedAt }
   const isDraftInitializedRef = useRef(false);
+  const isApplyingRemoteSyncRef = useRef(false);
   const feedbackTimerRef = useRef(null);
 
   // Dual-Scanner Gun Mode ('add' = Gun 1 Load, 'subtract' = Gun 2 Remove)
@@ -449,99 +555,9 @@ function NewDispatchContent() {
   const tabIdRef = useRef(`tab-${Math.random().toString(36).slice(2, 9)}`);
   const broadcastChannelRef = useRef(null);
 
-  // Load models catalog and current stock for origin plant (with multi-tier fallback)
-  const loadModelsAndStock = useCallback(async (targetPlant = null) => {
-    try {
-      let loadedModels = [];
-      let loadedStocks = {};
-      const plantToLoad = normalizePlant(targetPlant || fromLocationRef.current);
-
-      // 1. Try fetching via API stock route scoped to the origin plant
-      try {
-        const res = await fetch(`/api/stock?plant=${encodeURIComponent(plantToLoad)}`);
-        if (res.ok) {
-          const data = await res.json();
-          const stockItems = data.currentStock || data.stock || [];
-          if (data.success && stockItems.length > 0) {
-            loadedModels = stockItems.map((m) => ({
-              id: m.model_id || m.id,
-              name: m.model_name || m.name,
-              code: m.model_code || m.code,
-              qr_data: m.qr_data || m.model_code || m.code,
-              manufacturing_plant: m.manufacturing_plant,
-              current_stock: m.current_stock ?? 0,
-              is_active: true,
-            }));
-            stockItems.forEach((m) => {
-              const mid = m.model_id || m.id;
-              loadedStocks[mid] = m.current_stock ?? 0;
-            });
-          }
-        }
-      } catch (apiErr) {
-        console.warn('API stock fetch fallback to models:', apiErr);
-      }
-
-      // 2. Try fetching via /api/models route with dispatch view if stock API returned no items
-      if (loadedModels.length === 0) {
-        try {
-          const res = await fetch(`/api/models?active_only=true&for_plant=${encodeURIComponent(plantToLoad)}&view=dispatch`);
-          if (res.ok) {
-            const data = await res.json();
-            if (data.success && data.models?.length > 0) {
-              loadedModels = data.models;
-              data.models.forEach((m) => {
-                loadedStocks[m.id] = m.current_stock ?? 0;
-              });
-            }
-          }
-        } catch (mErr) {
-          console.warn('API models fetch fallback to direct supabase:', mErr);
-        }
-      }
-
-      // 3. Fallback to catalog API only (never run unpaginated browser stock_transactions queries)
-      if (loadedModels.length === 0) {
-        try {
-          const catRes = await fetch(`/api/models?active_only=true&for_plant=${encodeURIComponent(plantToLoad)}&view=catalog`);
-          if (catRes.ok) {
-            const catData = await catRes.json();
-            if (catData.success && Array.isArray(catData.models) && catData.models.length > 0) {
-              loadedModels = catData.models;
-              catData.models.forEach((m) => {
-                loadedStocks[m.id] = 0;
-              });
-            }
-          }
-        } catch (catErr) {
-          console.warn('Catalog fallback fetch failed:', catErr);
-        }
-      }
-
-      // 4. Fallback to active models registry if API / DB queries returned empty
-      if (loadedModels.length === 0) {
-        loadedModels = JOSPO_20_ACTIVE_MODELS.map((m, idx) => ({
-          id: `local-model-${idx + 1}`,
-          ...m,
-          is_active: true,
-        }));
-      }
-
-      loadedModels = (loadedModels || []).map((m) => ({
-        ...m,
-        qr_data: normalizeBrandQrData(m) || m.qr_data,
-      }));
-      setModelsCatalog(loadedModels);
-      setStockMap(loadedStocks);
-    } catch (err) {
-      console.error('Error preloading models & stock:', err);
-    }
-  }, [supabase]);
-
   const loadedEditIdRef = useRef(null);
   const [editSecondPlant, setEditSecondPlant] = useState(null);
   const [editThirdPlant, setEditThirdPlant] = useState(null);
-  const [editCoLoadingStatus, setEditCoLoadingStatus] = useState('not_applicable');
 
   // Load existing draft/confirmed dispatch if editing
   const loadExistingDraft = useCallback(async (id) => {
@@ -679,14 +695,18 @@ function NewDispatchContent() {
       loadExistingDraft(editId);
       return;
     }
+    if (planIdParam && plantParam) {
+      return;
+    }
     if (activePlant && activePlant !== ALL_PLANTS_ID) {
       const plantId = normalizePlant(activePlant);
+      fromLocationRef.current = plantId;
       setFromLocation(plantId);
       loadModelsAndStock(plantId);
     } else {
       loadModelsAndStock();
     }
-  }, [editId, activePlant, loadModelsAndStock, loadExistingDraft]);
+  }, [editId, planIdParam, plantParam, activePlant, loadModelsAndStock, loadExistingDraft]);
 
   // Keep items' available_stock synced with stockMap
   useEffect(() => {
@@ -819,6 +839,10 @@ function NewDispatchContent() {
 
   // Auto-save active draft into localStorage on every change
   useEffect(() => {
+    if (isApplyingRemoteSyncRef.current) {
+      isApplyingRemoteSyncRef.current = false;
+      return;
+    }
     if (editId || !isDraftInitializedRef.current || submissionSuccess) return;
 
     try {
@@ -903,6 +927,7 @@ function NewDispatchContent() {
 
     const applyRemoteSnapshot = (parsed) => {
       if (!parsed || !Array.isArray(parsed.items)) return;
+      isApplyingRemoteSyncRef.current = true;
       setItems(parsed.items);
       itemsRef.current = parsed.items;
       const restoredIds = Array.isArray(parsed.scannedUnitIds) ? [...parsed.scannedUnitIds] : [];
@@ -923,6 +948,9 @@ function NewDispatchContent() {
       }
       scannedUnitIdsRef.current = new Set(restoredIds);
       setScannedUnitIds(new Set(restoredIds));
+      queueMicrotask(() => {
+        isApplyingRemoteSyncRef.current = false;
+      });
     };
 
     try {
@@ -1417,20 +1445,28 @@ function NewDispatchContent() {
       // 1. Parse the QR code using in-memory catalog
       let parsed = parseScannedQr(cleanCode, modelsCatalog);
 
-      // 2. Dynamic DB Fallback: If not found in loaded catalog, search all active models in database!
+      // 2. Dynamic DB Fallback: If not found in loaded catalog, search active dispatchable models in database!
       if (!parsed || !parsed.matchedModel) {
         try {
-          const { data: dbAllModels } = await supabase
-            .from('cooler_models')
-            .select('*')
-            .eq('is_active', true);
-          if (dbAllModels && dbAllModels.length > 0) {
-            parsed = parseScannedQr(cleanCode, dbAllModels);
-            if (parsed && parsed.matchedModel) {
-              setModelsCatalog((prev) => {
-                if (prev.some((m) => m.id === parsed.matchedModel.id)) return prev;
-                return [...prev, parsed.matchedModel];
-              });
+          if (supabase) {
+            const { data: dbAllModels } = await supabase
+              .from('cooler_models')
+              .select('*')
+              .eq('is_active', true);
+            const activeOrigin = normalizePlant(fromLocationRef.current);
+            const validModels = (dbAllModels || []).filter((m) => {
+              if (isRawMaterialModel(m)) return false;
+              const mPlant = resolveModelManufacturingPlant(m);
+              return activeOrigin === 'F37' ? mPlant === 'F37' : mPlant !== 'F37';
+            });
+            if (validModels.length > 0) {
+              parsed = parseScannedQr(cleanCode, validModels);
+              if (parsed && parsed.matchedModel) {
+                setModelsCatalog((prev) => {
+                  if (prev.some((m) => m.id === parsed.matchedModel.id)) return prev;
+                  return [...prev, parsed.matchedModel];
+                });
+              }
             }
           }
         } catch (dbErr) {
@@ -1459,13 +1495,15 @@ function NewDispatchContent() {
       }
       if (!model || String(model.id).startsWith('local-model-')) {
         try {
-          const { data: dbModel } = await supabase
-            .from('cooler_models')
-            .select('*')
-            .eq('code', modelCode)
-            .maybeSingle();
-          if (dbModel?.id) {
-            model = dbModel;
+          if (supabase) {
+            const { data: dbModel } = await supabase
+              .from('cooler_models')
+              .select('*')
+              .eq('code', modelCode)
+              .maybeSingle();
+            if (dbModel?.id) {
+              model = dbModel;
+            }
           }
         } catch (err) {
           console.warn('Could not resolve model UUID:', err);
@@ -2614,6 +2652,7 @@ function NewDispatchContent() {
         if (!confirmRes.ok || confirmData.success === false) {
           throw new Error(confirmData.error || 'Stock deduction failed during confirmation');
         }
+        assignedChallanNo = confirmData.challan_number || assignedChallanNo;
       } else {
         // Create & auto-confirm in ONE authenticated server API call
         const postRes = await fetch('/api/dispatch', {
@@ -2678,8 +2717,11 @@ function NewDispatchContent() {
         }
       } catch (e) {}
 
-      // Sync linked plan status (keep 'loading' if multi-plant co-loading still has stops remaining)
-      if (linkedPlanId) {
+      // Sync linked plan status (keep 'loading' if co-loading or multi-plant split stops remain)
+      const isMultiPlantPlan =
+        activePlanData?.plant === 'MULTI' ||
+        (Array.isArray(activePlanData?.distinct_plants) && activePlanData.distinct_plants.length > 1);
+      if (linkedPlanId && !isMultiPlantPlan) {
         try {
           await fetch('/api/planning', {
             method: 'PATCH',
@@ -2817,7 +2859,11 @@ function NewDispatchContent() {
                   barcodeBufferRef.current = '';
                   setLastScannedFeedback(null);
                   setLastScannedModel(null);
-                  setIsCoLoading(false);
+                  handleCoLoadingToggle(false);
+                  setEditSecondPlant(null);
+                  setEditThirdPlant(null);
+                  setExistingDispatchStatus(null);
+                  loadedEditIdRef.current = null;
                   setNextLoadingPlant(getOtherPlants(fromLocation)[0]?.id || 'D4');
                   setLinkedPlanId(null);
                   setActivePlanData(null);
@@ -2838,6 +2884,7 @@ function NewDispatchContent() {
                   setRemarks('');
                   setDispatchType('party');
                   setCurrentStep(1);
+                  if (editId) router.replace('/dispatch/new');
                 }}
                 className="btn-secondary text-sm py-2 px-5"
               >
@@ -4331,7 +4378,7 @@ function NewDispatchContent() {
                 {/* Option 1: Completed */}
                 <button
                   type="button"
-                  onClick={() => setIsCoLoading(false)}
+                  onClick={() => handleCoLoadingToggle(false)}
                   className={`p-3.5 rounded-xl border text-left transition-all flex items-start space-x-3 cursor-pointer ${
                     !isCoLoading
                       ? 'bg-emerald-50/90 border-emerald-500 ring-2 ring-emerald-300 shadow-xs'
@@ -4361,7 +4408,7 @@ function NewDispatchContent() {
                 {/* Option 2: Send to... */}
                 <button
                   type="button"
-                  onClick={() => setIsCoLoading(true)}
+                  onClick={() => handleCoLoadingToggle(true)}
                   className={`p-3.5 rounded-xl border text-left transition-all flex items-start space-x-3 cursor-pointer ${
                     isCoLoading
                       ? 'bg-indigo-50/90 border-indigo-500 ring-2 ring-indigo-300 shadow-xs'
@@ -4521,7 +4568,7 @@ function NewDispatchContent() {
                 <div className="flex items-center gap-1.5 flex-shrink-0">
                   <button
                     type="button"
-                    onClick={() => setIsCoLoading(false)}
+                    onClick={() => handleCoLoadingToggle(false)}
                     className={`px-3 py-1 rounded-lg text-xs font-bold border transition-all ${
                       !isCoLoading
                         ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
@@ -4532,7 +4579,7 @@ function NewDispatchContent() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setIsCoLoading(true)}
+                    onClick={() => handleCoLoadingToggle(true)}
                     className={`px-3 py-1 rounded-lg text-xs font-bold border transition-all ${
                       isCoLoading
                         ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'

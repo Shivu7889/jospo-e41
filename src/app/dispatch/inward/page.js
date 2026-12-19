@@ -18,6 +18,7 @@ import {
   normalizePlant,
   isRawMaterialModel,
   resolveModelManufacturingPlant,
+  isOwnerUser,
 } from '@/lib/plants';
 import {
   JOSPO_20_ACTIVE_MODELS,
@@ -56,7 +57,7 @@ function VehicleInwardContent() {
     }
   }, [activePlant, router]);
 
-  const isOwnerOrAdmin = isOwner || employee?.role === 'owner' || employee?.role === 'admin' || employee?.is_owner === true;
+  const isOwnerOrAdmin = isOwner || isOwnerUser(employee);
   const defaultPlant = useMemo(() => {
     if (activePlant && activePlant !== ALL_PLANTS_ID && activePlant !== 'F37') return activePlant;
     if (userPlant && userPlant !== ALL_PLANTS_ID && userPlant !== 'F37') return userPlant;
@@ -103,15 +104,47 @@ function VehicleInwardContent() {
   const [items, setItems] = useState([]);
   const itemsRef = useRef([]);
   const commitItems = useCallback((updater) => {
-    setItems((prev) => {
-      const next = typeof updater === 'function' ? updater(prev) : updater;
-      itemsRef.current = next;
-      return next;
-    });
+    const prev = Array.isArray(itemsRef.current) ? itemsRef.current : [];
+    const next = typeof updater === 'function' ? updater(prev) : updater;
+    itemsRef.current = next;
+    setItems(next);
+    return next;
   }, []);
 
   const [scannedUnitIds, setScannedUnitIds] = useState(() => new Set());
   const scannedUnitIdsRef = useRef(new Set());
+
+  const releaseItemUnitKeys = useCallback((item, serialsSubset = null, qrsSubset = null) => {
+    if (!item) return;
+    const targetQrs = qrsSubset || item.scanned_qrs || [];
+    const targetSerials = serialsSubset || item.scanned_serials || [];
+    let changed = false;
+
+    for (const q of targetQrs) {
+      for (const k of buildUnitUniquenessKeys({
+        modelCode: q?.model_code || item.model_code,
+        qrData: q?.qr_data || item.qr_data || '',
+        serialNumber: q?.serial_number,
+        rawQr: q?.raw_qr || '',
+      })) {
+        if (scannedUnitIdsRef.current.delete(k)) changed = true;
+      }
+    }
+    for (const s of targetSerials) {
+      if (!s) continue;
+      for (const k of buildUnitUniquenessKeys({
+        modelCode: item.model_code,
+        qrData: item.qr_data || '',
+        serialNumber: s,
+        rawQr: '',
+      })) {
+        if (scannedUnitIdsRef.current.delete(k)) changed = true;
+      }
+    }
+    if (changed) {
+      setScannedUnitIds(new Set(scannedUnitIdsRef.current));
+    }
+  }, []);
 
   // Manual add form
   const [manualModelId, setManualModelId] = useState('');
@@ -416,17 +449,29 @@ function VehicleInwardContent() {
             return;
           }
 
-          if (boxKeys.length > 0 || uniqueId) {
+          if (
+            serialNum &&
+            (existingItem.scanned_serials?.length || 0) > 0 &&
+            !existingItem.scanned_serials.includes(serialNum)
+          ) {
+            playRejectTone();
+            showFeedback(`⚠️ Box #${serialNum} for ${matchedModel.code} is not scanned in this vehicle.`, 'error');
+            return;
+          }
+
+          const nextQty = existingItem.quantity - 1;
+          if (serialNum) {
             if (uniqueId) scannedUnitIdsRef.current.delete(uniqueId);
             for (const k of boxKeys) scannedUnitIdsRef.current.delete(k);
             setScannedUnitIds(new Set(scannedUnitIdsRef.current));
+          } else if (nextQty <= 0) {
+            releaseItemUnitKeys(existingItem);
           }
 
           commitItems((prev) =>
             prev
               .map((it) => {
                 if (it.model_id !== matchedModel.id) return it;
-                const nextQty = it.quantity - 1;
                 if (nextQty <= 0) return null;
                 let nextSerials = [...(it.scanned_serials || [])];
                 let nextQrs = [...(it.scanned_qrs || [])];
@@ -436,9 +481,6 @@ function VehicleInwardContent() {
                     nextSerials.splice(idx, 1);
                     if (idx < nextQrs.length) nextQrs.splice(idx, 1);
                   }
-                } else if (nextSerials.length > nextQty) {
-                  nextSerials = nextSerials.slice(0, nextQty);
-                  nextQrs = nextQrs.slice(0, nextQty);
                 }
                 return { ...it, quantity: nextQty, scanned_serials: nextSerials, scanned_qrs: nextQrs };
               })
@@ -596,10 +638,10 @@ function VehicleInwardContent() {
       const snIdx = lastScannedModel.serialNumber ? prevSerials.lastIndexOf(lastScannedModel.serialNumber) : -1;
       const remainingSerials = snIdx >= 0
         ? [...prevSerials.slice(0, snIdx), ...prevSerials.slice(snIdx + 1)]
-        : prevSerials.slice(0, -1);
+        : prevSerials;
       const remainingQrs = snIdx >= 0 && snIdx < prevQrs.length
         ? [...prevQrs.slice(0, snIdx), ...prevQrs.slice(snIdx + 1)]
-        : prevQrs.slice(0, -1);
+        : prevQrs;
 
       return prev.map((it) =>
         it.model_id === target.model_id
@@ -659,48 +701,31 @@ function VehicleInwardContent() {
     }
     if (isNaN(qty) || qty < 0) return;
 
-    commitItems((prev) =>
-      prev
-        .map((it) => {
-          if (it.model_id !== modelId) return it;
-          if (qty === 0) {
-            for (const q of it.scanned_qrs || []) {
-              for (const k of buildUnitUniquenessKeys({
-                modelCode: it.model_code,
-                qrData: q.qr_data || it.qr_data || '',
-                serialNumber: q.serial_number,
-                rawQr: q.raw_qr || '',
-              })) {
-                scannedUnitIdsRef.current.delete(k);
-              }
-            }
-            setScannedUnitIds(new Set(scannedUnitIdsRef.current));
-            return null;
-          }
+    const currentItem = (itemsRef.current || []).find((it) => it.model_id === modelId);
+    if (!currentItem) return;
 
-          let nextSerials = it.scanned_serials || [];
-          let nextQrs = it.scanned_qrs || [];
-          if (nextSerials.length > qty) {
-            const removed = nextSerials.slice(qty);
-            const removedQrs = nextQrs.slice(qty);
-            nextSerials = nextSerials.slice(0, qty);
-            nextQrs = nextQrs.slice(0, qty);
-            for (let i = 0; i < removed.length; i++) {
-              const rq = removedQrs[i];
-              for (const k of buildUnitUniquenessKeys({
-                modelCode: it.model_code,
-                qrData: rq?.qr_data || it.qr_data || '',
-                serialNumber: removed[i],
-                rawQr: rq?.raw_qr || '',
-              })) {
-                scannedUnitIdsRef.current.delete(k);
-              }
-            }
-            setScannedUnitIds(new Set(scannedUnitIdsRef.current));
-          }
-          return { ...it, quantity: qty, scanned_serials: nextSerials, scanned_qrs: nextQrs };
-        })
-        .filter(Boolean)
+    if (qty === 0) {
+      releaseItemUnitKeys(currentItem);
+      commitItems((prev) => prev.filter((it) => it.model_id !== modelId));
+      return;
+    }
+
+    let nextSerials = currentItem.scanned_serials || [];
+    let nextQrs = currentItem.scanned_qrs || [];
+    if (nextSerials.length > qty) {
+      const removedSerials = nextSerials.slice(qty);
+      const removedQrs = nextQrs.slice(qty);
+      nextSerials = nextSerials.slice(0, qty);
+      nextQrs = nextQrs.slice(0, qty);
+      releaseItemUnitKeys(currentItem, removedSerials, removedQrs);
+    }
+
+    commitItems((prev) =>
+      prev.map((it) =>
+        it.model_id === modelId
+          ? { ...it, quantity: qty, scanned_serials: nextSerials, scanned_qrs: nextQrs }
+          : it
+      )
     );
   };
 
@@ -1106,8 +1131,9 @@ function VehicleInwardContent() {
               {showCameraScanner ? (
                 <div className="max-w-md mx-auto border border-gray-200 rounded-xl overflow-hidden bg-black p-2">
                   <QRScanner
-                    onScanSuccess={(text) => handleScan(text, { source: 'camera' })}
-                    onScanError={(err) => console.warn('Camera scanner note:', err)}
+                    onScan={(text) => handleScan(text, { source: 'camera' })}
+                    onError={(err) => console.warn('Camera scanner note:', err)}
+                    suppressAudio={true}
                   />
                 </div>
               ) : (
@@ -1172,6 +1198,12 @@ function VehicleInwardContent() {
                   step="1"
                   value={manualQty}
                   onChange={(e) => setManualQty(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleManualAdd(e);
+                    }
+                  }}
                   className="input-field text-sm font-bold text-center"
                 />
               </div>

@@ -70,8 +70,34 @@ export async function GET(request) {
       }
     }
 
-    const buildDispatchQuery = (withExtendedRelations = true) => {
-      const selectClause = withExtendedRelations
+    const buildDispatchQuery = (relationTier = 'full') => {
+      const hasExt = relationTier !== 'basic';
+      const serialSelect =
+        relationTier === 'full'
+          ? `dispatch_serials(
+          id,
+          model_id,
+          model_code,
+          qr_data,
+          raw_qr,
+          serial_number,
+          unique_key,
+          loaded_plant,
+          is_active
+        ),`
+          : relationTier === 'base_serials'
+            ? `dispatch_serials(
+          id,
+          model_id,
+          model_code,
+          serial_number,
+          unique_key,
+          loaded_plant,
+          is_active
+        ),`
+            : '';
+
+      const selectClause = hasExt
         ? `
         *,
         parties(
@@ -83,17 +109,7 @@ export async function GET(request) {
           state,
           address
         ),
-        dispatch_serials(
-          id,
-          model_id,
-          model_code,
-          qr_data,
-          raw_qr,
-          serial_number,
-          unique_key,
-          loaded_plant,
-          is_active
-        ),
+        ${serialSelect}
         dispatch_items(
           id,
           quantity,
@@ -151,7 +167,7 @@ export async function GET(request) {
         .range(offsetParam, offsetParam + dbScanLimit - 1);
 
       if (status && status !== 'all') q = q.eq('status', status);
-      if (withExtendedRelations && dispatchTypeParam && (dispatchTypeParam === 'local' || dispatchTypeParam === 'party')) {
+      if (hasExt && dispatchTypeParam && (dispatchTypeParam === 'local' || dispatchTypeParam === 'party')) {
         q = q.eq('dispatch_type', dispatchTypeParam);
       }
       if (dateFrom) q = q.gte('dispatch_date', dateFrom);
@@ -159,7 +175,7 @@ export async function GET(request) {
       if (search) {
         const cleanSearch = sanitizePostgrestSearch(search);
         if (cleanSearch) {
-          q = withExtendedRelations
+          q = hasExt
             ? q.or(
                 `vehicle_number.ilike.%${cleanSearch}%,destination.ilike.%${cleanSearch}%,challan_number.ilike.%${cleanSearch}%,lr_number.ilike.%${cleanSearch}%,driver_name.ilike.%${cleanSearch}%,remarks.ilike.%${cleanSearch}%`
               )
@@ -169,12 +185,24 @@ export async function GET(request) {
       return q;
     };
 
-    const useExtended = !isFeatureDisabled('dispatch_ext');
-    let { data, error } = await buildDispatchQuery(useExtended);
+    const initialTier = isFeatureDisabled('dispatch_ext')
+      ? 'basic'
+      : isFeatureDisabled('dispatch_ext_qr')
+        ? 'base_serials'
+        : 'full';
 
-    if (useExtended && error && isMissingSchemaError(error)) {
+    let { data, error } = await buildDispatchQuery(initialTier);
+
+    if (initialTier === 'full' && error && isMissingSchemaError(error)) {
+      markFeatureDisabled('dispatch_ext_qr', 30 * 1000);
+      const midRes = await buildDispatchQuery('base_serials');
+      data = midRes.data;
+      error = midRes.error;
+    }
+
+    if (initialTier !== 'basic' && error && isMissingSchemaError(error)) {
       markFeatureDisabled('dispatch_ext', 30 * 1000);
-      const fbRes = await buildDispatchQuery(false);
+      const fbRes = await buildDispatchQuery('basic');
       data = fbRes.data;
       error = fbRes.error;
     }
@@ -239,13 +267,15 @@ export async function POST(request) {
       seal_number = '',
     } = body;
 
+    const normalizedDispatchDate = (dispatch_date && String(dispatch_date).trim()) || getTodayIST();
     const normalizedType = dispatch_type === 'local' ? 'local' : 'party';
     const normalizedFromPlant = normalizePlant(from_location || 'E41 G2');
     const isOwner = isOwnerUser(employee);
     const isOwnerOrAdmin = isOwner || employee.role === 'admin';
-    if (!isOwnerOrAdmin && employee.plant && normalizePlant(employee.plant) !== normalizedFromPlant) {
+    const userPlant = employee.plant && employee.plant !== 'ALL' ? normalizePlant(employee.plant) : '';
+    if (!isOwnerOrAdmin && userPlant && userPlant !== normalizedFromPlant) {
       return NextResponse.json(
-        { error: `Unauthorized: You can only create dispatches from your assigned plant (${normalizePlant(employee.plant)}).` },
+        { error: `Unauthorized: You can only create dispatches from your assigned plant (${userPlant}).` },
         { status: 403 }
       );
     }
@@ -313,10 +343,19 @@ export async function POST(request) {
 
     // 2. Verify model existence, active flag & F37 isolation in ONE batch query
     const uniqueModelIds = Array.from(new Set(normalizedItems.map((it) => it.model_id)));
-    const { data: validModels, error: modelsErr } = await adminDb
+    let { data: validModels, error: modelsErr } = await adminDb
       .from('cooler_models')
       .select('id, code, qr_data, manufacturing_plant, description, is_active')
       .in('id', uniqueModelIds);
+
+    if (modelsErr && isMissingSchemaError(modelsErr)) {
+      const fbModels = await adminDb
+        .from('cooler_models')
+        .select('id, code, qr_data, description, is_active')
+        .in('id', uniqueModelIds);
+      validModels = fbModels.data;
+      modelsErr = fbModels.error;
+    }
 
     if (modelsErr) {
       return NextResponse.json({ error: modelsErr.message }, { status: 400 });
@@ -417,7 +456,7 @@ export async function POST(request) {
       vehicle_number: vehicle_number.trim().toUpperCase(),
       from_location: normalizedFromPlant,
       destination: destination.trim(),
-      dispatch_date,
+      dispatch_date: normalizedDispatchDate,
       remarks: compiledRemarks,
       status: 'draft',
       employee_id: employeeId,

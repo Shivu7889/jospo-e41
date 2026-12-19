@@ -33,8 +33,9 @@ export async function POST(request, { params }) {
 
     const isOwner = isOwnerUser(employee);
     const isOwnerOrAdmin = isOwner || employee.role === 'admin';
+    const userPlant = employee.plant && employee.plant !== 'ALL' ? normalizePlant(employee.plant) : '';
     const originPlant = normalizePlant(dispatch.from_location || 'E41 G2');
-    if (!isOwnerOrAdmin && employee.plant && normalizePlant(employee.plant) !== originPlant) {
+    if (!isOwnerOrAdmin && userPlant && userPlant !== originPlant) {
       return NextResponse.json(
         { error: `Unauthorized: You can only confirm dispatches for ${normalizePlant(employee.plant)} plant.` },
         { status: 403 }
@@ -57,7 +58,7 @@ export async function POST(request, { params }) {
       if (!Number.isInteger(q) || q <= 0) {
         return NextResponse.json({ error: 'Dispatch contains invalid item quantity.' }, { status: 400 });
       }
-      if (!isOwnerOrAdmin && employee.plant && it.loaded_plant && normalizePlant(it.loaded_plant) !== normalizePlant(employee.plant)) {
+      if (!isOwnerOrAdmin && userPlant && it.loaded_plant && normalizePlant(it.loaded_plant) !== userPlant) {
         return NextResponse.json(
           { error: `Unauthorized: Item plant (${normalizePlant(it.loaded_plant)}) does not match your plant (${normalizePlant(employee.plant)}).` },
           { status: 403 }
@@ -69,7 +70,8 @@ export async function POST(request, { params }) {
     const nowIso = new Date().toISOString();
     const transferStatus = dispatch.transfer_status || 'completed';
 
-    const existingChallan = dispatch.challan_number || parseDispatchErpMeta(dispatch.remarks).challan_number || '';
+    const rawChallan = dispatch.challan_number || parseDispatchErpMeta(dispatch.remarks).challan_number || '';
+    const existingChallan = /^DRAFT-/i.test(String(rawChallan).trim()) ? '' : String(rawChallan).trim();
     const challanNumber = existingChallan || (await generateNextChallanNumber(adminDb));
     let confirmedRemarks = dispatch.remarks || '';
     if (!existingChallan) {
@@ -152,6 +154,8 @@ export async function POST(request, { params }) {
         .update({
           status: 'draft',
           confirmed_at: null,
+          challan_number: dispatch.challan_number || null,
+          remarks: dispatch.remarks || '',
           ...('transfer_status' in dispatch ? { transfer_status: dispatch.transfer_status || null } : {}),
           updated_at: new Date().toISOString(),
         })

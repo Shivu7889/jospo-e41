@@ -1,11 +1,11 @@
 import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
 import { createAdminSupabase } from '@/lib/supabase-server';
-import { resolveItemLoadedPlant, resolveDispatchType } from '@/lib/dispatch';
+import { resolveItemLoadedPlant, resolveDispatchType, isVehicleInward } from '@/lib/dispatch';
 import { releaseDispatchSerials } from '@/lib/dispatch-server';
 import { normalizePlant, resolveDestinationPlant, resolveTransferStatus, resolveTransactionPlant } from '@/lib/plants';
 import { clearStockCache } from '@/app/api/stock/route';
-import { invalidateCache } from '@/lib/serverCache';
+import { invalidateCache, isMissingSchemaError } from '@/lib/serverCache';
 
 export const dynamic = 'force-dynamic';
 
@@ -52,6 +52,13 @@ export async function POST(request, { params }) {
       return NextResponse.json({ success: false, error: 'Dispatch not found.' }, { status: 404 });
     }
 
+    if (isVehicleInward(dispatch)) {
+      return NextResponse.json(
+        { success: false, error: 'Vehicle Inward entries must be modified via /api/dispatch/inward.' },
+        { status: 400 }
+      );
+    }
+
     if (dispatch.status !== 'confirmed') {
       return NextResponse.json(
         { success: false, error: `Only confirmed dispatches can be cancelled (current: ${dispatch.status}).` },
@@ -95,11 +102,19 @@ export async function POST(request, { params }) {
     }
 
     // Restore exact original dispatch stock deductions (falling back to dispatch_items if ledger rows absent)
-    const { data: dispatchStockRows } = await adminDb
+    let { data: dispatchStockRows, error: dsRowsErr } = await adminDb
       .from('stock_transactions')
       .select('model_id, quantity, plant, notes')
       .eq('reference_id', id)
       .eq('transaction_type', 'dispatch');
+    if (dsRowsErr && isMissingSchemaError(dsRowsErr)) {
+      const fb = await adminDb
+        .from('stock_transactions')
+        .select('model_id, quantity, notes')
+        .eq('reference_id', id)
+        .eq('transaction_type', 'dispatch');
+      dispatchStockRows = fb.data;
+    }
 
     let reversalRows = [];
     if (Array.isArray(dispatchStockRows) && dispatchStockRows.length > 0) {
@@ -150,11 +165,19 @@ export async function POST(request, { params }) {
     }
 
     // Also reverse any co-load offloaded transfer_in credits and transfer_out debits tied to this dispatch
-    const { data: transferInRows } = await adminDb
+    let { data: transferInRows, error: tiRowsErr } = await adminDb
       .from('stock_transactions')
       .select('model_id, quantity, plant, transaction_type, notes')
       .eq('reference_id', id)
       .in('transaction_type', ['transfer_in', 'transfer_out', 'adjustment']);
+    if (tiRowsErr && isMissingSchemaError(tiRowsErr)) {
+      const fb = await adminDb
+        .from('stock_transactions')
+        .select('model_id, quantity, transaction_type, notes')
+        .eq('reference_id', id)
+        .in('transaction_type', ['transfer_in', 'transfer_out', 'adjustment']);
+      transferInRows = fb.data;
+    }
 
     if (Array.isArray(transferInRows) && transferInRows.length > 0 && !(isLocalTransfer && transferStatus === 'received')) {
       for (const tRow of transferInRows) {

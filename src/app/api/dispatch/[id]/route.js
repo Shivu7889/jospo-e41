@@ -30,7 +30,20 @@ import {
 } from '@/lib/plants';
 import { createAdminSupabase } from '@/lib/supabase-server';
 import { clearStockCache } from '@/app/api/stock/route';
-import { invalidateCache } from '@/lib/serverCache';
+import { invalidateCache, isMissingSchemaError } from '@/lib/serverCache';
+
+/**
+ * Helper to restore deleted/replaced dispatch_items rows while tolerating schemas
+ * without extended loaded_plant / loaded_by columns.
+ */
+async function restoreDispatchItemsSnapshot(adminDb, previousItems) {
+  if (!Array.isArray(previousItems) || previousItems.length === 0) return;
+  const { error } = await adminDb.from('dispatch_items').insert(previousItems);
+  if (error && isMissingSchemaError(error)) {
+    const bare = previousItems.map(({ loaded_plant, loaded_by, ...rest }) => rest);
+    await adminDb.from('dispatch_items').insert(bare);
+  }
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -43,9 +56,56 @@ export async function GET(request, { params }) {
     const adminDb = createAdminSupabase() || supabase;
     const { id } = params;
 
-    let { data, error } = await adminDb
-      .from('dispatches')
-      .select(`
+    const buildSingleSelect = (tier = 'full') => {
+      if (tier === 'basic') {
+        return `
+          *,
+          dispatch_items(
+            id,
+            quantity,
+            model_id,
+            cooler_models(
+              id,
+              name,
+              code,
+              qr_data
+            )
+          ),
+          employees!dispatches_employee_id_fkey(
+            id,
+            name,
+            email,
+            role
+          ),
+          cancelled_by_employee:employees!dispatches_cancelled_by_fkey(
+            id,
+            name
+          )
+        `;
+      }
+      const serialSelect =
+        tier === 'full'
+          ? `dispatch_serials(
+          id,
+          model_id,
+          model_code,
+          qr_data,
+          raw_qr,
+          serial_number,
+          unique_key,
+          loaded_plant,
+          is_active
+        ),`
+          : `dispatch_serials(
+          id,
+          model_id,
+          model_code,
+          serial_number,
+          unique_key,
+          loaded_plant,
+          is_active
+        ),`;
+      return `
         *,
         parties(
           id,
@@ -56,17 +116,7 @@ export async function GET(request, { params }) {
           state,
           address
         ),
-        dispatch_serials(
-          id,
-          model_id,
-          model_code,
-          qr_data,
-          raw_qr,
-          serial_number,
-          unique_key,
-          loaded_plant,
-          is_active
-        ),
+        ${serialSelect}
         dispatch_items(
           id,
           quantity,
@@ -90,48 +140,29 @@ export async function GET(request, { params }) {
           id,
           name
         )
-      `)
+      `;
+    };
+
+    let { data, error } = await adminDb
+      .from('dispatches')
+      .select(buildSingleSelect('full'))
       .eq('id', id)
       .single();
 
-    if (
-      error &&
-      (error.code === 'PGRST204' ||
-        error.code === 'PGRST200' ||
-        error.code === '42P01' ||
-        error.code === '42703' ||
-        error.message?.includes('qr_data') ||
-        error.message?.includes('raw_qr') ||
-        error.message?.includes('loaded_plant') ||
-        error.message?.includes('parties') ||
-        error.message?.includes('dispatch_serials'))
-    ) {
+    if (error && isMissingSchemaError(error)) {
+      const midQuery = await (adminDb || supabase)
+        .from('dispatches')
+        .select(buildSingleSelect('base_serials'))
+        .eq('id', id)
+        .single();
+      data = midQuery.data;
+      error = midQuery.error;
+    }
+
+    if (error && isMissingSchemaError(error)) {
       const fallbackQuery = await (adminDb || supabase)
         .from('dispatches')
-        .select(`
-          *,
-          dispatch_items(
-            id,
-            quantity,
-            model_id,
-            cooler_models(
-              id,
-              name,
-              code,
-              qr_data
-            )
-          ),
-          employees!dispatches_employee_id_fkey(
-            id,
-            name,
-            email,
-            role
-          ),
-          cancelled_by_employee:employees!dispatches_cancelled_by_fkey(
-            id,
-            name
-          )
-        `)
+        .select(buildSingleSelect('basic'))
         .eq('id', id)
         .single();
       data = fallbackQuery.data;
@@ -295,14 +326,17 @@ export async function PUT(request, { params }) {
       );
     }
 
-    if (
-      !isOwnerOrAdmin &&
-      !isRoutingUpdateOnly &&
-      auth.employee.plant &&
-      normalizePlant(existing.from_location || 'E41 G2') !== normalizePlant(auth.employee.plant)
-    ) {
+    const userPlant = auth.employee.plant && auth.employee.plant !== 'ALL' ? normalizePlant(auth.employee.plant) : '';
+    const existingOriginPlant = normalizePlant(existing.from_location || 'E41 G2');
+    const nextStopPlant = resolveNextLoadingPlant(existing);
+    const canModifyDispatch =
+      !userPlant ||
+      userPlant === existingOriginPlant ||
+      (isRoutingUpdateOnly && nextStopPlant && userPlant === nextStopPlant);
+
+    if (!isOwnerOrAdmin && !canModifyDispatch) {
       return NextResponse.json(
-        { error: `Unauthorized: You can only modify dispatches from your assigned plant (${normalizePlant(auth.employee.plant)}).` },
+        { error: `Unauthorized: You can only modify dispatches from your assigned plant (${userPlant}).` },
         { status: 403 }
       );
     }
@@ -310,8 +344,8 @@ export async function PUT(request, { params }) {
     if (
       !isOwnerOrAdmin &&
       from_location !== undefined &&
-      auth.employee.plant &&
-      normalizePlant(from_location) !== normalizePlant(auth.employee.plant)
+      userPlant &&
+      normalizePlant(from_location) !== userPlant
     ) {
       return NextResponse.json(
         { error: `Unauthorized: Cannot reassign dispatch origin plant to ${normalizePlant(from_location)}.` },
@@ -482,10 +516,19 @@ export async function PUT(request, { params }) {
       normalizedItems = Array.from(mergedMap.values());
 
       const uniqueModelIds = Array.from(new Set(normalizedItems.map((it) => it.model_id)));
-      const { data: modelRows, error: modelCheckErr } = await adminDb
+      let { data: modelRows, error: modelCheckErr } = await adminDb
         .from('cooler_models')
         .select('id, code, qr_data, manufacturing_plant, description, is_active')
         .in('id', uniqueModelIds);
+
+      if (modelCheckErr && isMissingSchemaError(modelCheckErr)) {
+        const fbModelRows = await adminDb
+          .from('cooler_models')
+          .select('id, code, qr_data, description, is_active')
+          .in('id', uniqueModelIds);
+        modelRows = fbModelRows.data;
+        modelCheckErr = fbModelRows.error;
+      }
 
       if (modelCheckErr) {
         return NextResponse.json({ error: `Failed to verify cooler models: ${modelCheckErr.message}` }, { status: 400 });
@@ -582,7 +625,10 @@ export async function PUT(request, { params }) {
       }
       const prevMeta = parseDispatchErpMeta(existing.remarks);
       const erpMetaTag = formatDispatchErpMeta({
-        challan_number: existing.challan_number || prevMeta.challan_number || resolveDispatchChallanNumber(existing),
+        challan_number:
+      existing.status === 'draft'
+        ? existing.challan_number || prevMeta.challan_number || ''
+        : existing.challan_number || prevMeta.challan_number || resolveDispatchChallanNumber(existing),
         driver_name: driver_name !== undefined ? driver_name : (existing.driver_name ?? prevMeta.driver_name),
         driver_phone: driver_phone !== undefined ? driver_phone : (existing.driver_phone ?? prevMeta.driver_phone),
         transporter_name: transporter_name !== undefined ? transporter_name : (existing.transporter_name ?? prevMeta.transporter_name),
@@ -660,10 +706,18 @@ export async function PUT(request, { params }) {
 
     // If items were provided, replace line items, sync serials, and update stock ledger atomically
     if (Array.isArray(normalizedItems)) {
-      const { data: previousItems } = await adminDb
+      let { data: previousItems, error: prevItemsErr } = await adminDb
         .from('dispatch_items')
         .select('dispatch_id, model_id, quantity, loaded_plant, loaded_by')
         .eq('dispatch_id', id);
+
+      if (prevItemsErr && isMissingSchemaError(prevItemsErr)) {
+        const fbPrevItems = await adminDb
+          .from('dispatch_items')
+          .select('dispatch_id, model_id, quantity')
+          .eq('dispatch_id', id);
+        previousItems = fbPrevItems.data;
+      }
 
       const lineItems = normalizedItems.map((it) => ({
         dispatch_id: id,
@@ -687,16 +741,14 @@ export async function PUT(request, { params }) {
           .from('dispatch_items')
           .insert(lineItems);
 
-        if (insertItemsError && (insertItemsError.message?.includes('loaded_plant') || insertItemsError.message?.includes('loaded_by') || insertItemsError.code === 'PGRST204' || insertItemsError.code === '42703')) {
+        if (insertItemsError && isMissingSchemaError(insertItemsError)) {
           const fallbackItems = lineItems.map(({ loaded_plant, loaded_by, ...rest }) => rest);
           const fbResult = await adminDb.from('dispatch_items').insert(fallbackItems);
           insertItemsError = fbResult.error;
         }
 
         if (insertItemsError) {
-          if (previousItems && previousItems.length > 0) {
-            await adminDb.from('dispatch_items').insert(previousItems);
-          }
+          await restoreDispatchItemsSnapshot(adminDb, previousItems);
           return NextResponse.json({ error: insertItemsError.message }, { status: 400 });
         }
       }
@@ -704,9 +756,7 @@ export async function PUT(request, { params }) {
       const serialSync = await syncDispatchSerials(adminDb, id, hasSerialPayload ? serialEntries : []);
       if (serialSync?.error) {
         await adminDb.from('dispatch_items').delete().eq('dispatch_id', id);
-        if (previousItems && previousItems.length > 0) {
-          await adminDb.from('dispatch_items').insert(previousItems);
-        }
+        await restoreDispatchItemsSnapshot(adminDb, previousItems);
         return NextResponse.json(
           { error: `Failed to sync scanned serial numbers: ${serialSync.error}` },
           { status: 409 }
@@ -717,11 +767,19 @@ export async function PUT(request, { params }) {
         // Pair any legacy unpaired co-load transfer_in offloads with a matching transfer_out
         // before replacing customer dispatch deductions so company stock stays exact
         try {
-          const { data: transferTxs } = await adminDb
+          let { data: transferTxs, error: ttErr } = await adminDb
             .from('stock_transactions')
             .select('model_id, transaction_type, quantity, plant, notes')
             .eq('reference_id', id)
             .in('transaction_type', ['transfer_in', 'transfer_out', 'adjustment']);
+          if (ttErr && isMissingSchemaError(ttErr)) {
+            const fbTt = await adminDb
+              .from('stock_transactions')
+              .select('model_id, transaction_type, quantity, notes')
+              .eq('reference_id', id)
+              .in('transaction_type', ['transfer_in', 'transfer_out', 'adjustment']);
+            transferTxs = fbTt.data;
+          }
 
           const netOffloadByModel = {};
           for (const tRow of transferTxs || []) {
@@ -806,9 +864,25 @@ export async function PUT(request, { params }) {
           }
 
           if (stockInsertError) {
+            await adminDb.from('dispatch_items').delete().eq('dispatch_id', id);
+            await restoreDispatchItemsSnapshot(adminDb, previousItems);
             if (prevStockTxs && prevStockTxs.length > 0) {
-              await adminDb.from('stock_transactions').insert(prevStockTxs);
+              const { error: restoreStockErr } = await adminDb.from('stock_transactions').insert(prevStockTxs);
+              if (restoreStockErr && isMissingSchemaError(restoreStockErr)) {
+                await adminDb
+                  .from('stock_transactions')
+                  .insert(prevStockTxs.map(({ plant, ...rest }) => rest));
+              }
             }
+            const headerRestore = {
+              vehicle_number: existing.vehicle_number,
+              from_location: existing.from_location,
+              destination: existing.destination,
+              dispatch_date: existing.dispatch_date,
+              remarks: existing.remarks || '',
+              updated_at: existing.updated_at || new Date().toISOString(),
+            };
+            await adminDb.from('dispatches').update(headerRestore).eq('id', id);
             return NextResponse.json(
               { error: `Failed to update stock ledger for dispatch: ${stockInsertError.message}` },
               { status: 500 }
@@ -899,15 +973,33 @@ export async function DELETE(request, { params }) {
     }
 
     // Snapshot prior state before deleting so any failure can roll back cleanly
-    const { data: previousItems } = await adminDb
+    let { data: previousItems, error: delPrevItemsErr } = await adminDb
       .from('dispatch_items')
       .select('dispatch_id, model_id, quantity, loaded_plant, loaded_by')
       .eq('dispatch_id', id);
+    if (delPrevItemsErr && isMissingSchemaError(delPrevItemsErr)) {
+      const fbPrev = await adminDb
+        .from('dispatch_items')
+        .select('dispatch_id, model_id, quantity')
+        .eq('dispatch_id', id);
+      previousItems = fbPrev.data;
+    }
 
-    const { data: previousSerials } = await adminDb
+    let { data: previousSerials, error: delPrevSerErr } = await adminDb
       .from('dispatch_serials')
       .select('model_id, model_code, qr_data, raw_qr, serial_number, unique_key, loaded_plant')
       .eq('dispatch_id', id);
+    if (delPrevSerErr && isMissingSchemaError(delPrevSerErr)) {
+      if (delPrevSerErr.code === 'PGRST205' || delPrevSerErr.code === '42P01') {
+        previousSerials = [];
+      } else {
+        const fbSer = await adminDb
+          .from('dispatch_serials')
+          .select('model_id, model_code, serial_number, unique_key, loaded_plant')
+          .eq('dispatch_id', id);
+        previousSerials = fbSer.error && isMissingSchemaError(fbSer.error) ? [] : fbSer.data;
+      }
+    }
 
     let prevStockTxs = [];
     if (existing.status !== 'draft') {

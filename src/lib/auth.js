@@ -98,33 +98,57 @@ function cleanExpiredCache() {
 function parseSessionFromAuthCookies(authCookies) {
   try {
     if (!authCookies || authCookies.length === 0) return null;
-    const sorted = [...authCookies].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-    let rawValue = sorted.map((c) => c.value).join('');
-    if (!rawValue) return null;
 
-    if (rawValue.startsWith('base64-')) {
-      rawValue = Buffer.from(rawValue.slice(7), 'base64url').toString('utf-8');
-    } else if (rawValue.startsWith('%7B') || rawValue.startsWith('%5B')) {
-      rawValue = decodeURIComponent(rawValue);
+    // Group chunked cookies by base name (e.g. sb-xxx-auth-token.0, .1) and ignore code-verifier cookies
+    const groups = new Map();
+    for (const c of authCookies) {
+      if (!c?.name || c.name.includes('code-verifier')) continue;
+      const base = c.name.replace(/\.\d+$/, '');
+      if (!groups.has(base)) groups.set(base, []);
+      groups.get(base).push(c);
     }
 
-    const parsed = JSON.parse(rawValue);
-    const token = parsed?.access_token || (Array.isArray(parsed) ? parsed[0] : null);
-    if (typeof token !== 'string') return null;
+    for (const chunks of groups.values()) {
+      try {
+        chunks.sort((a, b) => {
+          const matchA = a.name.match(/\.(\d+)$/);
+          const matchB = b.name.match(/\.(\d+)$/);
+          const idxA = matchA ? Number(matchA[1]) : -1;
+          const idxB = matchB ? Number(matchB[1]) : -1;
+          return idxA - idxB;
+        });
 
-    const parts = token.split('.');
-    if (parts.length !== 3) return null;
-    const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf-8'));
-    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf-8'));
+        let rawValue = chunks.map((c) => c.value || '').join('');
+        if (!rawValue) continue;
 
-    return {
-      token,
-      signingInput: `${parts[0]}.${parts[1]}`,
-      signature: parts[2],
-      header,
-      payload,
-      cookieUser: parsed?.user || null,
-    };
+        if (rawValue.startsWith('base64-')) {
+          rawValue = Buffer.from(rawValue.slice(7), 'base64url').toString('utf-8');
+        } else if (rawValue.startsWith('%7B') || rawValue.startsWith('%5B')) {
+          rawValue = decodeURIComponent(rawValue);
+        }
+
+        const parsed = JSON.parse(rawValue);
+        const token = parsed?.access_token || (Array.isArray(parsed) ? parsed[0] : null);
+        if (typeof token !== 'string') continue;
+
+        const parts = token.split('.');
+        if (parts.length !== 3) continue;
+        const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf-8'));
+        const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf-8'));
+
+        return {
+          token,
+          signingInput: `${parts[0]}.${parts[1]}`,
+          signature: parts[2],
+          header,
+          payload,
+          cookieUser: parsed?.user || null,
+        };
+      } catch {
+        // Ignore malformed/stale cookie group and try the next group
+      }
+    }
+    return null;
   } catch {
     return null;
   }
